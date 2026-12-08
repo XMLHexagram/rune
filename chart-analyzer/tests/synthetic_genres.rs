@@ -1,0 +1,804 @@
+//! Synthetic songs of the genres the analyzer is to be fixed for (piano, rubato, soft and
+//! ambient music), built with known beats and onsets, and what the analyzer says of them *today*.
+//!
+//! Every assertion records today's value, wrong ones included, with a comment saying so; the
+//! stage of the visualizer analysis plan that fixes a case flips its assertion (that flip is the
+//! "fails before, passes after" evidence). The generators are the ones of the research probe
+//! (`probe/src/main.rs` and `probe/src/bin/ambient.rs`): a piano of additive partials with a
+//! hammer noise, a soft piano and a pad, a simple drum kit, a beat grid with a tempo curve, and a
+//! score with a bass, chords and melody. Songs are short (20 s at most) to keep the tests quick.
+//!
+//! Tolerances are wide enough to be stable across platforms (the signals are made with `f64`
+//! sines and exponentials, whose last bits may differ) and narrow enough to catch a change of
+//! the analyzer's behaviour.
+
+#[path = "../examples/support/metrics.rs"]
+mod metrics;
+
+use chart_analyzer::analyze;
+use chart_analyzer::chart::Chart;
+use std::f64::consts::TAU;
+
+const SR: f64 = 22050.0;
+
+/// A small linear congruential generator in `-0.5..0.5`, so that the songs are the same every run.
+struct Lcg(u32);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.0 >> 8) as f64 / (1u32 << 24) as f64 - 0.5
+    }
+}
+
+struct Note {
+    t: f64,
+    midi: f64,
+    vel: f64,
+    dur: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Tone {
+    /// Attack time constant (s): 0 is instant (a hammer), more is bowed or a pad.
+    attack: f64,
+    /// Hammer noise level relative to the velocity.
+    hammer: f64,
+    partials: usize,
+    /// Base decay rate (1/s) at A4; lower notes decay slower.
+    decay: f64,
+}
+
+const PIANO: Tone = Tone {
+    attack: 0.0,
+    hammer: 0.25,
+    partials: 12,
+    decay: 1.2,
+};
+const SOFT_PIANO: Tone = Tone {
+    attack: 0.025,
+    hammer: 0.0,
+    partials: 10,
+    decay: 0.8,
+};
+const PAD: Tone = Tone {
+    attack: 1.2,
+    hammer: 0.0,
+    partials: 8,
+    decay: 0.0,
+};
+
+/// Adds `notes` to `x` as additive partials (slightly inharmonic, the higher ones decaying faster)
+/// with a release after `dur`, and a short high-passed noise at the start of a hammered tone.
+fn render(x: &mut [f64], notes: &[Note], tone: Tone, rng: &mut Lcg) {
+    for n in notes {
+        let f0 = 440.0 * 2f64.powf((n.midi - 69.0) / 12.0);
+        let start = (n.t * SR) as usize;
+        let len = ((n.dur + 0.3) * SR) as usize;
+        let decay = tone.decay * (f0 / 440.0).powf(0.5);
+        let inharmonicity = 0.0004;
+        for k in 1..=tone.partials {
+            let kf = k as f64;
+            let fk = kf * f0 * (1.0 + inharmonicity * kf * kf).sqrt();
+            if fk > 10000.0 {
+                break;
+            }
+            let amp = n.vel / kf.powf(1.3);
+            let dk = decay * (1.0 + 0.35 * kf);
+            let phase = rng.next() * TAU;
+            for i in 0..len {
+                let Some(v) = x.get_mut(start + i) else { break };
+                let t = i as f64 / SR;
+                let att = if tone.attack > 0.0 {
+                    1.0 - (-t / tone.attack).exp()
+                } else {
+                    1.0
+                };
+                let rel = if t > n.dur {
+                    (-(t - n.dur) / 0.08).exp()
+                } else {
+                    1.0
+                };
+                *v += amp * att * rel * (-dk * t).exp() * (TAU * fk * t + phase).sin();
+            }
+        }
+        if tone.hammer > 0.0 {
+            let mut prev = 0.0;
+            for i in 0..(0.006 * SR) as usize {
+                let Some(v) = x.get_mut(start + i) else { break };
+                let w = rng.next();
+                let hp = w - prev;
+                prev = w;
+                *v += tone.hammer * n.vel * hp * (-(i as f64 / SR) / 0.0015).exp();
+            }
+        }
+    }
+}
+
+/// A kick (70 Hz, with a 2.5 kHz snare-like partial on every second beat) on each beat and a 6 kHz
+/// tick a quarter second later.
+fn drums(x: &mut [f64], beats: &[f64]) {
+    for (k, &b) in beats.iter().enumerate() {
+        for (start, weight, decay, hz, second) in [
+            (
+                b,
+                1.0,
+                0.05,
+                70.0,
+                if k % 2 == 1 { Some(2500.0) } else { None },
+            ),
+            (b + 0.25, 0.2, 0.02, 6000.0, None),
+        ] {
+            let first = (start * SR).ceil() as usize;
+            for i in first..(first + (0.4 * SR) as usize).min(x.len()) {
+                let t = i as f64 / SR - start;
+                let tone = (TAU * hz * t).sin() + second.map_or(0.0, |s| 0.8 * (TAU * s * t).sin());
+                x[i] += 0.5 * weight * (-t / decay).exp() * tone;
+            }
+        }
+    }
+}
+
+/// `n` beat times from `t0` with a local tempo `bpm(b)` (`b` in beats).
+fn warp(n: usize, bpm: impl Fn(f64) -> f64, t0: f64) -> Vec<f64> {
+    let mut t = t0;
+    let mut out = vec![t];
+    let steps = 100;
+    for k in 0..n - 1 {
+        for s in 0..steps {
+            let b = k as f64 + s as f64 / steps as f64;
+            t += 60.0 / bpm(b) / steps as f64;
+        }
+        out.push(t);
+    }
+    out
+}
+
+/// A chord progression (I-vi-IV-V in C) with a melody: a bass held through each bar, a chord on
+/// beats 1 and 3, and a melody note on each beat (and one between beats if `eighths`).
+fn piano_score(beats: &[f64], rng: &mut Lcg, eighths: bool) -> Vec<Note> {
+    let chords: [[f64; 3]; 4] = [
+        [60., 64., 67.],
+        [57., 60., 64.],
+        [53., 57., 60.],
+        [55., 59., 62.],
+    ];
+    let mut notes = vec![];
+    for (k, &bt) in beats.iter().enumerate() {
+        let (bar, pos) = (k / 4, k % 4);
+        let ch = chords[bar % 4];
+        let next = beats.get(k + 1).copied().unwrap_or(bt + 0.8);
+        let ibi = next - bt;
+        let accent = if pos == 0 { 1.0 } else { 0.7 };
+        if pos == 0 {
+            notes.push(Note {
+                t: bt,
+                midi: ch[0] - 24.0,
+                vel: 0.5 * accent,
+                dur: 4.0 * ibi,
+            });
+        }
+        if pos % 2 == 0 {
+            for &m in &ch {
+                notes.push(Note {
+                    t: bt + 0.01 * rng.next(),
+                    midi: m,
+                    vel: 0.18 * accent,
+                    dur: 2.0 * ibi,
+                });
+            }
+        }
+        let scale = [72., 74., 76., 77., 79., 81., 83., 84.];
+        let m1 = scale[(k * 3 + bar) % 8];
+        notes.push(Note {
+            t: bt,
+            midi: m1,
+            vel: 0.35 * accent * (0.85 + 0.3 * (rng.next() + 0.5)),
+            dur: ibi,
+        });
+        if eighths {
+            let m2 = scale[(k * 3 + bar + 2) % 8];
+            notes.push(Note {
+                t: bt + ibi / 2.0,
+                midi: m2,
+                vel: 0.25 * (0.85 + 0.3 * (rng.next() + 0.5)),
+                dur: ibi / 2.0,
+            });
+        }
+    }
+    notes
+}
+
+/// The note onsets, those within 30 ms of the one before merged.
+fn onsets_of(notes: &[Note]) -> Vec<f64> {
+    metrics::merge_close(&notes.iter().map(|n| n.t).collect::<Vec<_>>(), 0.03)
+}
+
+/// The samples, scaled so that the peak is `peak` (a linear level, 1 is full scale).
+fn finish(x: &[f64], peak: f64) -> Vec<f32> {
+    let top = x.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-9);
+    x.iter().map(|v| (peak * v / top) as f32).collect()
+}
+
+/// A level in dB relative to full scale as a linear one.
+fn db(level: f64) -> f64 {
+    10f64.powf(level / 20.0)
+}
+
+/// What the analyzer said of a song, against its truth.
+struct Read {
+    chart: Chart,
+    /// Beat F against the true beats (0 with none), and against twice and half their tempo.
+    beat_f: f64,
+    beat_f_double: f64,
+    beat_f_half: f64,
+    harmonic_f: f64,
+    /// Events per second.
+    low: f64,
+    mid: f64,
+    high: f64,
+    harmonic: f64,
+    percussive: f64,
+    confident_beats: usize,
+}
+
+fn read(name: &str, x: &[f64], peak: f64, beats: &[f64], onsets: &[f64]) -> Read {
+    let chart = analyze(&finish(x, peak));
+    let est: Vec<f64> = chart.beats.iter().map(|b| b.t).collect();
+    let double: Vec<f64> = beats
+        .windows(2)
+        .flat_map(|w| [w[0], (w[0] + w[1]) / 2.0])
+        .chain(beats.last().copied())
+        .collect();
+    let half: Vec<f64> = beats.iter().step_by(2).copied().collect();
+    let harmonic: Vec<f64> = chart.streams.harmonic.events.iter().map(|e| e[0]).collect();
+    let rate = |n: usize| n as f64 / chart.duration;
+    let r = Read {
+        beat_f: metrics::beat_f(beats, &est),
+        beat_f_double: metrics::beat_f(&double, &est),
+        beat_f_half: metrics::beat_f(&half, &est),
+        harmonic_f: metrics::prf(onsets, &harmonic, metrics::ONSET_WINDOW).f,
+        low: rate(chart.streams.low.events.len()),
+        mid: rate(chart.streams.mid.events.len()),
+        high: rate(chart.streams.high.events.len()),
+        harmonic: rate(chart.streams.harmonic.events.len()),
+        percussive: metrics::mean(&chart.curves.percussive).unwrap_or(0.0),
+        confident_beats: chart.beats.iter().filter(|b| b.confidence >= 0.5).count(),
+        chart,
+    };
+    println!(
+        "{name}: bpm {} conf {} feel {} | beats {} (true {}) F {:.2} x2 {:.2} /2 {:.2} confident {} meter {}/{} | \
+         harmonic F {:.2} | ev/s low {:.2} mid {:.2} high {:.2} harmonic {:.2} | percussive {:.2} | sections {}",
+        r.chart.tempo.bpm,
+        r.chart.tempo.confidence,
+        r.chart.tempo.feel,
+        r.chart.beats.len(),
+        beats.len(),
+        r.beat_f,
+        r.beat_f_double,
+        r.beat_f_half,
+        r.confident_beats,
+        r.chart.meter.beats_per_bar,
+        r.chart.meter.confidence,
+        r.harmonic_f,
+        r.low,
+        r.mid,
+        r.high,
+        r.harmonic,
+        r.percussive,
+        r.chart.sections.len(),
+    );
+    r
+}
+
+const SECS: f64 = 20.0;
+
+fn samples(secs: f64) -> Vec<f64> {
+    vec![0.0; (secs * SR) as usize]
+}
+
+/// Evenly spaced beats from `t0`, `ibi` apart, ending before `secs - 1`.
+fn grid(t0: f64, ibi: f64, secs: f64) -> Vec<f64> {
+    (0..((secs - 1.0 - t0) / ibi) as usize)
+        .map(|k| t0 + ibi * k as f64)
+        .collect()
+}
+
+/// A metered piano song at `bpm`, with eighth notes in the melody.
+fn metered_piano(bpm: f64) -> Read {
+    let beats = grid(0.5, 60.0 / bpm, SECS);
+    let mut rng = Lcg(11);
+    let mut x = samples(SECS);
+    let notes = piano_score(&beats, &mut rng, true);
+    render(&mut x, &notes, PIANO, &mut rng);
+    read(&format!("piano{bpm}"), &x, 0.8, &beats, &onsets_of(&notes))
+}
+
+/// Rubato piano: 72 bpm with a slow sway of +-20 % (16 beats a period) and a ritardando of 35 % at
+/// the end of each 8-beat phrase.
+fn rubato_piano() -> Read {
+    let bpm = |b: f64| {
+        let sway = 72.0 * (1.0 + 0.2 * (TAU * b / 16.0).sin());
+        let phase = b % 8.0;
+        if phase > 6.0 {
+            sway * (1.0 - 0.35 * (phase - 6.0) / 2.0)
+        } else {
+            sway
+        }
+    };
+    let beats: Vec<f64> = warp(52, bpm, 0.5)
+        .into_iter()
+        .filter(|&t| t < SECS - 1.0)
+        .collect();
+    let mut rng = Lcg(13);
+    let mut x = samples(SECS);
+    let notes = piano_score(&beats, &mut rng, true);
+    render(&mut x, &notes, PIANO, &mut rng);
+    read("rubato_piano", &x, 0.8, &beats, &onsets_of(&notes))
+}
+
+/// Soft legato piano: slow attack, no hammer, a quarter-note melody at 66 bpm with a light sway
+/// (+-12 %).
+fn soft_legato() -> Read {
+    let bpm = |b: f64| 66.0 * (1.0 + 0.12 * (TAU * b / 12.0).sin());
+    let beats: Vec<f64> = warp(56, bpm, 0.5)
+        .into_iter()
+        .filter(|&t| t < SECS - 1.0)
+        .collect();
+    let mut rng = Lcg(17);
+    let mut x = samples(SECS);
+    let notes = piano_score(&beats, &mut rng, false);
+    render(&mut x, &notes, SOFT_PIANO, &mut rng);
+    read("soft_legato", &x, 0.8, &beats, &onsets_of(&notes))
+}
+
+/// An ambient pad: a chord change every 4 s, a slow attack, no onsets, and noise 50 dB under the
+/// pad's RMS. The "onsets" are the chord changes.
+fn pad_with_noise_floor(noise_db: f64) -> Read {
+    let mut rng = Lcg(19);
+    let chords: [[f64; 4]; 4] = [
+        [48., 60., 64., 67.],
+        [45., 57., 60., 64.],
+        [41., 57., 60., 65.],
+        [43., 55., 59., 62.],
+    ];
+    let mut notes = vec![];
+    for k in 0..5 {
+        for &m in &chords[k % 4] {
+            notes.push(Note {
+                t: 0.2 + 4.0 * k as f64,
+                midi: m,
+                vel: 0.2,
+                dur: 4.2,
+            });
+        }
+    }
+    let mut x = samples(SECS);
+    render(&mut x, &notes, PAD, &mut rng);
+    let rms = (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+    // The generator's noise is uniform in -0.5..0.5, whose RMS is 1 / sqrt(12).
+    let gain = rms * db(noise_db) * 12f64.sqrt();
+    for v in x.iter_mut() {
+        *v += gain * rng.next();
+    }
+    let changes: Vec<f64> = (0..5).map(|k| 0.2 + 4.0 * k as f64).collect();
+    read("pad", &x, 0.8, &[], &changes)
+}
+
+/// The piano of `metered_piano(72.0)` at a peak of -45 dBFS.
+fn pianissimo() -> Read {
+    let beats = grid(0.5, 60.0 / 72.0, SECS);
+    let mut rng = Lcg(11);
+    let mut x = samples(SECS);
+    let notes = piano_score(&beats, &mut rng, true);
+    render(&mut x, &notes, PIANO, &mut rng);
+    read("pianissimo", &x, db(-45.0), &beats, &onsets_of(&notes))
+}
+
+/// Drums and the piano on the same beats, at 100 bpm.
+fn drums_and_piano() -> Read {
+    let beats: Vec<f64> = (0..32)
+        .map(|k| 0.3 + 0.6 * k as f64)
+        .filter(|&t| t < SECS - 1.0)
+        .collect();
+    let mut rng = Lcg(7);
+    let mut x = samples(SECS);
+    let notes = piano_score(&beats, &mut rng, true);
+    render(&mut x, &notes, PIANO, &mut rng);
+    drums(&mut x, &beats);
+    read("drums_and_piano", &x, 0.8, &beats, &onsets_of(&notes))
+}
+
+/// Drums alone at 120 bpm.
+fn drums_only() -> Read {
+    let beats: Vec<f64> = (0..39).map(|k| 0.25 + 0.5 * k as f64).collect();
+    let mut x = samples(SECS);
+    drums(&mut x, &beats);
+    read("drums_only", &x, 0.8, &beats, &beats)
+}
+
+/// An ambient intro (0 to 4 s), drums at 100 bpm (4 to 10 s), a rubato piano bridge (10 to 15 s)
+/// and drums again (15 to 20 s). The truth beats are those of the drum and the bridge parts.
+fn mixed() -> Read {
+    let mut rng = Lcg(23);
+    let mut x = samples(SECS);
+    let pad: Vec<Note> = [48.0, 60.0, 64.0, 67.0]
+        .iter()
+        .map(|&midi| Note {
+            t: 0.2,
+            midi,
+            vel: 0.2,
+            dur: 3.8,
+        })
+        .collect();
+    render(&mut x, &pad, PAD, &mut rng);
+    let mut beats: Vec<f64> = (0..10)
+        .map(|k| 4.2 + 0.6 * k as f64)
+        .filter(|&t| t < 10.0)
+        .collect();
+    drums(&mut x, &beats);
+    let bridge: Vec<f64> = warp(12, |b| 72.0 * (1.0 + 0.2 * (TAU * b / 8.0).sin()), 10.2)
+        .into_iter()
+        .filter(|&t| t < 15.0)
+        .collect();
+    let notes = piano_score(&bridge, &mut rng, true);
+    render(&mut x, &notes, PIANO, &mut rng);
+    let last: Vec<f64> = (0..9)
+        .map(|k| 15.2 + 0.6 * k as f64)
+        .filter(|&t| t < 19.0)
+        .collect();
+    drums(&mut x, &last);
+    beats.extend(&bridge);
+    beats.extend(&last);
+    read("mixed", &x, 0.8, &beats, &[])
+}
+
+fn near(got: f64, want: f64, tol: f64, what: &str) {
+    assert!(
+        (got - want).abs() <= tol,
+        "{what}: {got} is not {want} +- {tol}"
+    );
+}
+
+fn class(r: &Read, truth_bpm: f64) -> metrics::TempoClass {
+    metrics::tempo_class(r.chart.tempo.bpm, truth_bpm)
+}
+
+#[test]
+fn metered_piano_60_reads_double() {
+    let r = metered_piano(60.0);
+    // today: reads 120 (double), with full confidence; stage 1 flips this to 60 (ok).
+    near(r.chart.tempo.bpm, 119.97, 3.0, "bpm");
+    assert_eq!(class(&r, 60.0), metrics::TempoClass::Double);
+    assert!(r.chart.tempo.confidence >= 0.9);
+    // today: the beats fit the doubled grid (F 0.95), not the true one (F 0.63).
+    near(r.beat_f, 0.63, 0.12, "beat F");
+    assert!(
+        r.beat_f_double >= 0.85,
+        "beat F at double {}",
+        r.beat_f_double
+    );
+    assert!(
+        r.chart.beats.len() >= 34,
+        "{} beats for 18 true ones",
+        r.chart.beats.len()
+    );
+}
+
+#[test]
+fn metered_piano_72_reads_double() {
+    let r = metered_piano(72.0);
+    // today: reads 144 (double); stage 1 flips this to 72 (ok).
+    near(r.chart.tempo.bpm, 144.04, 4.0, "bpm");
+    assert_eq!(class(&r, 72.0), metrics::TempoClass::Double);
+    near(r.beat_f, 0.64, 0.12, "beat F");
+    assert!(
+        r.beat_f_double >= 0.85,
+        "beat F at double {}",
+        r.beat_f_double
+    );
+}
+
+#[test]
+fn metered_piano_96_reads_right() {
+    let r = metered_piano(96.0);
+    // today: right (96, ok), with the beats on the truth.
+    near(r.chart.tempo.bpm, 96.03, 2.0, "bpm");
+    assert_eq!(class(&r, 96.0), metrics::TempoClass::Ok);
+    assert!(r.beat_f >= 0.9, "beat F {}", r.beat_f);
+    assert!(r.harmonic_f >= 0.85, "harmonic onset F {}", r.harmonic_f);
+}
+
+#[test]
+fn rubato_piano_gets_a_steady_grid() {
+    let r = rubato_piano();
+    // today: a steady 118 bpm grid with full confidence on music that sways by +-20 %; about half
+    // the beats are off the truth (F 0.50), and 38 beats are put where 22 were played. Stage 2
+    // (a pulse per passage) changes this.
+    near(r.chart.tempo.bpm, 117.63, 6.0, "bpm");
+    near(r.beat_f, 0.50, 0.12, "beat F");
+    assert!(
+        (30..=46).contains(&r.chart.beats.len()),
+        "{} beats",
+        r.chart.beats.len()
+    );
+    // today: the meter is not believed (confidence 0.11), a third of the beats are confident.
+    assert!(
+        r.chart.meter.confidence < 0.3,
+        "meter confidence {}",
+        r.chart.meter.confidence
+    );
+    assert!(
+        r.confident_beats <= 20,
+        "{} confident beats",
+        r.confident_beats
+    );
+}
+
+#[test]
+fn soft_legato_piano_reads_right_with_doubt() {
+    let r = soft_legato();
+    // today: right (66.6 bpm, ok) and on the beats, but with a tempo confidence of 0.64 and half
+    // of the beats under 0.5.
+    near(r.chart.tempo.bpm, 66.63, 2.0, "bpm");
+    assert_eq!(class(&r, 66.0), metrics::TempoClass::Ok);
+    assert!(r.beat_f >= 0.9, "beat F {}", r.beat_f);
+    near(r.chart.tempo.confidence, 0.64, 0.15, "tempo confidence");
+    assert!(
+        r.confident_beats <= 18,
+        "{} confident beats",
+        r.confident_beats
+    );
+}
+
+#[test]
+fn pad_with_a_noise_floor_gets_beats_and_drums() {
+    let r = pad_with_noise_floor(-50.0);
+    // today: a pad with no beat at all gets a tempo of 229 bpm (outside 60-200), 76 beats (45 of
+    // them confident) and 14 drum events a second (low 2.5, mid 7.3, high 4.8). Stage 1 and 3 take
+    // them away: no beat with confidence >= 0.5 and a phantom-drum rate below the solo-piano one.
+    assert!(r.chart.tempo.bpm > 200.0, "bpm {}", r.chart.tempo.bpm);
+    assert!(r.chart.beats.len() >= 50, "{} beats", r.chart.beats.len());
+    assert!(
+        r.confident_beats >= 30,
+        "{} confident beats",
+        r.confident_beats
+    );
+    assert!(
+        r.low + r.mid + r.high >= 9.0,
+        "drum events/s {}",
+        r.low + r.mid + r.high
+    );
+    assert!(r.mid >= 4.0, "mid events/s {}", r.mid);
+}
+
+#[test]
+fn pianissimo_piano_reads_as_loud_piano_does() {
+    let r = pianissimo();
+    // today: the level makes no difference (the analyzer normalizes): 144 bpm, double, as at -2 dB.
+    near(r.chart.tempo.bpm, 144.04, 4.0, "bpm");
+    assert_eq!(class(&r, 72.0), metrics::TempoClass::Double);
+    near(r.beat_f, 0.64, 0.12, "beat F");
+}
+
+#[test]
+fn drums_and_piano_read_right() {
+    let r = drums_and_piano();
+    // today: right: 100 bpm, the beats on the drums.
+    near(r.chart.tempo.bpm, 100.02, 1.5, "bpm");
+    assert_eq!(class(&r, 100.0), metrics::TempoClass::Ok);
+    assert!(r.beat_f >= 0.95, "beat F {}", r.beat_f);
+    assert!(
+        (30..=34).contains(&r.chart.beats.len()),
+        "{} beats",
+        r.chart.beats.len()
+    );
+}
+
+#[test]
+fn drums_only_read_right() {
+    let r = drums_only();
+    // today: right: 120 bpm, every beat found.
+    near(r.chart.tempo.bpm, 119.97, 1.5, "bpm");
+    assert_eq!(class(&r, 120.0), metrics::TempoClass::Ok);
+    assert!(r.beat_f >= 0.95, "beat F {}", r.beat_f);
+    assert!(r.percussive > 0.1, "percussive {}", r.percussive);
+}
+
+#[test]
+fn mixed_track_gets_one_tempo_and_one_section() {
+    let r = mixed();
+    // today: one tempo (99.6 bpm, the drums') for the whole track, so the ambient intro and the
+    // rubato bridge are covered with beats (F 0.69 against the true ones), and no section
+    // boundary is found.
+    near(r.chart.tempo.bpm, 99.55, 3.0, "bpm");
+    near(r.beat_f, 0.69, 0.12, "beat F");
+    assert_eq!(r.chart.sections.len(), 1);
+    assert!(
+        r.chart.beats.iter().any(|b| b.t < 4.0),
+        "no beat in the ambient intro"
+    );
+}
+
+/// The mean of a curve sampled every `hop` seconds over `t0..t1`.
+fn curve_mean(curve: &[f64], hop: f64, t0: f64, t1: f64) -> f64 {
+    let (a, b) = ((t0 / hop) as usize, ((t1 / hop) as usize).min(curve.len()));
+    metrics::mean(&curve[a.min(b)..b]).unwrap_or(0.0)
+}
+
+/// How many events of `events` (`[t, strength]`) are in `t0..t1`, per second.
+fn rate_in(events: &[[f64; 2]], t0: f64, t1: f64) -> f64 {
+    events.iter().filter(|e| e[0] >= t0 && e[0] < t1).count() as f64 / (t1 - t0)
+}
+
+/// Chord changes over a steady texture: a quiet repeated note every 0.5 s, and a slow pad whose chord
+/// changes every 5 s (the truth: the changes at 5.2, 10.2 and 15.2 s).
+fn chord_changes() -> (Read, Vec<f64>) {
+    let mut rng = Lcg(29);
+    let chords: [[f64; 4]; 4] = [
+        [48., 60., 64., 67.],
+        [45., 57., 60., 64.],
+        [41., 57., 60., 65.],
+        [43., 55., 59., 62.],
+    ];
+    let mut pad = vec![];
+    for (k, chord) in chords.iter().enumerate() {
+        for &m in chord {
+            pad.push(Note {
+                t: 0.2 + 5.0 * k as f64,
+                midi: m,
+                vel: 0.2,
+                dur: 5.0,
+            });
+        }
+    }
+    let texture: Vec<Note> = (0..38)
+        .map(|k| Note {
+            t: 0.25 + 0.5 * k as f64,
+            midi: 84.0,
+            vel: 0.08,
+            dur: 0.4,
+        })
+        .collect();
+    let mut x = samples(SECS);
+    render(&mut x, &pad, PAD, &mut rng);
+    render(&mut x, &texture, SOFT_PIANO, &mut rng);
+    let changes = vec![5.2, 10.2, 15.2];
+    (read("chord_changes", &x, 0.8, &[], &changes), changes)
+}
+
+/// Note-rate steps: a single melodic line of piano notes, 2 a second for 7 s, 6 a second for 7 s, then
+/// 3 a second for 5 s; the pitches wander over a scale.
+fn note_rate_steps() -> (Read, Vec<f64>) {
+    let mut rng = Lcg(31);
+    let scale = [60., 62., 64., 65., 67., 69., 71., 72.];
+    let mut notes = vec![];
+    let (mut t, mut k) = (0.3, 0usize);
+    while t < SECS - 1.0 {
+        let rate = if t < 7.0 {
+            2.0
+        } else if t < 14.0 {
+            6.0
+        } else {
+            3.0
+        };
+        notes.push(Note {
+            t,
+            midi: scale[(k * 3) % 8],
+            vel: 0.3,
+            dur: 0.8 / rate,
+        });
+        t += 1.0 / rate + 0.01 * rng.next();
+        k += 1;
+    }
+    let mut x = samples(SECS);
+    render(&mut x, &notes, PIANO, &mut rng);
+    let onsets = onsets_of(&notes);
+    (read("note_rate_steps", &x, 0.8, &[], &onsets), onsets)
+}
+
+/// A crescendo of 20 dB over 10 s (then held): the same quiet two-notes-a-second piano line, scaled by a
+/// gain that rises from -20 dB at 0 s to 0 dB at 10 s.
+fn loudness_ramp() -> Read {
+    let mut rng = Lcg(37);
+    let notes: Vec<Note> = (0..38)
+        .map(|k| Note {
+            t: 0.25 + 0.5 * k as f64,
+            midi: [64., 67., 72., 69.][k % 4],
+            vel: 0.3,
+            dur: 0.6,
+        })
+        .collect();
+    let mut x = samples(SECS);
+    render(&mut x, &notes, PIANO, &mut rng);
+    for (i, v) in x.iter_mut().enumerate() {
+        let t = i as f64 / SR;
+        *v *= db(-20.0 * (1.0 - (t / 10.0).min(1.0)));
+    }
+    read("loudness_ramp", &x, 0.8, &[], &onsets_of(&notes))
+}
+
+#[test]
+fn chord_changes_have_no_boundary_at_the_changes() {
+    let (r, changes) = chord_changes();
+    // Today there is no harmonic-change curve. The only structure the chart has is `sections`: it
+    // finds one boundary, at 11.3 s, which is none of the true changes (5.2, 10.2, 15.2 s), and
+    // the lead is the harmonic stream from 0.75 s on. Stage 3's `harmonic_change` curve is tested
+    // here: it must peak at each change.
+    assert_eq!(r.chart.sections.len(), 2, "{:?}", r.chart.sections);
+    let boundary = r.chart.sections[1].start;
+    near(boundary, 11.25, 1.0, "section boundary");
+    assert!(
+        changes.iter().all(|&c| (boundary - c).abs() > 0.5),
+        "boundary {boundary}"
+    );
+    assert_eq!(
+        r.chart.lead.last().and_then(|l| l.stream.as_deref()),
+        Some("harmonic")
+    );
+}
+
+#[test]
+fn note_rate_steps_show_in_the_streams_and_copy_into_every_stream() {
+    let (r, _) = note_rate_steps();
+    let s = &r.chart.streams;
+    // Today the harmonic stream follows the note rate (2, 6, 3 a second: it reads 2.0, 5.9, 2.5 in
+    // the three parts, the last of which is 5 s of notes in 6 s), which is right. The rate is the
+    // only thing the chart has of it: stage 3's `note_density` curve is tested here.
+    near(
+        rate_in(&s.harmonic.events, 0.0, 7.0),
+        2.0,
+        0.4,
+        "harmonic events/s, 0-7 s",
+    );
+    near(
+        rate_in(&s.harmonic.events, 7.0, 14.0),
+        5.86,
+        0.8,
+        "harmonic events/s, 7-14 s",
+    );
+    near(
+        rate_in(&s.harmonic.events, 14.0, 20.0),
+        2.5,
+        0.5,
+        "harmonic events/s, 14-20 s",
+    );
+    // today: the low, mid and high streams get the same events: a single piano line is drums to
+    // them (phantom drums); stage 1 takes these away.
+    for (a, b) in [(0.0, 7.0), (7.0, 14.0), (14.0, 20.0)] {
+        let h = rate_in(&s.harmonic.events, a, b);
+        for (name, st) in [("low", &s.low), ("mid", &s.mid), ("high", &s.high)] {
+            near(
+                rate_in(&st.events, a, b),
+                h,
+                0.8,
+                &format!("{name} events/s, {a}-{b} s"),
+            );
+        }
+    }
+    assert_eq!(r.chart.sections.len(), 1);
+}
+
+#[test]
+fn loudness_ramp_shows_in_the_loudness_curve_only() {
+    let r = loudness_ramp();
+    let (l, hop) = (&r.chart.curves.loudness, r.chart.curves.hop);
+    // Today the loudness curve (0 to 1, relative to the song) rises with the crescendo and is flat
+    // after it; nothing else notices (one section, no beat-level change). Stage 3's `swell` curve is
+    // tested here.
+    for (a, b, want) in [
+        (0.0, 2.0, 0.095),
+        (4.0, 6.0, 0.43),
+        (8.0, 10.0, 0.77),
+        (12.0, 14.0, 0.857),
+        (17.0, 19.0, 0.858),
+    ] {
+        near(
+            curve_mean(l, hop, a, b),
+            want,
+            0.1,
+            &format!("loudness {a}-{b} s"),
+        );
+    }
+    assert_eq!(r.chart.sections.len(), 1, "{:?}", r.chart.sections);
+}
