@@ -109,12 +109,18 @@ pub struct Params {
     pub loud_range_db: f64,
     /// The drum weight ramps from 0 at the song's measure `drum_a` to 1 at `drum_b` (see
     /// `drum`): the median, over the low stream's events, of the mid band's percussive share.
-    /// With `drum_a == drum_b` the weight is a step at `drum_b`.
+    /// With `drum_a >= drum_b` the weight is a step at `drum_b`.
     pub drum_a: f64,
     pub drum_b: f64,
     /// Whose events the measure reads: 0 the low stream's (measure (iii)), 1 the mid stream's
     /// (measure (i)).
     pub drum_stream: usize,
+    /// The window (s) of the local drum weight: the events of the measure stream this far either
+    /// side of an event give its window weight (see `drum::relabel`).
+    pub drum_window: f64,
+    /// Events of the harmonic stream closer than this (s) after a relabel are one (single
+    /// linkage, at the cluster's mean time).
+    pub drum_merge: f64,
 
     // ---- tempo.rs
     /// The multiples of a lag its autocorrelation is scored together with, and their weights.
@@ -257,9 +263,11 @@ impl Default for Params {
             loud_top_percentile: 99.0,
             loud_floor_percentile: 5.0,
             loud_range_db: 40.0,
-            drum_a: 0.0405,
+            drum_a: 0.0588,
             drum_b: 0.0482,
             drum_stream: 0,
+            drum_window: 16.0,
+            drum_merge: 0.03,
 
             multiples: vec![(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)],
             min_bpm: 50.0,
@@ -494,12 +502,13 @@ impl Params {
         positive(p.loud_range_db, "loud_range_db")?;
         fraction(p.drum_a, "drum_a")?;
         fraction(p.drum_b, "drum_b")?;
-        ensure(p.drum_a <= p.drum_b, "drum_a", "must not be above drum_b")?;
         ensure(
             p.drum_stream <= 1,
             "drum_stream",
             "must be 0 (low) or 1 (mid)",
         )?;
+        positive(p.drum_window, "drum_window")?;
+        non_negative(p.drum_merge, "drum_merge")?;
         // tempo.rs
         ensure(
             !p.multiples.is_empty(),
@@ -628,7 +637,7 @@ mod tests {
 
     #[test]
     fn what_a_sweep_could_get_wrong_is_refused() {
-        let bad: [Mistake; 17] = [
+        let bad: [Mistake; 19] = [
             ("median_size", |p| p.median_size = 16),
             ("median_size", |p| p.median_size = 0),
             ("min_bpm", |p| p.min_bpm = p.max_bpm),
@@ -649,7 +658,9 @@ mod tests {
             ("meters", |p| p.meters.clear()),
             ("scale_percentile", |p| p.scale_percentile = f64::NAN),
             ("energy_low_end", |p| p.energy_low_end = 5000.0),
-            ("drum_a", |p| p.drum_a = p.drum_b + 0.01),
+            ("drum_a", |p| p.drum_a = 1.5),
+            ("drum_window", |p| p.drum_window = 0.0),
+            ("drum_merge", |p| p.drum_merge = -0.01),
             ("drum_stream", |p| p.drum_stream = 2),
             ("drum_b", |p| p.drum_b = 1.5),
         ];

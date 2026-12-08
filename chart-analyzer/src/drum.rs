@@ -9,6 +9,11 @@
 //! measure is mapped to a weight with a ramp from `drum_a` to `drum_b` (see [`Params`]); where
 //! they are equal, the ramp is a step at `drum_b`.
 //!
+//! The weight is read after the streams are picked ([`relabel`]): an event of the low, mid or high
+//! stream stays when its strength times the weight is still at least `pick_floor`. The weight is
+//! the larger of the song's and a local one, from the measure of the events around it, so that a
+//! drum section in a piano song keeps its drums.
+//!
 //! This is not plan-v4 §7.3's definition (a per-event share against a reference): it is one
 //! number for the song. It is computed on the stream's events as they are picked, before the
 //! drum weight is applied to them.
@@ -81,19 +86,126 @@ pub fn drum_weight(m: f64, p: &Params) -> f64 {
     ((m - p.drum_a) / (p.drum_b - p.drum_a)).clamp(0.0, 1.0)
 }
 
+/// The four picked streams, `[t, strength]` each.
+pub struct Streams {
+    pub low: Vec<[f64; 2]>,
+    pub mid: Vec<[f64; 2]>,
+    pub high: Vec<[f64; 2]>,
+    pub harmonic: Vec<[f64; 2]>,
+}
+
+/// Clusters of `events` (sorted by time, `[t, strength]`) by single linkage: an event joins the
+/// cluster when it is at most `gap` after the previous event. A cluster is one event at its mean
+/// time, with its largest strength. The same rule as the evaluation's `merge_close`.
+pub fn merge_events(events: &[[f64; 2]], gap: f64) -> Vec<[f64; 2]> {
+    let mut out = vec![];
+    let (mut sum, mut n, mut best, mut prev) = (0.0, 0usize, 0.0f64, f64::NEG_INFINITY);
+    for e in events {
+        if n > 0 && e[0] - prev > gap {
+            out.push([round_to(sum / n as f64, 3), best]);
+            (sum, n, best) = (0.0, 0, 0.0);
+        }
+        sum += e[0];
+        n += 1;
+        best = best.max(e[1]);
+        prev = e[0];
+    }
+    if n > 0 {
+        out.push([round_to(sum / n as f64, 3), best]);
+    }
+    out
+}
+
+/// The phantom-drum relabel, after `pick`. The weight of an event of `low`, `mid` or `high` is
+/// the larger of the song's `w_song` and the window's: the drum weight of the median windowed
+/// mid-band share at the `measured` events (the stream `drum_stream` names) within
+/// `drum_window / 2` seconds either side, 0 with none. The event stays when `strength * weight`
+/// is at least `pick_floor` (compared in `f32`, as `pick` does). A `mid` event that does not stay
+/// moves into the harmonic stream with its strength; events of that stream within `drum_merge`
+/// of each other then become one. A `low` or `high` event that does not stay is dropped. With
+/// `w_song` of 1 the streams are returned as they are.
+pub fn relabel(
+    f: &Front,
+    nf: usize,
+    w_song: f64,
+    measured: &[[f64; 2]],
+    gap: f64,
+    s: Streams,
+    p: &Params,
+) -> Streams {
+    if w_song >= 1.0 || nf == 0 {
+        return s;
+    }
+    let shares = window_shares(f, nf, MEASURE_BAND, measured, gap);
+    let half = p.drum_window / 2.0;
+    let weight = |t: f64| {
+        let lo = measured.partition_point(|e| e[0] < t - half);
+        let hi = measured.partition_point(|e| e[0] <= t + half);
+        let w_window = if hi > lo {
+            drum_weight(median(&shares[lo..hi]), p)
+        } else {
+            0.0
+        };
+        w_song.max(w_window)
+    };
+    let keep = |e: &[f64; 2]| ((e[1] * weight(e[0])) as f32) >= p.pick_floor;
+    let mut harmonic = s.harmonic;
+    let mut mid = vec![];
+    for e in s.mid {
+        if keep(&e) {
+            mid.push(e);
+        } else {
+            harmonic.push(e);
+        }
+    }
+    harmonic.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    Streams {
+        low: s.low.into_iter().filter(&keep).collect(),
+        mid,
+        high: s.high.into_iter().filter(&keep).collect(),
+        harmonic: merge_events(&harmonic, p.drum_merge),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn events_20_ms_apart_are_one_and_40_ms_apart_are_two() {
+        let one = merge_events(&[[1.0, 0.3], [1.02, 0.5]], 0.03);
+        assert_eq!(one, vec![[1.01, 0.5]]);
+        let two = merge_events(&[[1.0, 0.3], [1.04, 0.5]], 0.03);
+        assert_eq!(two, vec![[1.0, 0.3], [1.04, 0.5]]);
+        // Single linkage: a chain of 25 ms steps is one cluster.
+        let chain = merge_events(&[[1.0, 0.2], [1.025, 0.4], [1.05, 0.3], [1.2, 0.3]], 0.03);
+        assert_eq!(chain, vec![[1.025, 0.4], [1.2, 0.3]]);
+        // Events further apart than the gap are not touched, even when the stream is ordinary.
+        let far = merge_events(&[[1.0, 0.3], [1.1, 0.5]], 0.03);
+        assert_eq!(far, vec![[1.0, 0.3], [1.1, 0.5]]);
+    }
+
+    #[test]
     fn the_ramp_ends_are_right() {
-        let p = Params::default();
+        let p = Params {
+            drum_a: 0.04,
+            drum_b: 0.05,
+            ..Params::default()
+        };
         assert_eq!(drum_weight(0.0, &p), 0.0);
         assert_eq!(drum_weight(p.drum_a, &p), 0.0);
         assert_eq!(drum_weight(p.drum_b, &p), 1.0);
         assert_eq!(drum_weight(0.9, &p), 1.0);
         let mid = drum_weight((p.drum_a + p.drum_b) / 2.0, &p);
         assert!((mid - 0.5).abs() < 1e-12, "{mid}");
+    }
+
+    #[test]
+    fn the_default_is_a_step_at_b() {
+        let p = Params::default();
+        assert!(p.drum_a >= p.drum_b);
+        assert_eq!(drum_weight(p.drum_b - 1e-6, &p), 0.0);
+        assert_eq!(drum_weight(p.drum_b, &p), 1.0);
     }
 
     #[test]

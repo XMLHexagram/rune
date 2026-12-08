@@ -15,8 +15,8 @@
 #[path = "../examples/support/metrics.rs"]
 mod metrics;
 
-use chart_analyzer::analyze_diag;
 use chart_analyzer::chart::Chart;
+use chart_analyzer::{Params, analyze_diag, analyze_with};
 use std::f64::consts::TAU;
 
 const SR: f64 = 22050.0;
@@ -709,6 +709,13 @@ fn mixed_track_gets_one_tempo_and_one_section() {
 /// second), which reads as a solo piano (w near 0 on its own). The limit of a song-level drum
 /// weight. Returns the read and the time the drums come in.
 fn piano_then_drums() -> (Read, f64) {
+    let (x, kit, notes) = piano_then_drums_signal();
+    let r = read("piano_then_drums", &x, 0.8, &kit, &onsets_of(&notes));
+    (r, 15.0)
+}
+
+/// The signal of [`piano_then_drums`], its drum hits and its notes.
+fn piano_then_drums_signal() -> (Vec<f64>, Vec<f64>, Vec<Note>) {
     let secs = 24.0;
     let mut rng = Lcg(31);
     let mut x = samples(secs);
@@ -732,8 +739,7 @@ fn piano_then_drums() -> (Read, f64) {
     notes.extend(piano_score(&kit, &mut rng, true));
     render(&mut x, &notes, PIANO, &mut rng);
     drums(&mut x, &kit);
-    let r = read("piano_then_drums", &x, 0.8, &kit, &onsets_of(&notes));
-    (r, 15.0)
+    (x, kit, notes)
 }
 
 /// The mean of a curve sampled every `hop` seconds over `t0..t1`.
@@ -879,15 +885,16 @@ fn note_rate_steps_show_in_the_streams_and_copy_into_every_stream() {
         0.5,
         "harmonic events/s, 14-20 s",
     );
-    // today: the low, mid and high streams get the same events: a single piano line is drums to
-    // them (phantom drums); stage 1 takes these away.
+    // Stage 2 (C2): a single piano line reads as no drums (w 0), so its events are not in the low,
+    // mid and high streams any more (they were the same events as the harmonic stream's: phantom
+    // drums). The mid ones moved into the harmonic stream, which keeps its rate above.
+    assert!(r.chart.drum_weight < 0.1, "w {}", r.chart.drum_weight);
     for (a, b) in [(0.0, 7.0), (7.0, 14.0), (14.0, 20.0)] {
-        let h = rate_in(&s.harmonic.events, a, b);
         for (name, st) in [("low", &s.low), ("mid", &s.mid), ("high", &s.high)] {
             near(
                 rate_in(&st.events, a, b),
-                h,
-                0.8,
+                0.0,
+                0.1,
                 &format!("{name} events/s, {a}-{b} s"),
             );
         }
@@ -972,7 +979,75 @@ fn a_piano_intro_then_drums_gets_one_weight_for_the_whole_song() {
     };
     report("intro", 0.0, 15.0);
     report("drums", 15.0, 23.5);
-    // The limit: the intro reads w = 0, and the song has one weight, so the drums at the end
-    // (35 % of it) get w = 0 too (the median over the song's low-stream events is the intro's).
+    // The song's weight is the intro's (the median over the song's low-stream events), so w is
+    // near 0; but the drum section's own events give it a local weight (C2: the larger of the two).
     assert!(r.chart.drum_weight < 0.1, "w {}", r.chart.drum_weight);
+    // Without the weight (a step at 0: w = 1) the streams are as `pick` makes them.
+    let (x, _, _) = piano_then_drums_signal();
+    let before = analyze_with(
+        &finish(&x, 0.8),
+        &Params {
+            drum_a: 0.0,
+            drum_b: 0.0,
+            ..Params::default()
+        },
+    )
+    .expect("analysis");
+    let count = |c: &Chart, t0: f64, t1: f64| {
+        let st = &c.streams;
+        [&st.low, &st.mid, &st.high]
+            .map(|s| s.events.iter().filter(|e| e[0] >= t0 && e[0] < t1).count())
+            .iter()
+            .sum::<usize>()
+    };
+    let (intro_before, intro_after) = (count(&before, 0.0, 15.0), count(&r.chart, 0.0, 15.0));
+    let (drums_before, drums_after) = (count(&before, 15.0, 24.0), count(&r.chart, 15.0, 24.0));
+    println!(
+        "piano_then_drums low+mid+high: intro {intro_before} -> {intro_after}, drums {drums_before} -> {drums_after}"
+    );
+    assert!(
+        intro_before >= 10,
+        "the intro has events today: {intro_before}"
+    );
+    assert!(
+        intro_after * 10 <= intro_before,
+        "the intro keeps {intro_after} of {intro_before}"
+    );
+    assert_eq!(
+        drums_after, drums_before,
+        "the drum section keeps its events"
+    );
+}
+
+#[test]
+fn a_song_with_weight_one_keeps_its_streams_exactly() {
+    // w_song = 1: the code path leaves every stream as `pick` made it.
+    let (x, _, _) = piano_then_drums_signal();
+    let samples = finish(&x, 0.8);
+    let a = analyze_with(
+        &samples,
+        &Params {
+            drum_a: 0.0,
+            drum_b: 0.0,
+            ..Params::default()
+        },
+    )
+    .expect("analysis");
+    // A window and a merge gap that would change anything do nothing at w = 1.
+    let b = analyze_with(
+        &samples,
+        &Params {
+            drum_a: 0.0,
+            drum_b: 0.0,
+            drum_window: 1.0,
+            drum_merge: 0.5,
+            ..Params::default()
+        },
+    )
+    .expect("analysis");
+    assert_eq!(a.drum_weight, 1.0);
+    assert_eq!(
+        serde_json::to_string(&a.streams).unwrap(),
+        serde_json::to_string(&b.streams).unwrap()
+    );
 }

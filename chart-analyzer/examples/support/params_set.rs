@@ -174,6 +174,8 @@ fields! {
     drum_a: f64,
     drum_b: f64,
     drum_stream: usize,
+    drum_window: f64,
+    drum_merge: f64,
     multiples: Vec<(f64, f64)>,
     min_bpm: f64,
     max_bpm: f64,

@@ -9,7 +9,7 @@
 
 use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
 use crate::diag::{Diagnostics, diagnostics};
-use crate::drum::{drum_weight, song_measure};
+use crate::drum::{Streams, drum_weight, relabel, song_measure};
 use crate::front::{CFPS, CHOP, EPS, EPS32, FPS, Front, SR};
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{floor_div, interp, mean, median, modulo, percentile, round_to, searchsorted, std};
@@ -552,10 +552,25 @@ fn back_impl(
             pick(odf, params.pick_gaps[stream], params)
         }
     };
-    chart.streams.low.events = picked(0, low);
-    chart.streams.mid.events = picked(1, mid);
-    chart.streams.high.events = pick(high, params.pick_gaps[2], params);
-    chart.streams.harmonic.events = pick(harmonic, params.pick_gaps[3], params);
+    // The phantom drums are weeded out after the picking (`drum::relabel`).
+    let s = relabel(
+        f,
+        nf,
+        r.drum_weight,
+        &r.measured,
+        params.pick_gaps[params.drum_stream.min(1)],
+        Streams {
+            low: picked(0, low),
+            mid: picked(1, mid),
+            high: pick(high, params.pick_gaps[2], params),
+            harmonic: pick(harmonic, params.pick_gaps[3], params),
+        },
+        params,
+    );
+    chart.streams.low.events = s.low;
+    chart.streams.mid.events = s.mid;
+    chart.streams.high.events = s.high;
+    chart.streams.harmonic.events = s.harmonic;
     chart.streams.phrase.events = phrase_starts(&stack, &r.ctimes, &r.loud01, params);
     chart.lead = lead_stream(
         f,
