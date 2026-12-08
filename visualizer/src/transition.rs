@@ -1305,6 +1305,7 @@ mod tests {
     fn music(intensity: f32, clock: f32) -> MusicValues {
         MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             locked: 1.0,
             meter: 4.0,
             intensity,

@@ -3,7 +3,7 @@
 A ledger only: the visualizer has no `Params` struct. It covers `src/chart.rs` (how the chart is
 read), `src/scene/signals.rs` and `src/scene/inputs.rs` (the signals made from the chart or the live
 audio), `src/moments.rs` (which effects play where; there is no `scene/moments.rs`),
-`src/switching.rs`, `src/bind/sources.rs`, `src/scene/audio.rs`, the consumers of `tempo` as a beat
+`src/switching.rs`, `src/bind/sources.rs`, `src/scene/audio.rs`, the consumers of `beat_tempo` as a beat
 length (`src/course.rs`, `src/scene/director.rs`, `src/bind/runtime.rs`, `src/bind/eval.rs`), and the
 decisions of `runtime.toml`. The live tracker `src/rhythm.rs` is ledgered at the end as out of scope.
 Stage 0a of the visualizer analysis work (plan-v4, TASK-4.39), revised after the stage-0 reviews.
@@ -35,12 +35,14 @@ analyzer's value, which is `none`.
 |---|---|---|---|---|---|
 | WCAG 2.3.1 Three Flashes or Below Threshold | every scene | at most 3 flashes in any 1 s period, or the flash below the general flash and red flash thresholds | W3C, WCAG 2.2, Success Criterion 2.3.1 (Level A), https://www.w3.org/TR/WCAG22/ (read 2026-12-08) | A | Holds on top of every `E` row, in every cell of the coverage matrix. No code enforces it yet. `HIT_GAP` (0.25 s) allows 4 hits per second, and the director's bursts of 3 to 4 hard cuts within a second are above the limit today (stage-0 review P1-7). |
 
-## Where `tempo` is a beat length
+## Where `beat_tempo` is a beat length
 
-While `locked` is above `FOLLOWED`, `tempo` is the beat, and these files turn beats into seconds with
-`60 / tempo` (docs/music.md): `switching.rs:46`, `course.rs:188`, `scene/director.rs:846` and `:892`,
-`bind/runtime.rs:594` and `:864`, `bind/eval.rs:1250` and `:1260`. Their rows say "Uses `tempo` as a
-beat length". Stage 1 of the plan has to keep these on the grid tempo when the motion tempo differs.
+`tempo` is the motion speed and `beat_tempo` the length of a beat (docs/music.md). While `locked` is
+above `FOLLOWED`, `beat_tempo` is the grid's tempo, and these files turn beats into seconds with
+`60 / beat_tempo`: `switching.rs:46`, `course.rs:188`, `scene/director.rs:846`, `:892` and `:989`,
+`bind/runtime.rs:594` and `:864`, `bind/eval.rs:1250` and `:1260`, and the built-in scenes whose
+`tempo` input reads `beat_tempo` (Emoji Tunnel, Neon Street, Paperclip and Torii Sea). Their rows say
+"Uses `beat_tempo` as a beat length". Where `motion_octave` is 0 the two are equal.
 
 ## Constants (analysis to signal)
 
@@ -53,7 +55,10 @@ beat length". Stage 1 of the plan has to keep these on the grid tempo when the m
 | `SILENT_LOUDNESS` | `chart.rs:47` | `0.05` | 0.05; loudness 0 to 1 against the song's range | none | none | Copy of the analyzer's `silence` (`chart-analyzer/src/params.rs`, hand-tuned 2026-10, TASK-4.7), "as the analyzer's streams take it". A change there needs the same change here. |
 | `SILENT_SPAN` | `chart.rs:50` | `1.0` | 1.0 s | none | none | How long the loudness must stay under `SILENT_LOUDNESS` for the song to count as silent, so that a staccato rest keeps the beat. A detection or filtering threshold, open to a later class-D sweep; not a visual-design choice. |
 | `LEVEL_RANK` | `chart.rs:76` | `0.5` | 0.5 | none | none | How much of a section's level is its rank in the song rather than its loudness. Also pinned by the comment of `director.cadence`. A detection or filtering threshold, open to a later class-D sweep; not a visual-design choice. |
-| `STREAM_KINDS` | `chart.rs:350` | `(long)` | 3 pairs | C | derivation: the analyzer's low, mid and high streams are the kick, snare and hat | Maps stream indices to event kinds, in `ChartState::events`. Structural. |
+| `MAGIC` | `chart.rs:141` | `*b"\xFFRCH"` | 4 bytes | C | derivation: plan-v4 section 7.7: 0xFF is never a valid first byte of a `bincode::config::standard()` v1 chart (a varint tag stops at 254), so an old decoder fails and a new one tells the versions apart | The prefix of a feed chart of version 2 and later. A wire format, not a tuned number. |
+| `VERSION` | `chart.rs:143` | `2` | version of the feed layout | C | derivation: plan-v4 section 7.7 (schema v2) | The byte after `MAGIC`. A wire format, not a tuned number. |
+| `MOTION_OCTAVE_MAX` | `chart.rs:145` | `3` | 3 octaves | none | none | The most a decoded chart's `motion_octave` may be from 0 (the analyzer writes -1, 0 or 1). A guard against a garbage feed (2^k stays finite); no record. |
+| `STREAM_KINDS` | `chart.rs:474` | `(long)` | 3 pairs | C | derivation: the analyzer's low, mid and high streams are the kick, snare and hat | Maps stream indices to event kinds, in `ChartState::events`. Structural. |
 | `HIT_DECAY` | `scene/signals.rs:19` | `0.2` | 0.2 s; time constant of `hit` fading | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | A swell gone within about half a second, slower than a kick's own envelope so that it reads on a screen. |
 | `HIT_GAP` | `scene/signals.rs:22` | `0.25` | 0.25 s; at most 4 hits per second | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The least time between two hits made from onsets. Two of them are 4 per second. Note for stage 4: WCAG 2.3.1 allows 3 flashes per second (see the constraint row below). A hit is not always a flash, but the limit has to hold in every scene that flashes on a hit. |
 | `CHART_HIT_MIN` | `scene/signals.rs:25` | `0.3` | 0.3; onset strength relative to the song | none | none | Onsets of the chart weaker than this are not hits: "ornaments and noise, not moments". A detection or filtering threshold, open to a later class-D sweep; not a visual-design choice. |
@@ -61,7 +66,7 @@ beat length". Stage 1 of the plan has to keep these on the grid tempo when the m
 | `HIT_MAX_FRAME` | `scene/signals.rs:31` | `2.0` | 2.0 s | none | none | A song time that moves by more than this between frames is a seek or a stall: no hit. A guard. |
 | `FALLBACK_STREAM` | `scene/signals.rs:34` | `3` | 3 | C | derivation: index of the harmonic stream in `ChartState::latest` | The stream that makes hits when there is no beat. Structural. |
 | `PHRASE_STREAM` | `scene/signals.rs:35` | `4` | 4 | C | derivation: index of the phrase stream in `ChartState::latest` | Structural. |
-| `TEMPO_GLIDE` | `scene/signals.rs:157` | `1.0` | 1.0 s; time constant | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How `tempo` glides to a new target: motion speed follows it. |
+| `TEMPO_GLIDE` | `scene/signals.rs:157` | `1.0` | 1.0 s; time constant | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How `tempo` and `beat_tempo` glide to a new target: motion speed follows it. |
 | `TEMPO_STEP` | `scene/signals.rs:161` | `2.0` | 2.0 bpm | none | none | A glide starts when the target steps by more than this in one frame. A guard; no record. |
 | `TEMPO_EXACT` | `scene/signals.rs:164` | `0.5` | 0.5 bpm | none | none | A glide ends within this of its target. A guard; no record. |
 | `TEMPO_GLIDE_TIME` | `scene/signals.rs:165` | `5.0` | 5.0 s | C | derivation: 5 time constants of `TEMPO_GLIDE`, exp(-5) = 0.67 %, under the 1 % the comment names | Longest a glide lasts. |
@@ -108,27 +113,27 @@ beat length". Stage 1 of the plan has to keep these on the grid tempo when the m
 | `IMPACT_DECAY` | `scene/signals.rs:248` | `0.35` | 0.35 s; time constant | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `impact` fading. |
 | `PULSE_CONFIDENCE` | `scene/inputs.rs:19` | `0.3` | 0.3 | none | none | The live tracker's confidence from which its beats count. Same number as the analyzer's `min_pulse` (`chart-analyzer/src/params.rs`, hand-tuned 2026-10, TASK-4.7), but a different measure: the live confidence and the chart's pulse are different quantities, so a change in one does not call for the same change in the other. |
 | `MAX_WALL_DT` | `scene/inputs.rs:21` | `1.0` | 1.0 s | none | none | The longest wall time one frame fades `hit` by, so a long pause empties it. A guard. |
-| `MAX_JUMP` | `scene/inputs.rs:247` | `8.0` | 8.0; beats, bars or sections | none | none | The largest jump of a counter that still counts crossings. A guard. |
+| `MAX_JUMP` | `scene/inputs.rs:252` | `8.0` | 8.0; beats, bars or sections | none | none | The largest jump of a counter that still counts crossings. A guard. |
 | `STRONG` | `moments.rs:27` | `&["flash", "glitch", "mosaic", "cutin"]` | flash, glitch, mosaic, cutin | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The effects that play only at a strong moment. |
 | `CUT_DRESSINGS` | `moments.rs:29` | `&["flash", "glitch", "mosaic", "dissolve", "fade"]` | flash, glitch, mosaic, dissolve, fade | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The transitions that may dress a cut, strong first. |
 | `LENS` | `moments.rs:32` | `&["glitch", "mosaic", "flare", "leak"]` | glitch, mosaic, flare, leak | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The lens effects, strong first. |
-| `FOLLOWED` | `switching.rs:10` | `0.5` | 0.5 | none | none | `locked` above this means the beat is followed, so that `tempo` can be used for durations. A detection threshold, open to a later class-D sweep. The same number as `CUE_LOCKED` and the `locked` above 0.5 of `runtime.toml`. |
+| `FOLLOWED` | `switching.rs:10` | `0.5` | 0.5 | none | none | `locked` above this means the beat is followed, so that `beat_tempo` can be used for durations. A detection threshold, open to a later class-D sweep. The same number as `CUE_LOCKED` and the `locked` above 0.5 of `runtime.toml`. |
 | `UNFOLLOWED_FADE_SECONDS` | `switching.rs:12` | `0.4` | 0.4 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time without a followed beat.  |
 | `UNFOLLOWED_DISSOLVE_SECONDS` | `switching.rs:14` | `1.2` | 1.2 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time without a followed beat.  |
-| `FADE_BEATS` | `switching.rs:16` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) |
-| `DISSOLVE_BEATS` | `switching.rs:18` | `2.0` | 2 beats | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) |
-| `CUTIN_HOLD_BEATS` | `switching.rs:20` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) |
+| `FADE_BEATS` | `switching.rs:16` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) |
+| `DISSOLVE_BEATS` | `switching.rs:18` | `2.0` | 2 beats | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) |
+| `CUTIN_HOLD_BEATS` | `switching.rs:20` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) |
 | `UNFOLLOWED_CUTIN_HOLD_SECONDS` | `switching.rs:22` | `0.6` | 0.6 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time without a followed beat.  |
 | `CUTIN_TEAR_SECONDS` | `switching.rs:25` | `10.0 / 60.0` | 10 frames at 60 fps = 0.1667 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How long the band of a cut-in tears away: ten frames at 60 fps, from the reference. |
-| `FLASH_RISE_BEATS` | `switching.rs:27` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) The flash is bound by WCAG 2.3.1 (constraint row). |
-| `FLASH_FALL_BEATS` | `switching.rs:28` | `2.0` | 2 beats | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) The flash is bound by WCAG 2.3.1 (constraint row). |
+| `FLASH_RISE_BEATS` | `switching.rs:27` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) The flash is bound by WCAG 2.3.1 (constraint row). |
+| `FLASH_FALL_BEATS` | `switching.rs:28` | `2.0` | 2 beats | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) The flash is bound by WCAG 2.3.1 (constraint row). |
 | `UNFOLLOWED_FLASH_SECONDS` | `switching.rs:30` | `(0.4, 0.8)` | 0.4 s to rise, 0.8 s to fall | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time without a followed beat. The flash is bound by WCAG 2.3.1 (constraint row). |
-| `MOSAIC_BEATS` | `switching.rs:32` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) |
+| `MOSAIC_BEATS` | `switching.rs:32` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) |
 | `UNFOLLOWED_MOSAIC_SECONDS` | `switching.rs:33` | `0.5` | 0.5 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time without a followed beat.  |
-| `GLITCH_BEATS` | `switching.rs:36` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) |
+| `GLITCH_BEATS` | `switching.rs:36` | `1.0` | 1 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) |
 | `UNFOLLOWED_GLITCH_SECONDS` | `switching.rs:37` | `0.5` | 0.5 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time without a followed beat.  |
 | `DRESSED_SHARE` | `switching.rs:40` | `0.5` | 0.5 | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | A transition that dresses a cut takes this share of what the same transition takes for a switch, so that it stays on the beat. |
-| `DRESSED_FLASH_RISE_BEATS` | `switching.rs:42` | `0.25` | 0.25 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `tempo` as a beat length. (`switching.rs:46`: 60 / `tempo` while `locked` is above `FOLLOWED`.) The flash is bound by WCAG 2.3.1 (constraint row). |
+| `DRESSED_FLASH_RISE_BEATS` | `switching.rs:42` | `0.25` | 0.25 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Transition time in beats. Uses `beat_tempo` as a beat length. (`switching.rs:46`: 60 / `beat_tempo` while `locked` is above `FOLLOWED`.) The flash is bound by WCAG 2.3.1 (constraint row). |
 | `AUDIBLE_FULL` | `bind/sources.rs:21` | `0.25` | 0.25 (loudness 0 to 1) | none | none | The loudness from which the music counts as fully heard for `audible`. A detection threshold, open to a later class-D sweep. |
 | `ALL` | `bind/sources.rs:94` | `[true, true, true]` | the levels (A, B, C) a source is available at | C | derivation: the three fallback levels of `docs/music.md` (A chart and a followed beat, B chart alone, C none) | Structural: which levels a source reads at. |
 | `A_ONLY` | `bind/sources.rs:95` | `[true, false, false]` | the levels (A, B, C) a source is available at | C | derivation: the three fallback levels of `docs/music.md` (A chart and a followed beat, B chart alone, C none) | Structural: which levels a source reads at. |
@@ -151,14 +156,14 @@ beat length". Stage 1 of the plan has to keep these on the grid tempo when the m
 | `FEEL_RATE` | `scene/audio.rs:36` | `100.0` | 100 Hz | none | none | The live change is resampled at this rate for its modulation spectrum: about the analyzer's frame rate of 100.23 frames/s. |
 | `FEEL_FFT` | `scene/audio.rs:37` | `1024` | 1024 samples | none | none | Structural: FFT size of the live modulation spectrum. |
 | `PEAK` | `course.rs:26` | `1.0 / 3.0` | 1/3 of the course | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Where the course is at its most. |
-| `UNFOLLOWED_SECONDS` | `course.rs:29` | `4.0` | 4.0 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How long a course lasts without a followed beat. Uses `tempo` as a beat length. (A followed course is measured in beats: `course.rs:188`, 60 / `tempo`, eased onto `clock`.) |
-| `UNFOLLOWED_BEAT_SECONDS` | `course.rs:30` | `0.5` | 0.5 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | A beat counts as this long without a followed beat (for the smoothing). Uses `tempo` as a beat length. (`course.rs:188` while followed.) |
+| `UNFOLLOWED_SECONDS` | `course.rs:29` | `4.0` | 4.0 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How long a course lasts without a followed beat. Uses `beat_tempo` as a beat length. (A followed course is measured in beats: `course.rs:188`, 60 / `beat_tempo`, eased onto `clock`.) |
+| `UNFOLLOWED_BEAT_SECONDS` | `course.rs:30` | `0.5` | 0.5 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | A beat counts as this long without a followed beat (for the smoothing). Uses `beat_tempo` as a beat length. (`course.rs:188` while followed.) |
 | `PUSH_SHARPNESS` | `course.rs:34` | `10.0` | 10 | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How sharp the push on each beat is: 86 % of a beat's motion in its first fifth. |
 | `ACCENT_RISE` | `course.rs:36` | `0.05` | 0.05 beat | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The accent of a push rises over about this much of a beat. |
 | `ACCENT_SETTLE` | `course.rs:37` | `4.0` | 4.0 | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How fast the accent settles over the rest of the beat. |
 | `ACCENT_PEAK` | `course.rs:39` | `0.5332` | 0.5332 | C | derivation: the peak of the accent curve for `ACCENT_RISE` and `ACCENT_SETTLE`, so that the curve is scaled to peak at 1 | Follows from the two rows above; changes with them. |
 | `PACE_FACTOR` | `scene/director.rs:23` | `1.5` | 1.5 | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | How much a calm pace stretches the seconds between cuts, and a busy one shortens them. |
-| `FORCED_BURST_SECONDS` | `scene/director.rs:25` | `0.25` | 0.25 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Without a followed beat, how long a burst a scene lab started waits between its cuts. Uses `tempo` as a beat length. (With a followed beat a burst is `bursts * 60 / tempo` long: `director.rs:846`, and a burst's position is `cue_in * tempo / 60`: `director.rs:892`.) |
+| `FORCED_BURST_SECONDS` | `scene/director.rs:25` | `0.25` | 0.25 s | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Without a followed beat, how long a burst a scene lab started waits between its cuts. Uses `beat_tempo` as a beat length. (With a followed beat a burst is `bursts * 60 / beat_tempo` long: `director.rs:846`, and a burst's position is `cue_in * beat_tempo / 60`: `director.rs:892`.) |
 | `PHRASE_BARS` | `scene/director.rs:27` | `8` | 8 bars | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The length of a phrase in a high section, in bars from the section's start. |
 | `PHRASE_BURSTS` | `scene/director.rs:31` | `false` | false | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | Whether the end of every phrase of a high section gets a burst of cuts. |
 | `BURST_ROLL` | `scene/director.rs:35` | `0xb057` | 0xb057 | C | derivation: a salt, so that the roll of a section's burst is not the roll of the moment at the same section start | Structural. |
@@ -168,8 +173,8 @@ beat length". Stage 1 of the plan has to keep these on the grid tempo when the m
 | `TRIGGER` | `bind/runtime.rs:157` | `&["trigger"]` | routing string | C | derivation: the `how`s a target accepts | Routing, structural. |
 | `FOLLOW` | `bind/runtime.rs:158` | `&["follow"]` | routing string | C | derivation: the `how`s a target accepts | Routing, structural. |
 | `STEP` | `bind/runtime.rs:159` | `&["step"]` | routing string | C | derivation: the `how`s a target accepts | Routing, structural. |
-| `SPECS` | `bind/runtime.rs:162` | `(long)` | table of targets | C | derivation: every decision the runtime opens | Routing, structural. Uses `tempo` as a beat length. (Gaps and fades written in beats or bars become seconds with `60 / tempo` while `locked` is above `FOLLOWED`: `bind/runtime.rs:594`, `:864`.) |
-| `HOWS` | `bind/eval.rs:26` | `&["follow", "trigger", "step", "pick", "accumulate"]` | the `how`s a binding knows | C | derivation: follow, trigger, step, pick, accumulate | Routing, structural. Uses `tempo` as a beat length. (`accumulate per = beat` moves by `tempo / 60` per second: `bind/eval.rs:1250`, `:1260`.) |
+| `SPECS` | `bind/runtime.rs:162` | `(long)` | table of targets | C | derivation: every decision the runtime opens | Routing, structural. Uses `beat_tempo` as a beat length. (Gaps and fades written in beats or bars become seconds with `60 / beat_tempo` while `locked` is above `FOLLOWED`: `bind/runtime.rs:594`, `:864`.) |
+| `HOWS` | `bind/eval.rs:26` | `&["follow", "trigger", "step", "pick", "accumulate"]` | the `how`s a binding knows | C | derivation: follow, trigger, step, pick, accumulate | Routing, structural. Uses `beat_tempo` as a beat length. (`accumulate per = beat` moves by `beat_tempo / 60` per second: `bind/eval.rs:1250`, `:1260`.) |
 | `MAX_OPTIONS` | `bind/eval.rs:28` | `64` | 64 | none | none | The most options a `pick` has. Structural limit. |
 | `NAMES` | `bind/eval.rs:43` | `"linear, smooth, in, out"` | interpolation names | C | derivation: the names of the easings the bindings accept | Structural. |
 
@@ -221,10 +226,10 @@ Numbers written inside functions, not named constants. Not checked by the ledger
 
 | name | where | value | in s or Hz | class | source | note |
 |---|---|---|---|---|---|---|
-| beat event strength | chart.rs:345 | clamp(0.1, 1.0) |  | none | none | Strength of a beat event, from the analyzer's `Beat.strength` (which is `onset / strength_full`, `strength_full` having no source). No record of how it was chosen. |
-| onset event strength | chart.rs:364 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
-| section accent strength | chart.rs:377 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
-| envelope cut-off | chart.rs:556 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |
+| beat event strength | chart.rs:469 | clamp(0.1, 1.0) |  | none | none | Strength of a beat event, from the analyzer's `Beat.strength` (which is `onset / strength_full`, `strength_full` having no source). No record of how it was chosen. |
+| onset event strength | chart.rs:488 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
+| section accent strength | chart.rs:501 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
+| envelope cut-off | chart.rs:690 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |
 | feel to tempo, 3 Hz and 7 Hz | scene/signals.rs:271 | (feel - 3) / 4, clamped to 0..1 | 3 Hz is slow, 7 Hz is fast | none | none | The `feel` values that `TEMPO_FEEL_SLOW` and `TEMPO_FEEL_FAST` stand for. The analyzer's own measurements are 3 to 4 Hz for ballads and classical and 6 to 7.4 for drum and bass, dubstep, hardcore and metal (TASK-4.7). A detection-side mapping, open to a later class-D sweep. |
 | effect chances, default | moments.rs:50 | strong 0.4, medium 0.15 | 40 % of strong moments, 15 % of medium ones | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::Default`: about two effects in a song. |
 | effect chances, more | moments.rs:54 | strong 0.6, medium 0.3 | 60 % and 30 % | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::More`. |

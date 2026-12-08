@@ -126,6 +126,97 @@ pub struct Chart {
     lead: Vec<Lead>,
     curves: Curves,
     song_feel: f64,
+    /// How sure the analysis is of the tempo, 0 to 1.
+    tempo_confidence: f64,
+    /// The scene's motion speed is `bpm * 2^motion_octave` (see `Tempo::motion_octave` of the
+    /// analyzer); 0 where the grid and the motion are the same.
+    motion_octave: i32,
+    /// How much the song sounds like it has drums, 0 to 1; 1 where it was not measured.
+    drum_weight: f64,
+}
+
+/// The magic that opens a feed chart of version 2 and later. 0xFF is never the first byte of a
+/// version 1 chart (the varint of its first length stops at 254 as a tag), so the two cannot be
+/// mistaken, and an old decoder fails on a new chart at once.
+const MAGIC: [u8; 4] = *b"\xFFRCH";
+/// The version of the feed layout [`Chart::encode`] writes, the byte after [`MAGIC`].
+const VERSION: u8 = 2;
+/// The motion octave a decoded chart may hold; the analyzer writes -1, 0 or 1.
+const MOTION_OCTAVE_MAX: i32 = 3;
+
+/// Version 1 of the feed layout (no prefix), frozen: [`Chart`] before the tempo confidence, the
+/// motion octave and the drum weight. A chart written then still decodes through it. `Section`
+/// and `Lead` are the crate's own, and a change to either has to freeze a copy here.
+#[derive(Deserialize)]
+struct ChartV1 {
+    beats: Vec<BeatV1>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesV1,
+    song_feel: f64,
+}
+
+/// A beat of [`ChartV1`], as `chart_analyzer::chart::Beat` was then.
+#[derive(Deserialize)]
+struct BeatV1 {
+    t: f64,
+    bar: i64,
+    pos: i64,
+    strength: f64,
+    confidence: f64,
+}
+
+/// The curves of [`ChartV1`], as `chart_analyzer::chart::Curves` was then.
+#[derive(Deserialize)]
+struct CurvesV1 {
+    hop: f64,
+    loudness: Vec<f64>,
+    brightness: Vec<f64>,
+    percussive: Vec<f64>,
+    beat_conf: Vec<f64>,
+    feel: Vec<f64>,
+}
+
+impl From<ChartV1> for Chart {
+    /// A version 1 chart reads as one with no tempo confidence, no motion octave and the full
+    /// drum weight, which is what the song was drawn with then.
+    fn from(v1: ChartV1) -> Self {
+        Self {
+            beats: v1
+                .beats
+                .into_iter()
+                .map(|b| Beat {
+                    t: b.t,
+                    bar: b.bar,
+                    pos: b.pos,
+                    strength: b.strength,
+                    confidence: b.confidence,
+                })
+                .collect(),
+            beats_per_bar: v1.beats_per_bar,
+            meter_confidence: v1.meter_confidence,
+            sections: v1.sections,
+            song: v1.song,
+            streams: v1.streams,
+            lead: v1.lead,
+            curves: Curves {
+                hop: v1.curves.hop,
+                loudness: v1.curves.loudness,
+                brightness: v1.curves.brightness,
+                percussive: v1.curves.percussive,
+                beat_conf: v1.curves.beat_conf,
+                feel: v1.curves.feel,
+            },
+            song_feel: v1.song_feel,
+            tempo_confidence: 0.0,
+            motion_octave: 0,
+            drum_weight: 1.0,
+        }
+    }
 }
 
 /// Musical event category returned by [`Chart::events_in`].
@@ -220,19 +311,41 @@ pub struct ChartState {
     /// beats go on through it at the last tempo, but there is no beat there to follow, so
     /// scenes are told of none (see [`crate::scene::inputs::music`]).
     pub silent: bool,
+    /// The scene's motion speed is the beat's `bpm * 2^motion_octave`: 0 where they agree.
+    pub motion_octave: i32,
+    /// How sure the analysis is of the tempo, 0 to 1 (0 in a chart that predates it).
+    pub tempo_confidence: f64,
+    /// How much the song sounds like it has drums, 0 to 1. [`Chart::at`] fills it in; a
+    /// default state, which is no chart, has 0.
+    pub drum_weight: f64,
 }
 
 impl Chart {
-    /// Encode a completed analysis for the renderer feed.
+    /// Encode a completed analysis for the renderer feed: the version 2 layout, which opens with
+    /// [`MAGIC`] and [`VERSION`].
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
-        bincode_serde::encode_to_vec(self, config::standard()).map_err(Into::into)
+        let mut bytes = MAGIC.to_vec();
+        bytes.push(VERSION);
+        bincode_serde::encode_into_std_write(self, &mut bytes, config::standard())?;
+        Ok(bytes)
     }
 
-    /// Decode a chart supplied by the renderer feed.
+    /// Decode a chart supplied by the renderer feed: version 2 (with the prefix), or version 1
+    /// (without), which reads with the defaults of what it lacks. A prefix with another version
+    /// is an error.
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
-        let (chart, consumed) =
-            bincode_serde::decode_from_slice::<Self, _>(bytes, config::standard())?;
-        anyhow::ensure!(consumed == bytes.len(), "chart has trailing bytes");
+        let chart = if bytes.first() == Some(&MAGIC[0]) {
+            let body = bytes
+                .strip_prefix(&MAGIC)
+                .ok_or_else(|| anyhow::anyhow!("chart has a bad magic"))?;
+            let (&version, body) = body
+                .split_first()
+                .ok_or_else(|| anyhow::anyhow!("chart has no version"))?;
+            anyhow::ensure!(version == VERSION, "chart has unknown version {version}");
+            decode_whole::<Self>(body)?
+        } else {
+            decode_whole::<ChartV1>(bytes)?.into()
+        };
         // A lead names none (0) or one of the streams, which `Chart::at` indexes with. A
         // decoded chart may hold anything, so refuse what the lookup cannot use.
         anyhow::ensure!(
@@ -242,6 +355,14 @@ impl Chart {
                     && (0.0..=STREAMS.len() as f64).contains(&lead.stream)
             }),
             "chart has an invalid lead stream"
+        );
+        anyhow::ensure!(
+            chart.motion_octave.abs() <= MOTION_OCTAVE_MAX,
+            "chart has an invalid motion octave"
+        );
+        anyhow::ensure!(
+            chart.drum_weight.is_finite() && chart.tempo_confidence.is_finite(),
+            "chart has a value that is not a number"
         );
         Ok(chart)
     }
@@ -310,6 +431,9 @@ impl Chart {
             lead,
             curves: chart.curves,
             song_feel: chart.tempo.feel,
+            tempo_confidence: chart.tempo.confidence,
+            motion_octave: chart.tempo.motion_octave,
+            drum_weight: chart.drum_weight,
         }
     }
 
@@ -393,6 +517,9 @@ impl Chart {
         let mut state = ChartState {
             beats_per_bar: self.beats_per_bar,
             meter_confidence: self.meter_confidence,
+            motion_octave: self.motion_octave,
+            tempo_confidence: self.tempo_confidence,
+            drum_weight: self.drum_weight.clamp(0.0, 1.0),
             ..ChartState::default()
         };
         self.beats_at(t, &mut state);
@@ -491,6 +618,13 @@ fn ranked(mut sections: Vec<Section>) -> Vec<Section> {
         s.rank = (below + 0.5 * same) / total;
     }
     sections
+}
+
+/// Decodes `T` from the whole of `bytes`.
+fn decode_whole<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> anyhow::Result<T> {
+    let (value, consumed) = bincode_serde::decode_from_slice::<T, _>(bytes, config::standard())?;
+    anyhow::ensure!(consumed == bytes.len(), "chart has trailing bytes");
+    Ok(value)
 }
 
 /// The rhythm the scenes get: the beats come from the song's chart and from nothing else.
@@ -1051,6 +1185,76 @@ mod tests {
 
     fn chart() -> Chart {
         Chart::from_analysis(serde_json::from_str(CHART).unwrap())
+    }
+
+    /// `chart()` as the encoder before the version prefix wrote it (made at d6e7a800c).
+    const V1_CHART: &str = concat!(
+        "05000000000000f03f0000000000000000f03f9a9999999999e93f000000000000f83f0002000000000000f03f9a9999",
+        "999999e93f00000000000000400004000000000000f03f9a9999999999e93f00000000000004400006000000000000f0",
+        "3f9a9999999999e93f00000000000008400200000000000000f03f333333333333e33f00000000000010406666666666",
+        "66e63f02000000000000000000000000000020400000000000000000333333333333d33f000000000000000000000000",
+        "0000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f00000000",
+        "00000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f020000",
+        "00000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f0",
+        "3f000200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000",
+        "000000000000000000e03f030000000000000000000000000000f03f000000000000e03f010000000000000000010000",
+        "00000000000001000000000000000002000000000000104000000000000018400000000000001440",
+    );
+
+    fn from_hex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_chart_written_before_the_prefix_decodes_with_the_defaults() {
+        let bytes = from_hex(V1_CHART);
+        assert_ne!(bytes[0], MAGIC[0]);
+        let old = Chart::decode(&bytes).unwrap();
+        assert_eq!(
+            (old.tempo_confidence, old.motion_octave, old.drum_weight),
+            (0.0, 0, 1.0)
+        );
+        // What the chart held then is still there: it is `chart()` with the defaults.
+        let now = chart();
+        assert_eq!(old.beats, now.beats);
+        assert_eq!(old.curves, now.curves);
+        assert_eq!(old.lead.len(), now.lead.len());
+        assert_eq!(old.at(1.75), {
+            let mut s = now.at(1.75);
+            s.tempo_confidence = 0.0;
+            s
+        });
+    }
+
+    #[test]
+    fn a_chart_of_version_2_round_trips_with_its_prefix() {
+        let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+        json["tempo"]["motion_octave"] = 1.into();
+        json["drum_weight"] = 0.25.into();
+        let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+        let bytes = chart.encode().unwrap();
+        assert_eq!(&bytes[..5], b"\xFFRCH\x02");
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.encode().unwrap(), bytes);
+        let state = back.at(1.75);
+        assert_eq!(state.motion_octave, 1);
+        assert_eq!(state.drum_weight, 0.25);
+        assert_eq!(state.tempo_confidence, 0.9);
+    }
+
+    #[test]
+    fn an_unknown_version_or_a_bad_prefix_is_refused() {
+        let mut bytes = chart().encode().unwrap();
+        bytes[4] = 3;
+        assert!(Chart::decode(&bytes).is_err());
+        bytes[4] = 1;
+        assert!(Chart::decode(&bytes).is_err());
+        assert!(Chart::decode(b"\xFFRCH").is_err());
+        assert!(Chart::decode(b"\xFFRCX\x02").is_err());
+        assert!(Chart::decode(b"\xFF").is_err());
     }
 
     #[test]

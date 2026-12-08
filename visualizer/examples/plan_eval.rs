@@ -29,7 +29,7 @@
 //!   `eval` run (its cell, split and drum tag are read from the row; the chart is
 //!   `DIR/<fnv1a of the audio path>.json`; truth comes from the manifest's `beats` and
 //!   `onsets_csv` files, and from `STEM.truth.json` beside a prototype-corpus song). `--out`
-//!   writes `plan.jsonl`, `plan.md` and `series/<key>.bin` (the `tempo`, `locked`, `level`,
+//!   writes `plan.jsonl`, `plan.md` and `series/<key>.bin` (the `tempo`, `beat_tempo`, `locked`, `level`,
 //!   `hit`, `intensity` and `drive` series).
 //! - `plan_eval compare BASE_DIR NEW_DIR`: two such runs, track by track and cell by cell.
 //!   `plan_eval tolerances RUN_DIR`: the tolerance table of a run.
@@ -389,7 +389,15 @@ fn loudness_at(loudness: &[f64], hop: f64, t: f64) -> f64 {
 }
 
 /// The series a run keeps of each track, for `compare`: the lab's columns of these names.
-const KEPT: [&str; 6] = ["tempo", "locked", "level", "hit", "intensity", "drive"];
+const KEPT: [&str; 7] = [
+    "tempo",
+    "beat_tempo",
+    "locked",
+    "level",
+    "hit",
+    "intensity",
+    "drive",
+];
 
 /// The value at the quantile `q` (0 to 1) of the sorted `values`, nearest rank; none when empty.
 fn quantile(values: &[f64], q: f64) -> Option<f64> {
@@ -577,6 +585,7 @@ fn evaluate_full(
         "hits_max_per_s": max_per_second(&hit_times).0,
         "hit_dist": col("hit").map_or(Value::Null, distribution),
         "tempo_dist": col("tempo").map_or(Value::Null, distribution),
+        "beat_tempo_dist": col("beat_tempo").map_or(Value::Null, distribution),
         "cuts": cut_times.len(),
         "cuts_per_min": opt(per_minute(cut_times.len())),
         "moments_strong": strong_times.len(),
@@ -1409,6 +1418,9 @@ fn compare_runs(
         cell: String,
         key: String,
         tempo: Option<f64>,
+        /// The same for `beat_tempo`, against the base's `beat_tempo`, or its `tempo` where the
+        /// base was made before the two were split (then they were one).
+        beat_tempo: Option<f64>,
         /// Whether the grid beats of the two charts are the same.
         grid_same: bool,
         /// Whether the tempo gate holds, and whether it needed an octave.
@@ -1428,9 +1440,16 @@ fn compare_runs(
             continue;
         };
         let series = |dir: &Path| read_series(&dir.join("series").join(format!("{key}.bin")));
-        let (tempo, ks) = match (series(base), series(new)) {
+        let (tempo, beat_tempo, ks) = match (series(base), series(new)) {
             (Ok(bs), Ok(ns)) => (
                 match (bs.get("tempo"), ns.get("tempo")) {
+                    (Some(a), Some(b)) => series_difference(a, b),
+                    _ => Some(f64::INFINITY),
+                },
+                match (
+                    bs.get("beat_tempo").or(bs.get("tempo")),
+                    ns.get("beat_tempo"),
+                ) {
                     (Some(a), Some(b)) => series_difference(a, b),
                     _ => Some(f64::INFINITY),
                 },
@@ -1439,7 +1458,7 @@ fn compare_runs(
                     _ => None,
                 },
             ),
-            _ => (Some(f64::INFINITY), None),
+            _ => (Some(f64::INFINITY), Some(f64::INFINITY), None),
         };
         let grid_same = grid_beats(&charts.0.join(format!("{key}.json")))?
             == grid_beats(&charts.1.join(format!("{key}.json")))?;
@@ -1459,6 +1478,7 @@ fn compare_runs(
             cell: b["cell"].as_str().unwrap_or("none").to_string(),
             key: key.clone(),
             tempo,
+            beat_tempo,
             grid_same,
             tempo_ok,
             octave,
@@ -1486,7 +1506,8 @@ fn compare_runs(
          `*` marks a 95 % bootstrap interval of the mean difference over tracks that excludes 0.\n\n\
          - tracks paired: {}; missing or failed in the new run: {}; tracks that fail the tempo gate: {}.\n\
          - **Tempo gate (plan-v4 section 7.2).** Grid beats unchanged (same beat times in the two charts): {} tracks, `tempo` identical in {}. \
-         Grid beats changed: {} tracks, `tempo` within 4 % of the base (Acc1) in {} of them, of which {} only up to an octave (x2, x4, /2, /4).\n\n",
+         Grid beats changed: {} tracks, `tempo` within 4 % of the base (Acc1) in {} of them, of which {} only up to an octave (x2, x4, /2, /4).\n\
+         - **`beat_tempo`** (the length of a beat; against the base's `beat_tempo`, or its `tempo` where it has none): identical in {} of {} tracks with the grid beats unchanged, and in {} of {} tracks in all.\n\n",
         base.display(),
         new.display(),
         split.map_or(String::new(), |s| format!(", split {s}")),
@@ -1501,6 +1522,10 @@ fn compare_runs(
             .iter()
             .filter(|p| p.tempo_ok && p.octave)
             .count(),
+        same_grid.iter().filter(|p| p.beat_tempo.is_none()).count(),
+        same_grid.len(),
+        pairs.iter().filter(|p| p.beat_tempo.is_none()).count(),
+        pairs.len(),
     );
     md += &format!(
         "| cell | n | grid same: tempo identical | grid changed: tempo ok | tempo max rel diff | KS(hit) mean | {} |\n|---|---:|---:|---:|---:|---:|{}\n",
@@ -1783,7 +1808,7 @@ fn summary_markdown(setup: &Setup, seeds: u32, rows: &[Value]) -> String {
 /// The tables of [`summary_markdown`] for the tracks of one subset, by cell.
 fn summary_tables(cells: &BTreeMap<String, Vec<Value>>, list_bursts: bool) -> String {
     let mut out = String::new();
-    let columns: [(&str, &[&str], usize); 13] = [
+    let columns: [(&str, &[&str], usize); 14] = [
         ("hits/min", &["hits_per_min"], 1),
         ("hits max/s", &["hits_max_per_s"], 1),
         ("cuts/min", &["cuts_per_min"], 1),
@@ -1797,6 +1822,7 @@ fn summary_tables(cells: &BTreeMap<String, Vec<Value>>, list_bursts: bool) -> St
         ("hit p90", &["hit_dist", "p90"], 2),
         ("hit p99", &["hit_dist", "p99"], 2),
         ("tempo mean", &["tempo_dist", "mean"], 1),
+        ("beat_tempo mean", &["beat_tempo_dist", "mean"], 1),
     ];
     out += &format!(
         "| cell | n | {} |\n|---|---:|{}\n",
@@ -2388,6 +2414,12 @@ mod tests {
         let same = compare_runs(&base, &base, None, (&base_charts, &base_charts)).unwrap();
         assert_eq!((same.missing, same.tempo_fails), (0, 0), "{}", same.md);
         assert!(same.md.contains("| c | 2 | 2/2 | 0/0 |"), "{}", same.md);
+        // The beat's tempo is told too: identical in a run against itself.
+        assert!(
+            same.md.contains("identical in 2 of 2 tracks with the grid beats unchanged, and in 2 of 2 tracks in all"),
+            "{}",
+            same.md
+        );
 
         // A chart with a slower beat: the grid changed and the tempo is not an octave of the base's.
         let mut changed = steady.clone();

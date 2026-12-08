@@ -113,11 +113,15 @@ pub struct MusicValues {
     /// How high the section is in the song, 0 to 1: half its loudness, half its rank among the
     /// song's sections (see `scene::signals`).
     pub level: f32,
+    /// How long a beat is, in bpm (never 0): the grid's tempo while the beat is followed, else
+    /// `tempo`. Durations in beats and everything in phase with `clock` take it. Where the
+    /// motion octave is 0 it equals `tempo`.
+    pub beat_tempo: f32,
 }
 
 impl MusicValues {
     /// Name and value of every field, in the order of `struct Music`. New fields go at the end.
-    pub fn fields(&self) -> [(&'static str, Word); 58] {
+    pub fn fields(&self) -> [(&'static str, Word); 59] {
         use Word::{F, U};
         [
             ("song_time", F(self.song_time)),
@@ -178,10 +182,11 @@ impl MusicValues {
             ("impact", F(self.impact)),
             ("flow", F(self.flow)),
             ("level", F(self.level)),
+            ("beat_tempo", F(self.beat_tempo)),
         ]
     }
 
-    /// Export all 58 fields as `f32` values in the exact order of `struct Music`.
+    /// Export all 59 fields as `f32` values in the exact order of `struct Music`.
     pub fn to_floats(self) -> Vec<f32> {
         self.fields()
             .into_iter()
@@ -447,12 +452,13 @@ mod tests {
             cues: 2,
             impact: 0.25,
             flow: 7.5,
+            beat_tempo: 100.0,
             ..Default::default()
         };
         let bytes = m.bytes();
-        // 58 words padded to a multiple of 16 bytes; the newest are last and the old ones have
+        // 59 words padded to a multiple of 16 bytes; the newest are last and the old ones have
         // not moved.
-        assert_eq!(m.fields().len(), 58);
+        assert_eq!(m.fields().len(), 59);
         assert_eq!(bytes.len(), 240);
         assert_eq!(&bytes[0..4], &2.0f32.to_le_bytes());
         assert_eq!(&bytes[140..144], &1u32.to_le_bytes());
@@ -462,11 +468,14 @@ mod tests {
         assert_eq!(&bytes[184..188], &2u32.to_le_bytes());
         assert_eq!(&bytes[220..224], &0.25f32.to_le_bytes());
         assert_eq!(&bytes[224..228], &7.5f32.to_le_bytes());
-        assert_eq!(&bytes[228..240], &[0; 12]);
+        assert_eq!(&bytes[228..232], &[0; 4]);
+        assert_eq!(&bytes[232..236], &100.0f32.to_le_bytes());
+        assert_eq!(&bytes[236..240], &[0; 4]);
         let names: Vec<_> = m.fields().iter().map(|(name, _)| *name).collect();
         assert_eq!(&names[39..42], ["hit", "tempo", "clock"]);
         assert_eq!(names[55], "impact");
         assert_eq!(names[56], "flow");
+        assert_eq!(names[58], "beat_tempo");
     }
 
     #[test]

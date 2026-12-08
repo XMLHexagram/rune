@@ -240,7 +240,7 @@ mod tests {
     use super::*;
     use crate::bind::{Bindings, Frame, Level, SOURCES};
     use crate::chart::trusted_rhythm;
-    use crate::lab::{ColumnKind, ColumnPlan, LabColumns};
+    use crate::lab::{ColumnGroup, ColumnKind, ColumnPlan, LabColumns};
     use crate::scene::{MusicValues, Pace, fixtures, mix_seed, song_seed};
     use std::{cell::Cell, sync::Arc, time::Instant};
 
@@ -462,6 +462,83 @@ mod tests {
 
     fn max(values: &[f32]) -> f32 {
         values.iter().copied().fold(f32::NAN, f32::max)
+    }
+
+    /// A chart whose motion is twice its grid: bursts, fades and the effects' beats are in beats
+    /// of the grid, so the plan is the one of the same chart with no octave, to the step; only the
+    /// speed `tempo` is doubled.
+    #[test]
+    fn a_motion_octave_leaves_the_plan_on_the_grid_and_doubles_only_the_speed() {
+        let flat = fixtures::chart_octave(&SECTIONS, 0);
+        let fast = fixtures::chart_octave(&SECTIONS, 1);
+        let lab = lab_of(fixtures::lab_scene());
+        let (flat_plan, fast_plan) = (planned_with(&flat, &lab, 1), planned_with(&fast, &lab, 1));
+        // The burst, the cuts, the looks, the moments with their effects and the hits.
+        assert!(
+            flat_plan.cuts.iter().any(|cut| cut.fill == 4),
+            "{flat_plan:?}"
+        );
+        assert!(flat_plan.moments.iter().any(|m| m.effect.is_some()));
+        assert_eq!(fast_plan.cuts, flat_plan.cuts);
+        assert_eq!(fast_plan.looks, flat_plan.looks);
+        assert_eq!(fast_plan.moments, flat_plan.moments);
+        assert_eq!(fast_plan.hits, flat_plan.hits);
+        // They land on the beats of the grid (a beat every 0.5 s), to the plan's step.
+        let on_grid = |t: f64| {
+            let off = (t / 0.5 - (t / 0.5).round()).abs() * 0.5;
+            off < 2.0 * STEP
+        };
+        let burst: Vec<f64> = fast_plan
+            .cuts
+            .iter()
+            .filter(|cut| cut.fill > 0)
+            .map(|cut| cut.time)
+            .collect();
+        assert_eq!(burst.len(), 4);
+        assert!(burst.iter().all(|&t| on_grid(t)), "{burst:?}");
+        assert!(fast_plan.hits.iter().all(|&t| on_grid(t)));
+        assert!(
+            fast_plan.moments.iter().all(|m| on_grid(m.time)),
+            "{fast_plan:?}"
+        );
+        // Every column of the director and the looks (the fades among them) is the same.
+        let columns = &lab.columns.columns;
+        let at = |id: &str| columns.iter().position(|c| c.id == id).unwrap();
+        for (i, c) in columns.iter().enumerate() {
+            let same = |a: &SongPlan, b: &SongPlan| {
+                let (a, b) = (
+                    a.series.as_ref().unwrap().column(i),
+                    b.series.as_ref().unwrap().column(i),
+                );
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+            };
+            if matches!(c.group, ColumnGroup::Director | ColumnGroup::Looks)
+                || [
+                    "clock",
+                    "beat_tempo",
+                    "locked",
+                    "hits",
+                    "beats",
+                    "bars",
+                    "meter",
+                ]
+                .contains(&c.id.as_str())
+            {
+                assert!(same(&flat_plan, &fast_plan), "column {}", c.id);
+            }
+        }
+        // The speed is twice the beat's, once the glide that opens the song is over.
+        let (tempo, beat_tempo) = (
+            series_of(&fast_plan, &lab, "tempo"),
+            series_of(&fast_plan, &lab, "beat_tempo"),
+        );
+        assert_eq!(at("tempo") + 1, at("beat_tempo"));
+        assert!(tempo.len() > 100);
+        for i in 100..tempo.len() {
+            assert_eq!((tempo[i], beat_tempo[i]), (240.0, 120.0), "bucket {i}");
+        }
+        let flat_tempo = series_of(&flat_plan, &lab, "tempo");
+        assert!(flat_tempo[100..].iter().all(|&t| t == 120.0));
     }
 
     #[test]
