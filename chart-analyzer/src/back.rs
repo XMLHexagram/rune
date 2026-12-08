@@ -407,19 +407,17 @@ pub fn rhythm_with_beat_odf(
         / (act_sum + EPS);
     r.feels = fl.values;
     r.fcenters = fl.centers;
-    let (t, octave) = tempo_diag(&r.odf, r.song_feel, params);
+    let (t, octave) = tempo_diag(&r.odf, r.song_feel, w_song, params);
     r.octave = Some(octave);
+    let slow_periods = t.slow_periods.clone();
+    let slow_clarity = t.slow_clarity.clone();
     let periods: Vec<f64> = t.periods.iter().map(|&p| p as f64).collect();
     // The beat period at every frame, following the tempo through the song.
     r.period = (0..nf)
         .map(|i| interp(i as f64 / FPS, &t.centers, &periods))
         .collect();
     let bpm0 = 60.0 * FPS / median(&periods);
-    r.conf_w = t
-        .clarity
-        .iter()
-        .map(|c| ((c - params.clarity_from) / params.clarity_range).clamp(0.0, 1.0))
-        .collect();
+    r.conf_w = pulse_confidence(&t.clarity, params);
     r.ccenters = t.centers;
     r.song_pulse = percentile(&r.conf_w, params.pulse_percentile);
     r.tempo = ChartTempo {
@@ -443,7 +441,62 @@ pub fn rhythm_with_beat_odf(
     let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
     r.meter = meter;
     r.beats = beats;
+    // The slow grid (C3): where the fast grid has a pulse (it found beats) and the slow octave is
+    // a candidate, the grid, its beats and its meter are made again at the slow octave; it is kept
+    // only when its meter is at least as sure as the fast grid's. The motion keeps the fast speed.
+    if let (Some(slow), true) = (&slow_periods, r.tempo.bpm > 0.0) {
+        let slow_f: Vec<f64> = slow.iter().map(|&p| p as f64).collect();
+        let period: Vec<f64> = (0..nf)
+            .map(|i| interp(i as f64 / FPS, &r.ccenters, &slow_f))
+            .collect();
+        let km: Vec<f64> = r
+            .odfs
+            .low
+            .iter()
+            .zip(&r.odfs.mid)
+            .map(|(a, b)| a + b)
+            .collect();
+        let b = find_beats(beat_odf.unwrap_or(&r.odf), &km, &period, params);
+        let fast_beats_t =
+            std::mem::replace(&mut r.beats_t, b.iter().map(|&i| i as f64 / FPS).collect());
+        // The confidence describes the grid that ships: the same functions, on the slow path.
+        let slow_conf = pulse_confidence(slow_clarity.as_deref().unwrap_or_default(), params);
+        let fast_conf = std::mem::replace(&mut r.conf_w, slow_conf);
+        let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
+        if keeps_slow_grid(meter.confidence, r.meter.confidence) {
+            r.period = period;
+            r.tempo.bpm = round_to(
+                bpm_from_beats(&r.beats_t, 60.0 * FPS / median(&slow_f), params.bpm_span),
+                2,
+            );
+            r.tempo.motion_octave = 1;
+            r.song_pulse = percentile(&r.conf_w, params.pulse_percentile);
+            r.tempo.confidence = round_to(r.song_pulse, 2);
+            r.meter = meter;
+            r.beats = beats;
+            if let Some(o) = r.octave.as_mut() {
+                o.slow_taken = true;
+            }
+        } else {
+            r.beats_t = fast_beats_t;
+            r.conf_w = fast_conf;
+        }
+    }
     r
+}
+
+/// The pulse confidence of every window, 0 to 1, from its pulse clarity.
+fn pulse_confidence(clarity: &[f64], params: &Params) -> Vec<f64> {
+    clarity
+        .iter()
+        .map(|c| ((c - params.clarity_from) / params.clarity_range).clamp(0.0, 1.0))
+        .collect()
+}
+
+/// Whether the slow grid replaces the fast one: its meter is at least as sure as the fast grid's.
+/// (The other conditions are the fast grid's pulse, `min_pulse`, and `tempo::slow_candidate`.)
+fn keeps_slow_grid(slow_meter_confidence: f64, fast_meter_confidence: f64) -> bool {
+    slow_meter_confidence >= fast_meter_confidence
 }
 
 /// The share of the sound that is percussive, smoothed (the energies are `float32`, so are the
@@ -612,4 +665,37 @@ fn back_impl(
         feel: r3(&feel_curve),
     };
     (chart, nf, r.octave)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slow_grid_is_kept_only_when_its_meter_is_as_sure() {
+        assert!(keeps_slow_grid(1.0, 0.35));
+        assert!(keeps_slow_grid(0.5, 0.5));
+        assert!(!keeps_slow_grid(0.34, 0.35));
+    }
+
+    #[test]
+    fn the_confidence_is_that_of_the_clarity_it_is_given() {
+        // The same function reads the fast and the slow path's clarity, so a chart that keeps the
+        // slow grid carries the confidence of the slow path (beats, `tempo.confidence`, curve).
+        let p = Params::default();
+        let fast = [p.clarity_from, p.clarity_from + 0.5 * p.clarity_range];
+        let slow = [
+            p.clarity_from + p.clarity_range,
+            p.clarity_from + p.clarity_range,
+        ];
+        let near = |got: Vec<f64>, want: [f64; 2]| {
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+                "{got:?}"
+            );
+        };
+        near(pulse_confidence(&fast, &p), [0.0, 0.5]);
+        near(pulse_confidence(&slow, &p), [1.0, 1.0]);
+        assert!(pulse_confidence(&[], &p).is_empty());
+    }
 }

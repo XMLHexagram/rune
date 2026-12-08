@@ -323,7 +323,7 @@ fn measure_front(
     let mut own: Vec<Vec<f64>> = vec![];
     let mut own_bpm = vec![];
     for (k, u) in units.iter().enumerate() {
-        let (t, _) = tempo_diag(u, r.song_feel, params);
+        let (t, _) = tempo_diag(u, r.song_feel, r.drum_weight, params);
         let periods: Vec<f64> = t.periods.iter().map(|&p| p as f64).collect();
         let period: Vec<f64> = (0..nf)
             .map(|i| interp(i as f64 / FPS, &t.centers, &periods))

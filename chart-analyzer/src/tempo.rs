@@ -154,6 +154,12 @@ pub struct Tempo {
     pub periods: Vec<usize>,
     pub clarity: Vec<f64>,
     pub centers: Vec<f64>,
+    /// The beat period of every window along the slow candidate's path (the octave below the
+    /// song's choice, no tempo prior), when the candidate is valid and its whole-song score is at
+    /// least `1 + w_song` times the choice's (see [`slow_candidate`]); `None` otherwise.
+    pub slow_periods: Option<Vec<usize>>,
+    /// The pulse clarity of every window at the periods of `slow_periods`.
+    pub slow_clarity: Option<Vec<f64>>,
 }
 
 /// What decided the octave of the song's tempo: the diagnostics' record (see
@@ -171,6 +177,9 @@ pub struct OctaveEvidence {
     pub j_flat: usize,
     /// Whether the `feel_fast` rule moved the choice to the double.
     pub feel_fast_fired: bool,
+    /// Whether the slow grid replaced the fast one (set by `back::rhythm`; `j_final` stays
+    /// today's choice).
+    pub slow_taken: bool,
     pub song_feel: f64,
     /// The lag index nearest to twice and to half the period of `j_final`, their bpm and whether
     /// each is within `double_tolerance` of the exact octave (a lag at the end of the range may
@@ -184,16 +193,25 @@ pub struct OctaveEvidence {
     pub r_fast: f64,
 }
 
-/// `tempo(odf, song_feel)`. The beat period of every 8 s window (a second apart), the windows'
+/// Whether the slow octave is a candidate: it is a valid octave of the song's choice and its
+/// whole-song score is at least `1 + w_song` times the choice's: a tie where the song has no
+/// drums, twice the score where it has them (a drum track's tempo is the faster one far more
+/// often than not). The numbers are not tuned: 1 is a tie, and `w_song` is the weight of the
+/// drums (class C, no new constant).
+pub fn slow_candidate(e: &OctaveEvidence, w_song: f64) -> bool {
+    e.slow_valid && e.r_slow >= 1.0 + w_song
+}
+
+/// `tempo(odf, song_feel, w_song)`. The beat period of every 8 s window (a second apart), the windows'
 /// centres and their pulse clarity. The periods are the best path through the windows' tempo
 /// scores (Viterbi), so the tempo may change through the song. `song_feel` is how fast the song
-/// sounds.
-pub fn tempo(odf: &[f64], song_feel: f64, p: &Params) -> Tempo {
-    tempo_diag(odf, song_feel, p).0
+/// sounds, `w_song` how much it has drums (see `drum`).
+pub fn tempo(odf: &[f64], song_feel: f64, w_song: f64, p: &Params) -> Tempo {
+    tempo_diag(odf, song_feel, w_song, p).0
 }
 
 /// [`tempo`] and the evidence of its octave choice.
-pub fn tempo_diag(odf: &[f64], song_feel: f64, p: &Params) -> (Tempo, OctaveEvidence) {
+pub fn tempo_diag(odf: &[f64], song_feel: f64, w_song: f64, p: &Params) -> (Tempo, OctaveEvidence) {
     let Windows { acfs, centers, act } = window_acfs(odf, p);
     let (lags, scores) = tempo_scores(&acfs, p);
     let bpm: Vec<f64> = lags.iter().map(|&l| 60.0 * FPS / l as f64).collect();
@@ -242,32 +260,16 @@ pub fn tempo_diag(odf: &[f64], song_feel: f64, p: &Params) -> (Tempo, OctaveEvid
         song_feel,
         p,
     );
-    let home = bpm[j].log2();
-    let anchor: Vec<f64> = bpm
-        .iter()
-        .map(|b| (-0.5 * ((b.log2() - home) / p.anchor_width).powi(2)).exp())
-        .collect();
-    // Each window's evidence as log-probabilities over the lags; quiet windows say less.
-    let act_max = act.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let emit: Vec<Vec<f64>> = scores
-        .iter()
-        .zip(&act)
-        .map(|(row, a)| {
-            let ev: Vec<f64> = (0..lags.len())
-                .map(|j| row[j] * prior[j] * anchor[j])
-                .collect();
-            let top = ev.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let weight = a / (act_max + EPS);
-            ev.iter()
-                .map(|e| (e / (top + EPS)).max(p.evidence_floor).ln() * weight)
-                .collect()
-        })
-        .collect();
-    let path = viterbi(
-        &emit,
-        &bpm.iter().map(|b| b.log2()).collect::<Vec<_>>(),
-        p.tempo_change,
-    );
+    let path = tempo_path(&scores, &act, &bpm, Some(&prior), j, p);
+    // The slow candidate's path leaves the prior out: it acted in the song-level choice (it is
+    // centred above 120 bpm so that the faster reading wins a tie), and applied again per window
+    // it would undo a choice that went against it.
+    let slow_periods = slow_candidate(&octave, w_song).then(|| {
+        tempo_path(&scores, &act, &bpm, None, octave.j_slow, p)
+            .iter()
+            .map(|&q| lags[q])
+            .collect()
+    });
     let periods: Vec<usize> = path.iter().map(|&p| lags[p]).collect();
     // Pulse clarity per window: how strongly the onsets repeat at its period, its half or its
     // double (swung or sparse beats repeat best at one of them).
@@ -277,18 +279,63 @@ pub fn tempo_diag(odf: &[f64], song_feel: f64, p: &Params) -> (Tempo, OctaveEvid
             .copied()
             .fold(f64::NEG_INFINITY, f64::max)
     };
-    let clarity = acfs
-        .iter()
-        .zip(&periods)
-        .map(|(a, &l)| at(a, l / 2).max(at(a, l)).max(at(a, 2 * l)))
-        .collect();
+    let clarity_at = |periods: &[usize]| -> Vec<f64> {
+        acfs.iter()
+            .zip(periods)
+            .map(|(a, &l)| at(a, l / 2).max(at(a, l)).max(at(a, 2 * l)))
+            .collect()
+    };
+    let clarity = clarity_at(&periods);
+    let slow_clarity = slow_periods.as_deref().map(clarity_at);
     (
         Tempo {
             periods,
             clarity,
             centers,
+            slow_periods,
+            slow_clarity,
         },
         octave,
+    )
+}
+
+/// The tempo path through the windows: the best path (Viterbi) through their evidence about the
+/// lags, anchored to the octave of `home` (a lag index). A window's evidence of a lag is its score
+/// times the anchor, and times the tempo prior when there is one. The anchor is how the path
+/// stays in the octave.
+fn tempo_path(
+    scores: &[Vec<f64>],
+    act: &[f64],
+    bpm: &[f64],
+    prior: Option<&[f64]>,
+    home: usize,
+    p: &Params,
+) -> Vec<usize> {
+    let home = bpm[home].log2();
+    let anchor: Vec<f64> = bpm
+        .iter()
+        .map(|b| (-0.5 * ((b.log2() - home) / p.anchor_width).powi(2)).exp())
+        .collect();
+    // Each window's evidence as log-probabilities over the lags; quiet windows say less.
+    let act_max = act.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let emit: Vec<Vec<f64>> = scores
+        .iter()
+        .zip(act)
+        .map(|(row, a)| {
+            let ev: Vec<f64> = (0..bpm.len())
+                .map(|j| row[j] * prior.map_or(1.0, |q| q[j]) * anchor[j])
+                .collect();
+            let top = ev.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let weight = a / (act_max + EPS);
+            ev.iter()
+                .map(|e| (e / (top + EPS)).max(p.evidence_floor).ln() * weight)
+                .collect()
+        })
+        .collect();
+    viterbi(
+        &emit,
+        &bpm.iter().map(|b| b.log2()).collect::<Vec<_>>(),
+        p.tempo_change,
     )
 }
 
@@ -322,6 +369,7 @@ fn octave_evidence(
         j_final,
         j_flat,
         feel_fast_fired,
+        slow_taken: false,
         song_feel,
         j_slow,
         j_fast,
@@ -411,4 +459,34 @@ pub fn near_max(x: &[f64], idx: &[usize], r: usize) -> Vec<f64> {
                 .fold(f64::NEG_INFINITY, f64::max)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The octave evidence of a song whose candidates are `lags` (frames), whose whole-song scores
+    /// are `total` and whose choice is the lag index 0.
+    fn evidence(lags: &[usize], total: &[f64]) -> OctaveEvidence {
+        let bpm: Vec<f64> = lags.iter().map(|&l| 60.0 * FPS / l as f64).collect();
+        octave_evidence(lags, &bpm, total, [0, 0, 0], false, 5.0, &Params::default())
+    }
+
+    #[test]
+    fn the_slow_octave_is_a_candidate_from_one_plus_the_drum_weight() {
+        // Lags of 120, 100, 75 and 60 bpm: 120 is the choice, 60 its slow octave.
+        let lags = [50, 60, 80, 100];
+        let at = |r_slow: f64| evidence(&lags, &[1.0, 0.5, 0.4, r_slow]);
+        // No drums: a tie takes it, a worse score does not.
+        assert!(slow_candidate(&at(1.001), 0.0));
+        assert!(!slow_candidate(&at(0.99), 0.0));
+        // Drums: it has to score twice the choice.
+        assert!(!slow_candidate(&at(1.9), 1.0));
+        assert!(slow_candidate(&at(2.001), 1.0));
+        assert!(!slow_candidate(&at(1.4), 0.5));
+        assert!(slow_candidate(&at(1.501), 0.5));
+        // The octave has to be there: with no candidate at half the tempo it is not valid.
+        let e = evidence(&[50, 60, 80, 90], &[1.0, 0.5, 0.4, 9.0]);
+        assert!(!slow_candidate(&e, 0.0));
+    }
 }
