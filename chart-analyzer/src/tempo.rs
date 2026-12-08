@@ -9,43 +9,7 @@ use std::mem;
 
 use crate::front::{EPS, FPS};
 use crate::np::{argmax, argmin, hanning, mean, round_half_even, std};
-
-/// The multiples of a lag its autocorrelation is scored together with, and their weights: the
-/// half counts for less.
-const MULTIPLES: [(f64, f64); 5] = [(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)];
-pub const MIN_BPM: f64 = 50.0;
-pub const MAX_BPM: f64 = 220.0;
-/// The tempo prior's centre. When a tempo and its double fit about as well, the one nearer this
-/// wins; it sits above 120 so that the faster reading wins (better too fast than too slow).
-const PRIOR_BPM: f64 = 140.0;
-/// The tempo windows: 8 s long, a second apart.
-const TEMPO_WIN: f64 = 8.0;
-const TEMPO_STEP: f64 = 1.0;
-
-/// The perceived speed is measured over `FEEL_WIN` seconds every `FEEL_STEP` seconds.
-const FEEL_WIN: f64 = 8.0;
-const FEEL_STEP: f64 = 2.0;
-/// The modulation frequencies (Hz) `feel` looks at.
-const FEEL_BAND: (f64, f64) = (0.5, 12.0);
-/// Music that sounds at least this fast (Hz, see `feel`) is read at the faster of a tempo below
-/// `FAST_BELOW` bpm and its double: 105 bpm hardcore sounds like 210.
-pub const FEEL_FAST: f64 = 5.8;
-const FAST_BELOW: f64 = 108.0;
-/// The tempo of the double has to be this close (as a ratio, from 2) to count as the double.
-const DOUBLE_TOLERANCE: f64 = 0.1;
-
-/// What changing the tempo costs from one window to the next (a second apart), per octave
-/// squared. A real change of tempo wins after a few seconds of evidence; jitter costs next to
-/// nothing and a jump to the double or the half needs a long stretch of strong evidence.
-const TEMPO_CHANGE: f64 = 30.0;
-/// The width (octaves) of the window around the song's tempo that the path may wander in.
-const ANCHOR_WIDTH: f64 = 0.75;
-/// The least evidence per lag: the log of anything weaker is the same.
-const EVIDENCE_FLOOR: f64 = 1e-3;
-
-/// How strictly the beat DP holds the beats to the tempo: the cost per squared log of the ratio
-/// of an interval to the period.
-pub const BEAT_TIGHTNESS: f64 = 100.0;
+use crate::params::Params;
 
 /// The windows of `window_acfs`: the normalised autocorrelation of each, its centre time and its
 /// activity (the standard deviation of the onset strength in it).
@@ -56,15 +20,15 @@ pub struct Windows {
 }
 
 /// The number of samples in the tempo window.
-pub fn tempo_window() -> usize {
-    (TEMPO_WIN * FPS) as usize
+pub fn tempo_window(p: &Params) -> usize {
+    (p.tempo_win * FPS) as usize
 }
 
 /// `window_acfs(odf)`: the autocorrelation of the onset strength over 8 s windows a second
 /// apart, up to four beats of the slowest tempo.
-pub fn window_acfs(odf: &[f64]) -> Windows {
-    let (w, step) = (tempo_window(), (TEMPO_STEP * FPS) as usize);
-    let max_lag = (4.0 * 60.0 / MIN_BPM * FPS) as usize + 4;
+pub fn window_acfs(odf: &[f64], p: &Params) -> Windows {
+    let (w, step) = (tempo_window(p), (p.tempo_step * FPS) as usize);
+    let max_lag = (4.0 * 60.0 / p.min_bpm * FPS) as usize + 4;
     let mut planner = RealFftPlanner::<f64>::new();
     let mut out = Windows {
         acfs: vec![],
@@ -106,17 +70,17 @@ pub fn window_acfs(odf: &[f64]) -> Windows {
 }
 
 /// The lags (in frames) the tempo is searched over.
-fn tempo_lags() -> Vec<usize> {
-    ((60.0 / MAX_BPM * FPS) as usize..=(60.0 / MIN_BPM * FPS) as usize).collect()
+fn tempo_lags(p: &Params) -> Vec<usize> {
+    ((60.0 / p.max_bpm * FPS) as usize..=(60.0 / p.min_bpm * FPS) as usize).collect()
 }
 
 /// `tempo_scores(acfs)`: for every window and every lag, the autocorrelation at the lag and its
 /// multiples, each the strongest within a few frames (the longer the multiple the wider). The
 /// lags are returned with the scores.
-pub fn tempo_scores(acfs: &[Vec<f64>]) -> (Vec<usize>, Vec<Vec<f64>>) {
-    let lags = tempo_lags();
+pub fn tempo_scores(acfs: &[Vec<f64>], p: &Params) -> (Vec<usize>, Vec<Vec<f64>>) {
+    let lags = tempo_lags(p);
     let mut out = vec![vec![0.0; lags.len()]; acfs.len()];
-    for (m, wgt) in MULTIPLES {
+    for &(m, wgt) in &p.multiples {
         let s = if m > 1.0 {
             (0.5 * (m - 1.0)) as usize
         } else {
@@ -140,20 +104,20 @@ pub struct Feel {
     pub act: Vec<f64>,
 }
 
-/// `feel(flux)`. How fast the music sounds, every `FEEL_STEP` seconds: the log-frequency
+/// `feel(flux)`. How fast the music sounds, every `feel_step` seconds: the log-frequency
 /// centroid (Hz) of the modulation spectrum (0.5 to 12 Hz) of the spectrum's raw change over
-/// `FEEL_WIN` seconds. Sparse, slow music changes once or twice a second, dense fast music five
+/// `feel_win` seconds. Sparse, slow music changes once or twice a second, dense fast music five
 /// to seven times; unlike a tempo it has no octave to get wrong. Measured on the songs of the
 /// visualizer's playlist: ballads and classical 3 to 4, pop about 5.3, drum and bass, dubstep,
 /// hardcore and metal 6 to 7.4.
-pub fn feel(flux: &[f64]) -> Feel {
-    let w = (FEEL_WIN * FPS) as usize;
-    let step = (FEEL_STEP * FPS) as usize;
+pub fn feel(flux: &[f64], p: &Params) -> Feel {
+    let w = (p.feel_win * FPS) as usize;
+    let step = (p.feel_step * FPS) as usize;
     // np.fft.rfftfreq(w, 1 / FPS)
     let val = 1.0 / (w as f64 * (1.0 / FPS));
     let freqs: Vec<(usize, f64)> = (0..=w / 2)
         .map(|k| (k, k as f64 * val))
-        .filter(|&(_, f)| f >= FEEL_BAND.0 && f <= FEEL_BAND.1)
+        .filter(|&(_, f)| f >= p.feel_band.0 && f <= p.feel_band.1)
         .collect();
     let win = hanning(w);
     let fft = RealFftPlanner::<f64>::new().plan_fft_forward(w);
@@ -196,16 +160,16 @@ pub struct Tempo {
 /// centres and their pulse clarity. The periods are the best path through the windows' tempo
 /// scores (Viterbi), so the tempo may change through the song. `song_feel` is how fast the song
 /// sounds.
-pub fn tempo(odf: &[f64], song_feel: f64) -> Tempo {
-    let Windows { acfs, centers, act } = window_acfs(odf);
-    let (lags, scores) = tempo_scores(&acfs);
+pub fn tempo(odf: &[f64], song_feel: f64, p: &Params) -> Tempo {
+    let Windows { acfs, centers, act } = window_acfs(odf, p);
+    let (lags, scores) = tempo_scores(&acfs, p);
     let bpm: Vec<f64> = lags.iter().map(|&l| 60.0 * FPS / l as f64).collect();
     let prior: Vec<f64> = bpm
         .iter()
-        .map(|b| (-0.5 * (b / PRIOR_BPM).log2().powi(2)).exp())
+        .map(|b| (-0.5 * (b / p.prior_bpm).log2().powi(2)).exp())
         .collect();
     // The whole song decides which octave the tempo lives in (summing every window's scores, so
-    // the faster reading wins when it fits about as well, see PRIOR_BPM); the path may wander
+    // the faster reading wins when it fits about as well, see `prior_bpm`); the path may wander
     // from it, a real change of tempo (134 to 100 bpm is 0.42 octave) easily, a whole octave
     // hardly.
     let act_sum: f64 = act.iter().sum();
@@ -221,7 +185,7 @@ pub fn tempo(odf: &[f64], song_feel: f64) -> Tempo {
         .collect();
     let weighted: Vec<f64> = total.iter().zip(&prior).map(|(t, p)| t * p).collect();
     let mut j = argmax(&weighted);
-    if song_feel >= FEEL_FAST && bpm[j] < FAST_BELOW {
+    if song_feel >= p.feel_fast && bpm[j] < p.fast_below {
         let half = lags[j] as f64 / 2.0;
         let double = argmin(
             &lags
@@ -229,14 +193,14 @@ pub fn tempo(odf: &[f64], song_feel: f64) -> Tempo {
                 .map(|&l| (l as f64 - half).abs())
                 .collect::<Vec<_>>(),
         );
-        if (bpm[double] / bpm[j] - 2.0).abs() < DOUBLE_TOLERANCE {
+        if (bpm[double] / bpm[j] - 2.0).abs() < p.double_tolerance {
             j = double;
         }
     }
     let home = bpm[j].log2();
     let anchor: Vec<f64> = bpm
         .iter()
-        .map(|b| (-0.5 * ((b.log2() - home) / ANCHOR_WIDTH).powi(2)).exp())
+        .map(|b| (-0.5 * ((b.log2() - home) / p.anchor_width).powi(2)).exp())
         .collect();
     // Each window's evidence as log-probabilities over the lags; quiet windows say less.
     let act_max = act.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -250,11 +214,15 @@ pub fn tempo(odf: &[f64], song_feel: f64) -> Tempo {
             let top = ev.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let weight = a / (act_max + EPS);
             ev.iter()
-                .map(|e| (e / (top + EPS)).max(EVIDENCE_FLOOR).ln() * weight)
+                .map(|e| (e / (top + EPS)).max(p.evidence_floor).ln() * weight)
                 .collect()
         })
         .collect();
-    let path = viterbi(&emit, &bpm.iter().map(|b| b.log2()).collect::<Vec<_>>());
+    let path = viterbi(
+        &emit,
+        &bpm.iter().map(|b| b.log2()).collect::<Vec<_>>(),
+        p.tempo_change,
+    );
     let periods: Vec<usize> = path.iter().map(|&p| lags[p]).collect();
     // Pulse clarity per window: how strongly the onsets repeat at its period, its half or its
     // double (swung or sparse beats repeat best at one of them).
@@ -277,9 +245,9 @@ pub fn tempo(odf: &[f64], song_feel: f64) -> Tempo {
 }
 
 /// The best path through the windows' `emit` log-probabilities (windows by lags), paying
-/// `TEMPO_CHANGE` per octave squared of change between consecutive windows; `log_bpm` is the
+/// `tempo_change` per octave squared of change between consecutive windows; `log_bpm` is the
 /// octave of every lag.
-fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64]) -> Vec<usize> {
+fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64], tempo_change: f64) -> Vec<usize> {
     let n = log_bpm.len();
     let mut best = emit[0].clone();
     let mut back = vec![vec![0usize; n]; emit.len()];
@@ -289,7 +257,7 @@ fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64]) -> Vec<usize> {
             // The first of the equal best predecessors, as np.argmax.
             let (mut arg, mut top) = (0, f64::NEG_INFINITY);
             for from in 0..n {
-                let cand = best[from] - TEMPO_CHANGE * (log_bpm[from] - log_bpm[to]).powi(2);
+                let cand = best[from] - tempo_change * (log_bpm[from] - log_bpm[to]).powi(2);
                 if cand > top {
                     (arg, top) = (from, cand);
                 }
@@ -309,7 +277,7 @@ fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64]) -> Vec<usize> {
 
 /// `dp_beats(odf, period)`: beats (frame numbers) by Ellis's dynamic programming; `period` is
 /// the beat period at every frame.
-pub fn dp_beats(odf: &[f64], period: &[f64]) -> Vec<usize> {
+pub fn dp_beats(odf: &[f64], period: &[f64], tightness: f64) -> Vec<usize> {
     let n = odf.len();
     let mut score = odf.to_vec();
     let mut back = vec![usize::MAX; n];
@@ -323,7 +291,7 @@ pub fn dp_beats(odf: &[f64], period: &[f64]) -> Vec<usize> {
         let (mut best, mut best_cand) = (f64::NEG_INFINITY, 0);
         for off in lo..=hi {
             let cand = t - off;
-            let v = score[cand] - BEAT_TIGHTNESS * (off as f64 / p).ln().powi(2);
+            let v = score[cand] - tightness * (off as f64 / p).ln().powi(2);
             if v > best {
                 (best, best_cand) = (v, cand);
             }

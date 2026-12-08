@@ -3,15 +3,24 @@
 //! it lives only in the tests, which compare the two with several block sizes.
 
 use crate::front::{
-    CHOP, CHROMA_COMPRESSION, CHROMA_RANGE, CN, COMPRESSION, ChromaTimbre, EPS32, Front, HOP,
-    LOUD_FLOOR, MEDIAN_SIZE, N, SR, TIMBRE_BANDS, TIMBRE_COEFFS, TIMBRE_FLOOR, TIMBRE_RANGE,
-    band_ranges, energy_sums, hz_bin, mean_f32, power_sums,
+    CHOP, CN, ChromaTimbre, EPS32, Front, HOP, N, SR, TIMBRE_BANDS, TIMBRE_COEFFS, band_ranges,
+    energy_sums, hz_bin, mean_f32, power_sums,
 };
 use crate::ndimage::{maximum_filter1d, median_filter1d};
 use crate::np::{geomspace, hanning, pairwise_sum, round_half_even};
 use realfft::RealFftPlanner;
 use std::array;
 use std::f64::consts::PI;
+
+// The Python's numbers, written out here so that the streaming front end, which takes its from
+// `Params::default()`, is held to them.
+const MEDIAN_SIZE: usize = 17;
+const COMPRESSION: f32 = 1000.0;
+const CHROMA_RANGE: (f64, f64) = (80.0, 5000.0);
+const CHROMA_COMPRESSION: f32 = 100.0;
+const TIMBRE_RANGE: (f64, f64) = (60.0, 10000.0);
+const TIMBRE_FLOOR: f32 = 1e-8;
+const LOUD_FLOOR: f32 = 1e-10;
 
 /// A magnitude spectrogram, `frames` rows of `bins` values.
 pub struct Spectrogram {
@@ -169,7 +178,11 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
             hm.data[i] = (COMPRESSION * h).ln_1p();
             pm.data[i] = (COMPRESSION * p).ln_1p();
         }
-        [e.p[t], e.h[t], e.low[t], e.mid[t], e.high[t]] = energy_sums(&energy_p, &energy_h);
+        [e.p[t], e.h[t], e.low[t], e.mid[t], e.high[t]] = energy_sums(
+            &energy_p,
+            &energy_h,
+            [hz_bin(160.0, N), hz_bin(4000.0, N), hz_bin(5000.0, N)],
+        );
     }
     (s, pm, hm, e)
 }

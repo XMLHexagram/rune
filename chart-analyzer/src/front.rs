@@ -24,6 +24,7 @@ use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 
 use crate::ndimage::{maximum_filter1d, median_filter1d};
 use crate::np::{geomspace, hanning, pairwise_sum, round_half_even};
+use crate::params::{FluxBand, Params};
 use std::array;
 use std::ops;
 
@@ -44,31 +45,13 @@ pub const EPS: f64 = 1e-9;
 /// `EPS` where the Python adds it to a `float32` array.
 pub(crate) const EPS32: f32 = 1e-9;
 
-/// How many frames the harmonic median covers over time (80 ms), and the percussive median over
-/// frequency (what the HPSS mask is made from).
-pub(crate) const MEDIAN_SIZE: usize = 17;
-/// `log1p(COMPRESSION * amplitude)` of the spectra.
-pub(crate) const COMPRESSION: f32 = 1000.0;
-/// The lowest and highest frequency (Hz) whose bins vote for a pitch class in the chroma.
-pub(crate) const CHROMA_RANGE: (f64, f64) = (80.0, 5000.0);
-/// Compression of a bin's power before it votes for its pitch class.
-pub(crate) const CHROMA_COMPRESSION: f32 = 100.0;
-/// The timbre's log-spaced bands: from, to (Hz) and count, and how many DCT coefficients it keeps.
-pub(crate) const TIMBRE_RANGE: (f64, f64) = (60.0, 10000.0);
+/// The timbre's log-spaced bands and how many DCT coefficients it keeps (array lengths; the
+/// range and the floors are in `Params`).
 pub(crate) const TIMBRE_BANDS: usize = 24;
 pub(crate) const TIMBRE_COEFFS: usize = 12;
-/// Keeps the log of an empty timbre band finite.
-pub(crate) const TIMBRE_FLOOR: f32 = 1e-8;
-/// Keeps the log of a silent frame's loudness finite.
-pub(crate) const LOUD_FLOOR: f32 = 1e-10;
 
 /// How many frames of the fine spectra the front end works through at a time.
 pub const BLOCK: usize = 256;
-/// The frames either side of a block the harmonic median reaches (half its window).
-const MARGIN: usize = MEDIAN_SIZE / 2;
-/// The longest lag of the onset curves: that many frames of the log spectra are kept from one
-/// block to the next.
-const MAX_LAG: usize = 4;
 /// Samples the STFT takes at a time, so that a long slice does not make a long buffer.
 const PUSH: usize = 8192;
 
@@ -206,11 +189,21 @@ pub(crate) fn mean_f32(values: &[f32]) -> f64 {
     f64::from(pairwise_sum(values) / values.len() as f32)
 }
 
+/// The bins that split the percussive energy: the end of the low part, the end of the mid part
+/// and the start of the high part.
+pub(crate) fn energy_bins(params: &Params) -> [usize; 3] {
+    [
+        hz_bin(params.energy_low_end, N),
+        hz_bin(params.energy_mid_end, N),
+        hz_bin(params.energy_high_start, N),
+    ]
+}
+
 /// The sums `hpss` takes of a frame's percussive and harmonic energies per bin (`np.sum` of a
 /// `float32` row, pairwise in `f32`): the percussive and harmonic ones in all, and the
-/// percussive one below 160 Hz, from 160 Hz to 4 kHz and from 5 kHz.
-pub(crate) fn energy_sums(p: &[f32], h: &[f32]) -> [f64; 5] {
-    let (low_end, mid_end, high_start) = (hz_bin(160.0, N), hz_bin(4000.0, N), hz_bin(5000.0, N));
+/// percussive one in the low, mid and high parts (`bins`, see `energy_bins`).
+pub(crate) fn energy_sums(p: &[f32], h: &[f32], bins: [usize; 3]) -> [f64; 5] {
+    let [low_end, mid_end, high_start] = bins;
     [
         pairwise_sum(p),
         pairwise_sum(h),
@@ -271,16 +264,17 @@ struct Superflux {
     lo: usize,
     hi: usize,
     lag: usize,
+    max_size: usize,
     out: Vec<f64>,
 }
 
 impl Superflux {
-    fn new(lo: f64, hi: f64, lag: usize) -> Superflux {
-        debug_assert!(lag <= MAX_LAG);
+    fn new(band: &FluxBand, max_size: usize) -> Superflux {
         Superflux {
-            lo: hz_bin(lo, N),
-            hi: hz_bin(hi, N),
-            lag,
+            lo: hz_bin(band.lo, N),
+            hi: hz_bin(band.hi, N),
+            lag: band.lag,
+            max_size,
             out: Vec::new(),
         }
     }
@@ -296,7 +290,12 @@ impl Superflux {
                 continue;
             }
             let before = &l.row(t - self.lag)[self.lo..self.hi];
-            maximum_filter1d(before, 3, &mut scratch.buf, &mut scratch.reference);
+            maximum_filter1d(
+                before,
+                self.max_size,
+                &mut scratch.buf,
+                &mut scratch.reference,
+            );
             let now = &l.row(t)[self.lo..self.hi];
             scratch.change.clear();
             scratch.change.extend(
@@ -337,8 +336,8 @@ struct Energies {
     high: Vec<f64>,
 }
 
-/// The median of each bin over `MEDIAN_SIZE` frames of `rows` (the harmonic part stands out).
-fn median_over_time(rows: &[f32], bins: usize) -> Vec<f32> {
+/// The median of each bin over `size` frames of `rows` (the harmonic part stands out).
+fn median_over_time(rows: &[f32], bins: usize, size: usize) -> Vec<f32> {
     let frames = rows.len() / bins;
     let mut out = vec![0.0; rows.len()];
     let (mut col, mut res) = (vec![0.0f32; frames], vec![0.0f32; frames]);
@@ -347,7 +346,7 @@ fn median_over_time(rows: &[f32], bins: usize) -> Vec<f32> {
         for (c, v) in col.iter_mut().zip(rows.iter().skip(b).step_by(bins)) {
             *c = *v;
         }
-        median_filter1d(&col, MEDIAN_SIZE, &mut buf, &mut sorted, &mut res);
+        median_filter1d(&col, size, &mut buf, &mut sorted, &mut res);
         for (o, v) in out.iter_mut().skip(b).step_by(bins).zip(&res) {
             *o = *v;
         }
@@ -355,28 +354,36 @@ fn median_over_time(rows: &[f32], bins: usize) -> Vec<f32> {
     out
 }
 
-/// The median over `MEDIAN_SIZE` bins of each frame of `rows` (the percussive part stands out).
-fn median_over_bins(rows: &[f32], bins: usize) -> Vec<f32> {
+/// The median over `size` bins of each frame of `rows` (the percussive part stands out).
+fn median_over_bins(rows: &[f32], bins: usize, size: usize) -> Vec<f32> {
     let mut out = vec![0.0; rows.len()];
     let (mut buf, mut sorted) = (Vec::new(), Vec::new());
     for (row, res) in rows.chunks(bins).zip(out.chunks_mut(bins)) {
-        median_filter1d(row, MEDIAN_SIZE, &mut buf, &mut sorted, res);
+        median_filter1d(row, size, &mut buf, &mut sorted, res);
     }
     out
 }
 
 /// Harmonic/percussive separation (Fitzgerald 2010) and the log spectra, a block of frames at a
 /// time, and the onset curves made from them. The spectra `s` come in; the frames of a block
-/// are made once the `MARGIN` frames after it have come (or the song is over), from the
-/// `MARGIN` frames before it too.
+/// are made once the `margin` frames after it have come (or the song is over), from the
+/// `margin` frames before it too.
 struct Hpss {
     block: usize,
+    /// The frames either side of a block the harmonic median reaches (half its window).
+    margin: usize,
+    median_size: usize,
+    compression: f32,
+    /// How many frames of the log spectra are kept from one block to the next: the longest lag
+    /// of the onset curves.
+    max_lag: usize,
+    energy_bins: [usize; 3],
     /// The magnitude spectra from the first frame the next block's median reaches.
     s: Rows,
     /// The next frame to make.
     done: usize,
     /// `L = log1p(1000 S)` and the percussive and harmonic parts' `LP` and `LH`, the last
-    /// `MAX_LAG` frames made (and the block just made).
+    /// `max_lag` frames made (and the block just made).
     l: Rows,
     lp: Rows,
     lh: Rows,
@@ -393,23 +400,40 @@ struct Hpss {
 }
 
 impl Hpss {
-    fn new(block: usize) -> Hpss {
+    fn new(block: usize, params: &Params) -> Hpss {
         let bins = N / 2 + 1;
+        let new_flux = |band: &FluxBand| Superflux::new(band, params.flux_max_size);
+        let bands = [
+            &params.raw_low,
+            &params.raw_mid,
+            &params.raw_high,
+            &params.raw_harmonic,
+            &params.band_low,
+            &params.band_mid,
+            &params.band_high,
+        ];
+        // The spectral flux looks two frames back.
+        let max_lag = bands.iter().map(|b| b.lag).fold(2, usize::max);
         Hpss {
             block,
+            margin: params.median_size / 2,
+            median_size: params.median_size,
+            compression: params.compression,
+            max_lag,
+            energy_bins: energy_bins(params),
             s: Rows::new(bins),
             done: 0,
             l: Rows::new(bins),
             lp: Rows::new(bins),
             lh: Rows::new(bins),
             e: Energies::default(),
-            raw_low: Superflux::new(30.0, 160.0, 2),
-            raw_mid: Superflux::new(160.0, 4000.0, 2),
-            raw_high: Superflux::new(5000.0, 11000.0, 2),
-            raw_harmonic: Superflux::new(250.0, 5000.0, 4),
-            band_low: Superflux::new(30.0, 160.0, 2),
-            band_mid: Superflux::new(160.0, 4000.0, 2),
-            band_high: Superflux::new(5000.0, 11000.0, 2),
+            raw_low: new_flux(&params.raw_low),
+            raw_mid: new_flux(&params.raw_mid),
+            raw_high: new_flux(&params.raw_high),
+            raw_harmonic: new_flux(&params.raw_harmonic),
+            band_low: new_flux(&params.band_low),
+            band_mid: new_flux(&params.band_mid),
+            band_high: new_flux(&params.band_high),
             flux: Vec::new(),
             scratch: FluxScratch::default(),
         }
@@ -429,7 +453,7 @@ impl Hpss {
             let ready = if over {
                 have
             } else {
-                have.saturating_sub(MARGIN)
+                have.saturating_sub(self.margin)
             };
             let todo = ready.saturating_sub(self.done);
             if todo == 0 || (!over && todo < self.block) {
@@ -446,11 +470,15 @@ impl Hpss {
         let bins = self.s.bins;
         // The spectra the medians of these frames read: running off the song's first or last
         // frame is the one place the median reflects, and the chunk ends there too.
-        let lo = from.saturating_sub(MARGIN);
-        let hi = (to + MARGIN).min(self.s.end());
+        let lo = from.saturating_sub(self.margin);
+        let hi = (to + self.margin).min(self.s.end());
         let chunk = &self.s.data[(lo - self.s.first) * bins..(hi - self.s.first) * bins];
-        let hm = median_over_time(chunk, bins);
-        let pm = median_over_bins(&chunk[(from - lo) * bins..(to - lo) * bins], bins);
+        let hm = median_over_time(chunk, bins, self.median_size);
+        let pm = median_over_bins(
+            &chunk[(from - lo) * bins..(to - lo) * bins],
+            bins,
+            self.median_size,
+        );
         let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
         for t in from..to {
             for b in 0..bins {
@@ -463,11 +491,11 @@ impl Hpss {
                 let mask = h2 / (h2 + p2 + EPS32);
                 let (h, p) = (v * mask, v * (1.0 - mask));
                 (energy_p[b], energy_h[b]) = (p * p, h * h);
-                self.l.data.push((COMPRESSION * v).ln_1p());
-                self.lp.data.push((COMPRESSION * p).ln_1p());
-                self.lh.data.push((COMPRESSION * h).ln_1p());
+                self.l.data.push((self.compression * v).ln_1p());
+                self.lp.data.push((self.compression * p).ln_1p());
+                self.lh.data.push((self.compression * h).ln_1p());
             }
-            let [p, h, low, mid, high] = energy_sums(&energy_p, &energy_h);
+            let [p, h, low, mid, high] = energy_sums(&energy_p, &energy_h, self.energy_bins);
             self.e.p.push(p);
             self.e.h.push(h);
             self.e.low.push(low);
@@ -483,11 +511,11 @@ impl Hpss {
         self.band_mid.push(&self.l, from, to, s);
         self.band_high.push(&self.l, from, to, s);
         push_spectral_flux(&mut self.flux, &self.l, from, to);
-        let keep = to.saturating_sub(MAX_LAG);
+        let keep = to.saturating_sub(self.max_lag);
         for rows in [&mut self.l, &mut self.lp, &mut self.lh] {
             rows.drop_before(keep);
         }
-        self.s.drop_before(to.saturating_sub(MARGIN));
+        self.s.drop_before(to.saturating_sub(self.margin));
     }
 }
 
@@ -537,24 +565,33 @@ struct ChromaTimbreStage {
     pitch_class: Vec<Option<usize>>,
     bands: [ops::Range<usize>; TIMBRE_BANDS],
     dct: Vec<Vec<f64>>,
+    chroma_compression: f32,
+    timbre_floor: f32,
+    loud_floor: f32,
     out: ChromaTimbre,
 }
 
 impl ChromaTimbreStage {
-    fn new() -> ChromaTimbreStage {
+    fn new(params: &Params) -> ChromaTimbreStage {
         let f: Vec<f64> = (0..CN / 2 + 1)
             .map(|i| (i * SR) as f64 / CN as f64)
             .collect();
         let pitch_class = f
             .iter()
             .map(|&hz| {
-                (CHROMA_RANGE.0..=CHROMA_RANGE.1).contains(&hz).then(|| {
-                    (round_half_even(12.0 * (hz / 440.0).log2() + 69.0) as i64).rem_euclid(12)
-                        as usize
-                })
+                (params.chroma_range.0..=params.chroma_range.1)
+                    .contains(&hz)
+                    .then(|| {
+                        (round_half_even(12.0 * (hz / 440.0).log2() + 69.0) as i64).rem_euclid(12)
+                            as usize
+                    })
             })
             .collect();
-        let edges = geomspace(TIMBRE_RANGE.0, TIMBRE_RANGE.1, TIMBRE_BANDS + 1);
+        let edges = geomspace(
+            params.timbre_range.0,
+            params.timbre_range.1,
+            TIMBRE_BANDS + 1,
+        );
         let band_of: Vec<Option<usize>> = f
             .iter()
             .map(|&hz| (0..TIMBRE_BANDS).find(|&k| hz >= edges[k] && hz < edges[k + 1]))
@@ -571,6 +608,9 @@ impl ChromaTimbreStage {
             pitch_class,
             bands: band_ranges(&band_of),
             dct,
+            chroma_compression: params.chroma_compression,
+            timbre_floor: params.timbre_floor,
+            loud_floor: params.loud_floor,
             out: ChromaTimbre {
                 chroma: Vec::new(),
                 timbre: Vec::new(),
@@ -585,7 +625,7 @@ impl ChromaTimbreStage {
         let mut chroma = [0.0f64; 12];
         for (b, &v) in row.iter().enumerate() {
             if let Some(pc) = self.pitch_class[b] {
-                chroma[pc] += f64::from((CHROMA_COMPRESSION * (v * v)).ln_1p());
+                chroma[pc] += f64::from((self.chroma_compression * (v * v)).ln_1p());
             }
         }
         let (total, weighted, bands) = power_sums(row, &self.f, &self.bands);
@@ -599,7 +639,7 @@ impl ChromaTimbreStage {
         self.out
             .chroma
             .push(chroma.map(|v| (v / norm as f32) as f64));
-        let log_bands = bands.map(|v| (v + TIMBRE_FLOOR).ln());
+        let log_bands = bands.map(|v| (v + self.timbre_floor).ln());
         self.out.timbre.push(array::from_fn(|j| {
             log_bands
                 .iter()
@@ -609,7 +649,7 @@ impl ChromaTimbreStage {
         }));
         self.out
             .loud
-            .push(f64::from(10.0 * (total + LOUD_FLOOR).log10()));
+            .push(f64::from(10.0 * (total + self.loud_floor).log10()));
         self.out.cent.push(weighted / f64::from(total + EPS32));
     }
 }
@@ -638,11 +678,16 @@ impl FrontBuilder {
     /// A builder that makes `block` frames of the fine spectra at a time (at least 1), which
     /// changes the memory it uses and nothing it returns.
     pub fn with_block(block: usize) -> FrontBuilder {
+        FrontBuilder::with_params(block, &Params::default())
+    }
+
+    /// A builder that works as `with_block` does, with `params` in place of the defaults.
+    pub fn with_params(block: usize, params: &Params) -> FrontBuilder {
         FrontBuilder {
             fine: Stft::new(N, HOP),
             coarse: Stft::new(CN, CHOP),
-            hpss: Hpss::new(block.max(1)),
-            timbre: ChromaTimbreStage::new(),
+            hpss: Hpss::new(block.max(1), params),
+            timbre: ChromaTimbreStage::new(params),
             samples: 0,
         }
     }
@@ -685,7 +730,12 @@ impl FrontBuilder {
 
 /// `front(x)` of the Python.
 pub fn front(x: &[f32]) -> Front {
-    let mut builder = FrontBuilder::new();
+    front_with(x, &Params::default())
+}
+
+/// `front(x)` with `params` in place of the defaults.
+pub fn front_with(x: &[f32], params: &Params) -> Front {
+    let mut builder = FrontBuilder::with_params(BLOCK, params);
     builder.push(x);
     builder.finish()
 }

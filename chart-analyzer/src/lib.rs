@@ -12,6 +12,7 @@ pub mod front;
 mod front_whole;
 pub mod ndimage;
 pub mod np;
+pub mod params;
 pub mod sections;
 pub mod streams;
 pub mod tempo;
@@ -26,10 +27,16 @@ use fsio::FsIo;
 pub use symphonia::core::io::MediaSource;
 
 pub use chart::Chart;
+pub use params::Params;
 
 /// The chart of mono samples at 22050 Hz.
 pub fn analyze(samples: &[f32]) -> Chart {
-    back::back(&front::front(samples), None)
+    analyze_with(samples, &Params::default())
+}
+
+/// [`analyze`] with `params` in place of the defaults.
+pub fn analyze_with(samples: &[f32], params: &Params) -> Chart {
+    back::back_with(&front::front_with(samples, params), None, params)
 }
 
 /// The chart of the audio file at `path`: its title is the file's stem, its `audio` the path
@@ -37,10 +44,20 @@ pub fn analyze(samples: &[f32]) -> Chart {
 /// another thread) stops it at the next decoded packet with [`decode::Cancelled`], so that an
 /// analysis nobody waits for any more does not run to its end.
 pub fn analyze_file(fsio: &FsIo, path: &Path, cancel: &AtomicBool) -> Result<Chart> {
+    analyze_file_with(fsio, path, cancel, &Params::default())
+}
+
+/// [`analyze_file`] with `params` in place of the defaults.
+pub fn analyze_file_with(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<Chart> {
     let start = Instant::now();
-    let mut front = front::FrontBuilder::new();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
-    let mut chart = finish(front, cancel, start)?;
+    let mut chart = finish(front, cancel, start, params)?;
     chart.title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -59,24 +76,40 @@ pub fn analyze_source(
     name: &str,
     cancel: &AtomicBool,
 ) -> Result<Chart> {
+    analyze_source_with(source, extension, name, cancel, &Params::default())
+}
+
+/// [`analyze_source`] with `params` in place of the defaults.
+pub fn analyze_source_with(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    name: &str,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<Chart> {
     let start = Instant::now();
-    let mut front = front::FrontBuilder::new();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_source_with(source, extension, cancel, &mut |samples| {
         front.push(samples)
     })?;
-    let mut chart = finish(front, cancel, start)?;
+    let mut chart = finish(front, cancel, start, params)?;
     chart.title = name.to_owned();
     chart.audio = name.to_owned();
     Ok(chart)
 }
 
 /// The back end of an analysis whose samples `front` took, unless it was cancelled meanwhile.
-fn finish(front: front::FrontBuilder, cancel: &AtomicBool, start: Instant) -> Result<Chart> {
+fn finish(
+    front: front::FrontBuilder,
+    cancel: &AtomicBool,
+    start: Instant,
+    params: &Params,
+) -> Result<Chart> {
     // The back end takes a good part of a second and cannot be stopped half way.
     if cancel.load(Ordering::Relaxed) {
         return Err(decode::Cancelled.into());
     }
-    let mut chart = back::back(&front.finish(), None);
+    let mut chart = back::back_with(&front.finish(), None, params);
     chart.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
     Ok(chart)
 }

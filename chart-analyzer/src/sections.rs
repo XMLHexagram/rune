@@ -17,42 +17,14 @@ use crate::chart::{Beat, Section};
 use crate::front::{CFPS, EPS, EPS32};
 use crate::ndimage::{maximum_filter1d, uniform_filter1d};
 use crate::np::{median, pairwise_sum, round_half_even, round_to, searchsorted};
+use crate::params::Params;
 
 /// The features of a coarse frame: 12 chroma, 12 timbre coefficients, the loudness.
 pub const FEATURES: usize = 25;
 pub type Feature = [f64; FEATURES];
 
-/// The loudness's weight against the chroma's and timbre's, whose columns are 1 each.
-const LOUD_WEIGHT: f64 = 2.0;
-
-/// The self-similarity is compared this many seconds either side of a point: the kernel's
-/// half-width, in units, is this over the unit's length, at least `MIN_KERNEL`.
-const COMPARE_SECONDS: f64 = 10.0;
-const MIN_KERNEL: usize = 4;
-/// Sections are at least this long (s), at least `MIN_SECTION_UNITS` units.
-const SECTION_SECONDS: f64 = 8.0;
-const MIN_SECTION_UNITS: usize = 2;
-/// A novelty peak counts from this height (the highest peak is 1).
-const SECTION_THRESHOLD: f64 = 0.2;
-/// There are at most this many seconds of song per section.
-const SECONDS_PER_SECTION: f64 = 12.0;
-/// The downbeat snapping needs the meter at least this sure.
-const SNAP_CONFIDENCE: f64 = 0.3;
-/// Without a beat the units are this long (s).
-const HALF_SECOND: f64 = 0.5;
-/// A section is the same as an earlier one from this cosine similarity (the later one is
-/// added to the earlier one's prototype).
-const SAME_SECTION: f64 = 0.75;
 /// How many letters the labels cycle through.
 const LABELS: usize = 26;
-
-/// The phrase starts' units (s), kernel half-width (units), the radius (units) and height of
-/// the peaks, and the loudness (0 to 1) below which a peak is silence.
-const PHRASE_UNIT: f64 = 0.25;
-const PHRASE_KERNEL: usize = 8;
-const PHRASE_RADIUS: usize = 6;
-const PHRASE_THRESHOLD: f64 = 0.3;
-const PHRASE_MIN_LOUDNESS: f64 = 0.05;
 
 /// `zscore(X)` of a `float32` column summed `pairwise` (or in order, as numpy sums down the
 /// columns of a 2-D array): the values minus their mean over their standard deviation plus
@@ -83,7 +55,12 @@ fn zscore_f64(column: &[f64]) -> Vec<f64> {
 
 /// The feature of every coarse frame: `zscore` of the chroma and of the timbre and twice that of
 /// the loudness (`loud01`, 0 to 1), side by side.
-pub fn feature_stack(chroma: &[[f64; 12]], timbre: &[[f64; 12]], loud01: &[f64]) -> Vec<Feature> {
+pub fn feature_stack(
+    chroma: &[[f64; 12]],
+    timbre: &[[f64; 12]],
+    loud01: &[f64],
+    params: &Params,
+) -> Vec<Feature> {
     let mut stack = vec![[0.0; FEATURES]; chroma.len()];
     for c in 0..12 {
         let column: Vec<f32> = chroma.iter().map(|row| row[c] as f32).collect();
@@ -97,7 +74,7 @@ pub fn feature_stack(chroma: &[[f64; 12]], timbre: &[[f64; 12]], loud01: &[f64])
     }
     let column: Vec<f32> = loud01.iter().map(|&v| v as f32).collect();
     for (row, z) in stack.iter_mut().zip(zscore_f32(&column, true)) {
-        row[24] = LOUD_WEIGHT * f64::from(z);
+        row[24] = params.loud_weight * f64::from(z);
     }
     stack
 }
@@ -208,13 +185,13 @@ pub struct SectionInput<'a> {
 /// smoothed. The novelty is compared 10 s either side; the sections are at least 8 s long and
 /// there is at most one per 12 s of song; with a meter that is sure their starts move to the
 /// nearest downbeat.
-pub fn sections(i: &SectionInput) -> Vec<Section> {
+pub fn sections(i: &SectionInput, params: &Params) -> Vec<Section> {
     let nc = i.stack.len();
     if nc == 0 {
         return vec![];
     }
     let (mut edges, unit_t, unit): (Vec<usize>, Vec<f64>, f64) = if i.beats.is_empty() {
-        let step = (HALF_SECOND * CFPS) as usize;
+        let step = (params.half_second * CFPS) as usize;
         let edges: Vec<usize> = (0..nc).step_by(step).collect();
         let unit_t = edges.iter().map(|&e| i.ctimes[e]).collect();
         (edges, unit_t, step as f64 / CFPS)
@@ -227,8 +204,12 @@ pub fn sections(i: &SectionInput) -> Vec<Section> {
         let gaps: Vec<f64> = i.beats_t.windows(2).map(|w| w[1] - w[0]).collect();
         (edges, i.beats_t.to_vec(), median(&gaps))
     };
-    let k = MIN_KERNEL.max(round_half_even(COMPARE_SECONDS / unit) as usize);
-    let minlen = MIN_SECTION_UNITS.max(round_half_even(SECTION_SECONDS / unit) as usize);
+    let k = params
+        .min_kernel
+        .max(round_half_even(params.compare_seconds / unit) as usize);
+    let minlen = params
+        .min_section_units
+        .max(round_half_even(params.section_seconds / unit) as usize);
     edges.push(nc);
     let mut u: Vec<Feature> = edges
         .windows(2)
@@ -237,18 +218,18 @@ pub fn sections(i: &SectionInput) -> Vec<Section> {
     smooth(&mut u);
     let nov = novelty(&u, k);
     let n = u.len();
-    let mut cuts: Vec<usize> = peaks(&nov, minlen, SECTION_THRESHOLD)
+    let mut cuts: Vec<usize> = peaks(&nov, minlen, params.section_threshold)
         .into_iter()
         .filter(|&c| minlen <= c && c + minlen / 2 <= n)
         .collect();
     // The highest first (equal ones in time order), as many as the song's length allows.
     cuts.sort_by(|&a, &b| nov[b].total_cmp(&nov[a]));
-    cuts.truncate(1.max((i.duration / SECONDS_PER_SECTION) as usize));
+    cuts.truncate(1.max((i.duration / params.seconds_per_section) as usize));
     cuts.sort_unstable();
     let down: Vec<usize> = (0..i.beats.len())
         .filter(|&b| i.beats[b].pos == 0)
         .collect();
-    if !i.beats.is_empty() && i.meter_confidence >= SNAP_CONFIDENCE && !down.is_empty() {
+    if !i.beats.is_empty() && i.meter_confidence >= params.snap_confidence && !down.is_empty() {
         let snapped: BTreeSet<usize> = cuts.iter().map(|&c| nearest(&down, c)).collect();
         cuts = snapped.into_iter().collect();
     }
@@ -278,7 +259,7 @@ pub fn sections(i: &SectionInput) -> Vec<Section> {
                 _ => Some(j),
             });
         match j {
-            Some(j) if sims[j] > SAME_SECTION => {
+            Some(j) if sims[j] > params.same_section => {
                 labels.push(j);
                 prototypes[j].iter_mut().zip(&v).for_each(|(p, x)| *p += x);
             }
@@ -342,17 +323,22 @@ fn nearest(down: &[usize], to: usize) -> usize {
 /// The phrase starts: the novelty (kernel half-width 8) of the features averaged over quarter
 /// seconds, its peaks (6 units either side, from 0.3) where the sound is not silent, as
 /// `[t, strength]`.
-pub fn phrase_starts(stack: &[Feature], ctimes: &[f64], loud01: &[f64]) -> Vec<[f64; 2]> {
-    let step = 1.max((PHRASE_UNIT * CFPS) as usize);
+pub fn phrase_starts(
+    stack: &[Feature],
+    ctimes: &[f64],
+    loud01: &[f64],
+    params: &Params,
+) -> Vec<[f64; 2]> {
+    let step = 1.max((params.phrase_unit * CFPS) as usize);
     let starts: Vec<usize> = (0..stack.len()).step_by(step).collect();
     let units: Vec<Feature> = starts
         .iter()
         .map(|&a| mean_feature(stack, a, (a + step).min(stack.len())))
         .collect();
-    let nov = novelty(&units, PHRASE_KERNEL);
-    peaks(&nov, PHRASE_RADIUS, PHRASE_THRESHOLD)
+    let nov = novelty(&units, params.phrase_kernel);
+    peaks(&nov, params.phrase_radius, params.phrase_threshold)
         .into_iter()
-        .filter(|&p| loud01[starts[p]] > PHRASE_MIN_LOUDNESS)
+        .filter(|&p| loud01[starts[p]] > params.phrase_min_loudness)
         .map(|p| [round_to(ctimes[starts[p]], 3), round_to(nov[p], 2)])
         .collect()
 }
