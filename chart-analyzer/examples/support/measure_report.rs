@@ -1285,7 +1285,7 @@ fn sec_m3(trs: &[Tr], within: &[&'static str], md: &mut String, csv: &mut String
         md,
         "\n### Trust share: beats with calibrated confidence ≥ 0.5, per track\n\nToday every chart beat is trusted. Per cell on drum = yes and unknown tracks: the mean over tracks of the share of the track's beats at or above 0.5, the share of tracks that keep ≥ 98 % of their beats, and the 10th percentile of the track shares. Out-of-fold values.\n"
     );
-    let show_sigs2: Vec<&Calibrated> = cals.iter().filter(|c| c.sig != "conf" || true).collect();
+    let show_sigs2: Vec<&Calibrated> = cals.iter().collect();
     let _ = writeln!(
         md,
         "| cell | drums | n | {} |\n|---|---|---|{}",
@@ -1566,9 +1566,12 @@ fn sec_m5(trs: &[Tr], md: &mut String, csv: &mut String) {
     );
     for measure in [1usize, 0] {
         let name = if measure == 1 { "(i) mid" } else { "(iii) low" };
-        // The cell-balanced quantiles `BALANCED.md` publishes (this run's own are printed above;
-        // they differ by at most 0.0005 and give the same cap counts).
-        let (b, published_a) = if measure == 1 { (0.0544, [0.0576, 0.0652]) } else { (0.0482, [0.0405, 0.0588]) };
+        // This run's cell-balanced quantiles, to 4 decimals (the stage-2 C2b re-pick: the measure
+        // reads the picked events, so its operating point belongs to the `pick` it was made with;
+        // the values `BALANCED.md` published, for the old `pick`, are printed above).
+        let cells_q = |cells: &BTreeMap<String, Vec<&Tr>>, qq: f64| (q(measure, cells, qq) * 1e4).round() / 1e4;
+        let b = cells_q(&drum_cells, 0.01);
+        let published_a = [cells_q(&no_cells, 0.5), cells_q(&no_cells, 0.75)];
         for (aname, a) in [("no p50", published_a[0]), ("no p75", published_a[1])] {
             for window in [0.0f64, 8.0, 16.0] {
                 let weight = |t: &Tr, time: f64| -> f64 {
