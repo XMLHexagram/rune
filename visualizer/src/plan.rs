@@ -7,6 +7,8 @@
 //! settings plan the same thing each time; the live audio, which the chart replaces wherever it
 //! has a value, is left out.
 
+use std::sync::Arc;
+
 use crate::chart::Chart;
 use crate::inspect::LabEventKind;
 pub(crate) use crate::lab::PlanLab;
@@ -92,6 +94,32 @@ pub struct SongPlan {
     pub moments: Vec<PlanMoment>,
     /// The columns of the lab's catalogue over the song, when the planner was given one.
     pub series: Option<PlanSeries>,
+}
+
+/// Play `chart` through the built-in scene called `scene` with this `seed` and effect `chances`,
+/// with the series of the lab's columns (the scene's own inputs and bindings among them), for a
+/// tool that measures plans. Settings other than the chances are the scene's defaults. Fails when
+/// no built-in scene has that name.
+pub fn plan_builtin(
+    chart: &Chart,
+    scene: &str,
+    seed: u32,
+    chances: crate::moments::Chances,
+) -> anyhow::Result<(SongPlan, crate::lab::LabColumns)> {
+    let source = crate::builtin::find(scene)
+        .ok_or_else(|| anyhow::anyhow!("no built-in scene is called {scene:?}"))?
+        .source;
+    let (mut decider, lab_scene) = source.plan_parts()?;
+    decider.set_chances(chances);
+    let columns = Arc::new(crate::lab::LabColumns::of(&lab_scene, 0));
+    let lab = PlanLab {
+        columns: Arc::clone(&columns),
+        scene: Arc::new(lab_scene),
+    };
+    let mut plan = plan_song(chart, decider, seed, Some(&lab), || true)
+        .ok_or_else(|| anyhow::anyhow!("the plan was not wanted"))?;
+    plan.scene = scene.to_string();
+    Ok((plan, crate::lab::LabColumns::clone(&columns)))
 }
 
 /// How many steps are taken between two looks at whether the plan is still wanted: a few

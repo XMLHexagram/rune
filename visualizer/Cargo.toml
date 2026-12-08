@@ -13,6 +13,11 @@ path = "src/lib.rs"
 name = "beat_track"
 test = true
 
+# Its tests run the metrics on synthetic charts, with no audio.
+[[example]]
+name = "plan_eval"
+test = true
+
 [dependencies]
 anyhow = "1.0.98"
 chart_analyzer = { path = "../chart-analyzer" }

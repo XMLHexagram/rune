@@ -43,7 +43,9 @@ pub use character::{
 /// edits and sends with [`LabCommand::RuntimeBindings`].
 pub const RUNTIME_TOML: &str = bind::RUNTIME_TOML;
 pub use builtin::{Credit, credits as builtin_credits};
-pub use chart::{Chart, ChartItem, ChartSource, ChartState, Whole, WholeAudio};
+pub use chart::{
+    Chart, ChartEvent, ChartEventKind, ChartItem, ChartSource, ChartState, Whole, WholeAudio,
+};
 use chart::{ChartFollower, Playback};
 pub use chart_analyzer::MediaSource;
 pub use engine::{DEFAULT_PRESET_NAME, FrameSnapshot, Transport, probe_gpu};
@@ -57,7 +59,7 @@ pub use inspect::{
 pub use lab::RATE as LAB_RATE;
 pub use lab::{ColumnGroup, ColumnKind, ColumnPlan, LabColumn, LabColumns, LabSample, PlanSeries};
 pub use moments::{Chances, EffectLevel, Strength};
-pub use plan::{PlanCut, PlanLook, PlanMoment, PlanSection, SongPlan};
+pub use plan::{PlanCut, PlanLook, PlanMoment, PlanSection, SongPlan, plan_builtin};
 pub use presets::{Location, PresetInfo, PresetLoadError, VisualizerInputs};
 use presets::{Preset, PresetList};
 pub use rhythm::{BeatTracker, Rhythm};
