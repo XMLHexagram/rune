@@ -101,6 +101,7 @@ fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> 
         "beats_conf_ge_half".into(),
         json!(chart.beats.iter().filter(|b| b.confidence >= 0.5).count()),
     );
+    row.insert("drum_weight".into(), json!(chart.drum_weight));
     row.insert("rate_low".into(), json!(rate(&s.low.events)));
     row.insert("rate_mid".into(), json!(rate(&s.mid.events)));
     row.insert("rate_high".into(), json!(rate(&s.high.events)));

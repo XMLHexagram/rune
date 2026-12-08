@@ -308,6 +308,7 @@ fn fire(t: &Track, tau: f64, k: f64, w: f64) -> Option<(bool, bool, bool, bool)>
 fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (mut diag, mut tracks, mut out, mut synth) = (None, None, None, None::<PathBuf>);
+    let mut balanced = None::<PathBuf>;
     let mut it = argv.into_iter();
     while let Some(k) = it.next() {
         let v = it.next().with_context(|| format!("{k} needs a value"))?;
@@ -315,6 +316,7 @@ fn main() -> Result<()> {
             "--diag" => diag = Some(PathBuf::from(v)),
             "--tracks" => tracks = Some(PathBuf::from(v)),
             "--out" => out = Some(PathBuf::from(v)),
+            "--balanced" => balanced = Some(PathBuf::from(v)),
             "--synth" => synth = Some(PathBuf::from(v)),
             other => bail!("unknown argument {other}"),
         }
@@ -634,6 +636,10 @@ fn main() -> Result<()> {
     }
     let synth_tracks = sections_d_e(&mut md, &all, &calib, synth.as_deref())?;
     section_f(&mut md, &all, &synth_tracks);
+    if let Some(path) = balanced {
+        fs::write(&path, balanced_report(&all, &calib, &synth_tracks.0))?;
+        println!("wrote {}", path.display());
+    }
     fs::write(&out, md)?;
     println!("wrote {}", out.display());
     Ok(())
@@ -1149,4 +1155,200 @@ fn section_f(md: &mut String, all: &[Track], synth: &SynthTracks) {
         let _ = writeln!(md, "- {g}");
     }
     let _ = writeln!(md);
+}
+
+// ---- Cell-balanced ramp candidates ------------------------------------------------------------
+
+/// The quantile `q` of `(value, weight)` pairs: the smallest value whose cumulative weight is at
+/// least `q` of the total.
+fn wquantile(v: &[(f64, f64)], q: f64) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = s.iter().map(|p| p.1).sum();
+    let mut cum = 0.0;
+    for &(x, w) in &s {
+        cum += w;
+        if cum >= q * total - 1e-12 {
+            return x;
+        }
+    }
+    s.last().map_or(f64::NAN, |p| p.0)
+}
+
+/// Weighted ROC AUC of `pos` against `neg` (`(value, weight)`), ties half.
+fn wauc(pos: &[(f64, f64)], neg: &[(f64, f64)]) -> f64 {
+    let (mut score, mut total) = (0.0, 0.0);
+    for &(p, wp) in pos {
+        for &(n, wn) in neg {
+            let w = wp * wn;
+            total += w;
+            score += w * if p > n {
+                1.0
+            } else if p == n {
+                0.5
+            } else {
+                0.0
+            };
+        }
+    }
+    score / total.max(1e-12)
+}
+
+/// Each track's value of measure `m` with a weight of `1 / (tracks of its cell)`: every cell
+/// weighs the same.
+fn balanced(all: &[Track], per: &[[f64; 4]], drums: &str, m: usize) -> Vec<(f64, f64)> {
+    let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+    for t in all.iter().filter(|t| t.drums == drums) {
+        *count.entry(t.cell.as_str()).or_default() += 1;
+    }
+    all.iter()
+        .zip(per)
+        .filter(|(t, _)| t.drums == drums)
+        .map(|(t, p)| (p[m], 1.0 / count[t.cell.as_str()] as f64))
+        .collect()
+}
+
+fn balanced_report(all: &[Track], calib: &Calib, synth: &[Track]) -> String {
+    let per: Vec<[f64; 4]> = all.iter().map(measures).collect();
+    let mut md = String::from("# Cell-balanced ramp candidates for the drum weight\n\n");
+    let cells = |d: &str| {
+        all.iter()
+            .filter(|t| t.drums == d)
+            .map(|t| t.cell.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let _ = writeln!(
+        md,
+        "Dev only, from the dumps in `diag2` (no analyzer run). Every **cell** weighs the same: a track's weight is 1 / (tracks in its cell), \
+         over {} drum=yes cells and {} drum=no cells (SMD, ASAP, GTZAN classical, corpus rubato; the rubato cell has 2 tracks and weighs as much as the others). \
+         Measures: (i) median windowed mid share at mid-stream events, (iii) the same at low-stream events, (iv) geometric mean of (i) and the high share at high-stream events. \
+         `w = clamp((m − a)/(b − a), 0, 1)`.\n",
+        cells("yes"),
+        cells("no")
+    );
+    let ms = [0usize, 2, 3];
+    let _ = writeln!(
+        md,
+        "## 1. Quantiles and AUC\n\n| measure | yes p1 | yes p2 | yes p5 | no p50 | no p75 | AUC (tracks) | AUC (cell-balanced) |\n|---|---|---|---|---|---|---|---|"
+    );
+    let mut ramps: Vec<(usize, f64, f64)> = vec![];
+    for &m in &ms {
+        let (yes, no) = (balanced(all, &per, "yes", m), balanced(all, &per, "no", m));
+        let (yt, nt): (Vec<f64>, Vec<f64>) = (
+            all.iter()
+                .zip(&per)
+                .filter(|(t, _)| t.drums == "yes")
+                .map(|(_, p)| p[m])
+                .collect(),
+            all.iter()
+                .zip(&per)
+                .filter(|(t, _)| t.drums == "no")
+                .map(|(_, p)| p[m])
+                .collect(),
+        );
+        let q = |v: &[(f64, f64)], x: f64| wquantile(v, x);
+        let _ = writeln!(
+            md,
+            "| {} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.3} | {:.3} |",
+            MEASURES[m],
+            q(&yes, 0.01),
+            q(&yes, 0.02),
+            q(&yes, 0.05),
+            q(&no, 0.5),
+            q(&no, 0.75),
+            auc(&yt, &nt),
+            wauc(&yes, &no)
+        );
+        ramps.push((m, q(&no, 0.75), q(&yes, 0.02)));
+    }
+    // Candidates.
+    let _ = writeln!(
+        md,
+        "\n## 2. Candidates: share of dev drum tracks with `w < 1`, and the drum=no rate after R1\n\n\
+         `a` is the cell-balanced no-drum quantile, `b` the cell-balanced drum quantile. Protocol: at most 1 % of dev drum tracks with `w < 1`; \
+         among those that pass, the lowest rate on drum=no. Rates are events/s low/mid/high, mean of tracks.\n\n\
+         | measure | a | b | ramp | drum tracks w<1 | drum events dropped % | no: all | SMD | ASAP | gtzan/classical | rubato |\n|---|---|---|---|---|---|---|---|---|---|---|"
+    );
+    let rate = |rows: &[(&Track, Effect)]| {
+        format!(
+            "{:.2}/{:.2}/{:.2}",
+            mean_rate(rows, 0, true),
+            mean_rate(rows, 1, true),
+            mean_rate(rows, 2, true)
+        )
+    };
+    for &m in &ms {
+        let (yes, no) = (balanced(all, &per, "yes", m), balanced(all, &per, "no", m));
+        let alt = with_measure(all, &per.iter().map(|p| p[m]).collect::<Vec<_>>());
+        for (an, aq) in [("no p50", 0.5), ("no p75", 0.75)] {
+            for (bn, bq) in [("yes p1", 0.01), ("yes p2", 0.02), ("yes p5", 0.05)] {
+                let pair = (wquantile(&no, aq), wquantile(&yes, bq));
+                let rows: Vec<(&Track, Effect)> = alt
+                    .iter()
+                    .map(|t| (t, apply(t, Rule::R1Song, pair, calib)))
+                    .collect();
+                let drum: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.0.drums == "yes")
+                    .copied()
+                    .collect();
+                let below = drum
+                    .iter()
+                    .filter(|r| wmap(r.0.mid_median, pair.0, pair.1) < 0.9999)
+                    .count();
+                let ev: usize = drum.iter().map(|r| r.1.total()).sum();
+                let dropped: usize = drum.iter().map(|r| r.1.dropped).sum();
+                let pick = |f: &dyn Fn(&Track) -> bool| -> Vec<(&Track, Effect)> {
+                    rows.iter().filter(|r| f(r.0)).copied().collect()
+                };
+                let nod = pick(&|t| t.drums == "no");
+                let cell = |c: &'static str| rate(&pick(&move |t| t.cell == c));
+                let _ = writeln!(
+                    md,
+                    "| {} | {an} | {bn} | ({:.4}, {:.4}) | {:.1} % ({below}/{}) | {:.2} | {} | {} | {} | {} | {} |",
+                    MEASURES[m],
+                    pair.0,
+                    pair.1,
+                    100.0 * below as f64 / drum.len().max(1) as f64,
+                    drum.len(),
+                    100.0 * dropped as f64 / ev.max(1) as f64,
+                    rate(&nod),
+                    cell("smd/piano-onsets"),
+                    cell("asap/piano-classical"),
+                    cell("gtzan/classical"),
+                    cell("corpus/rubato")
+                );
+            }
+        }
+    }
+    // Synthetic songs at the requested ramp.
+    let short = |m: usize| MEASURES[m].split(' ').next().unwrap_or("");
+    let _ = writeln!(
+        md,
+        "\n## 3. The synthetic songs at the ramp (no-drum balanced p75, drum balanced p2)\n\n| song | class |{}\n|---|---|{}",
+        ramps
+            .iter()
+            .map(|r| format!(" m {0} | w {0} |", short(r.0)))
+            .collect::<String>(),
+        "---|---|".repeat(ramps.len())
+    );
+    for t in synth {
+        let ps = measures(t);
+        let cols: String = ramps
+            .iter()
+            .map(|&(m, a, b)| format!(" {:.4} | {:.3} |", ps[m], wmap(ps[m], a, b)))
+            .collect();
+        let _ = writeln!(md, "| {} | {} |{cols}", t.name, t.class);
+    }
+    let _ = writeln!(
+        md,
+        "\nRamps: {}.",
+        ramps
+            .iter()
+            .map(|&(m, a, b)| format!("{} ({a:.4}, {b:.4})", short(m)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    md
 }

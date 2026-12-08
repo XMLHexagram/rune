@@ -27,6 +27,12 @@
 //!    as not gating. CPU time is reported, never gated: it follows the load of the machine
 //!    (use `eval ab` for the runtime gate).
 //!
+//! 4. **Event loss.** A track whose low + mid + high events per second in NEW are below
+//!    [`EVENT_LOSS_BELOW`] of BASE's loses its events. Every such track of a drum-tagged cell is a
+//!    FAIL (a drum track must keep its onset streams); on a cell tagged `unknown` the tracks are
+//!    listed with a count and share per cell, no FAIL. Cells tagged without drums are meant to
+//!    lose events (phantom drums) and are not checked.
+//!
 //! Also reported: per track, how many got worse by more than the metric's threshold; the
 //! tempo-class transitions; the number of charts whose bytes differ (`chart_fnv`).
 
@@ -357,6 +363,55 @@ fn listed(paths: &[String]) -> String {
     s
 }
 
+/// A track keeps its events when NEW has at least this share of BASE's events per second.
+const EVENT_LOSS_BELOW: f64 = 0.5;
+
+/// The low, mid and high stream rates (events per second) of a row.
+fn stream_rates(row: &Value) -> Option<[f64; 3]> {
+    Some([
+        field(row, "rate_low")?,
+        field(row, "rate_mid")?,
+        field(row, "rate_high")?,
+    ])
+}
+
+/// A track that lost its events: its cell, audio, both rates and the chart's `drum_weight`.
+struct EventLoss {
+    cell: String,
+    audio: String,
+    base: [f64; 3],
+    new: [f64; 3],
+    drum_weight: Option<f64>,
+}
+
+impl EventLoss {
+    /// The loss of a pair of rows, when NEW has less than [`EVENT_LOSS_BELOW`] of BASE's events.
+    fn of(base: &Value, new: &Value) -> Option<EventLoss> {
+        let (b, n) = (stream_rates(base)?, stream_rates(new)?);
+        let (sb, sn) = (b.iter().sum::<f64>(), n.iter().sum::<f64>());
+        (sb > 0.0 && sn < EVENT_LOSS_BELOW * sb).then(|| EventLoss {
+            cell: str_field(base, "cell").to_string(),
+            audio: str_field(base, "audio").to_string(),
+            base: b,
+            new: n,
+            drum_weight: field(new, "drum_weight"),
+        })
+    }
+
+    fn line(&self) -> String {
+        let rates = |r: &[f64; 3]| format!("{:.2}/{:.2}/{:.2}", r[0], r[1], r[2]);
+        format!(
+            "| {} | {} | {} | {} | {} |",
+            self.cell,
+            self.audio,
+            rates(&self.base),
+            rates(&self.new),
+            self.drum_weight
+                .map_or("–".to_string(), |w| format!("{w:.3}"))
+        )
+    }
+}
+
 pub struct Options {
     pub charts: (Option<PathBuf>, Option<PathBuf>),
     pub subset: String,
@@ -373,6 +428,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
         (vec![], vec![], vec![]);
     // Tracks that went to 0 beats on cells that are not drum-tagged: listed, no FAIL.
     let mut lost_other: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let (mut lost_drum, mut lost_unknown): (Vec<EventLoss>, Vec<EventLoss>) = (vec![], vec![]);
     let mut pairs: Vec<Pair> = vec![];
     let mut base_failed = 0usize;
     for b in &rows_b {
@@ -402,6 +458,11 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
                             .push(audio);
                     }
                 }
+                match (str_field(b, "drums"), EventLoss::of(b, n)) {
+                    ("yes", Some(l)) => lost_drum.push(l),
+                    ("unknown", Some(l)) => lost_unknown.push(l),
+                    _ => {}
+                }
                 pairs.push((b, n));
             }
         }
@@ -418,6 +479,15 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
                 listed(list)
             ));
         }
+    }
+    if !lost_drum.is_empty() {
+        let audio: Vec<String> = lost_drum.iter().map(|l| l.audio.clone()).collect();
+        fails.push(format!(
+            "FAIL (drum cells): {} drum-tagged tracks kept less than {:.0} % of their low+mid+high events: {}",
+            lost_drum.len(),
+            100.0 * EVENT_LOSS_BELOW,
+            listed(&audio)
+        ));
     }
     let mut groups: BTreeMap<String, Vec<Pair>> = BTreeMap::new();
     for &(b, n) in &pairs {
@@ -752,6 +822,34 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
             ));
         }
     }
+    if !lost_drum.is_empty() || !lost_unknown.is_empty() {
+        out.push_str(&format!(
+            "\nTracks that kept less than {:.0} % of their low+mid+high events per second \
+             (events/s low/mid/high; `drum_weight` of the new chart). Drum-tagged: FAIL. \
+             Unknown cells: listed only.\n\n| cell | track | base | new | drum_weight |\n|---|---|---|---|---|\n",
+            100.0 * EVENT_LOSS_BELOW
+        ));
+        for l in lost_drum.iter().chain(&lost_unknown) {
+            out.push_str(&format!("{}\n", l.line()));
+        }
+    }
+    if !lost_unknown.is_empty() {
+        out.push_str("\nUnknown cells, tracks that lost their events:\n\n| cell | lost | paired | share |\n|---|---|---|---|\n");
+        let mut cells: BTreeMap<&str, usize> = BTreeMap::new();
+        for l in &lost_unknown {
+            *cells.entry(l.cell.as_str()).or_default() += 1;
+        }
+        for (cell, n) in cells {
+            let paired = pairs
+                .iter()
+                .filter(|(b, _)| str_field(b, "cell") == cell)
+                .count();
+            out.push_str(&format!(
+                "| {cell} | {n} | {paired} | {:.0} % |\n",
+                100.0 * n as f64 / paired.max(1) as f64
+            ));
+        }
+    }
     out.push('\n');
     for f in &fails {
         out.push_str(&format!("{f}\n"));
@@ -811,4 +909,88 @@ pub fn run(args: &[String]) -> Result<bool> {
     }
     print!("{text}");
     Ok(pass)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A row of a track with the three stream rates `rates` and drum tag `drums`.
+    fn row(audio: &str, cell: &str, drums: &str, rates: [f64; 3]) -> Value {
+        json!({
+            "audio": audio, "cell": cell, "dataset": "test", "split": "test", "drums": drums,
+            "n_beats": 10, "rate_low": rates[0], "rate_mid": rates[1], "rate_high": rates[2],
+        })
+    }
+
+    /// `compare` of one base and one new row, written to a scratch folder.
+    fn run(name: &str, base: Value, new: Value) -> (String, bool) {
+        let dir = std::env::temp_dir().join(format!("compare-test-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch folder");
+        let write = |f: &str, v: &Value| {
+            let p = dir.join(f);
+            fs::write(&p, format!("{v}\n")).expect("rows");
+            p
+        };
+        let options = Options {
+            charts: (None, None),
+            subset: "all".into(),
+            waive_charts: true,
+        };
+        let out = compare(&write("b.jsonl", &base), &write("n.jsonl", &new), &options)
+            .expect("compare runs");
+        let _ = fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn a_drum_track_that_loses_60_percent_of_its_events_fails() {
+        let base = row("a.wav", "gtzan/rock", "yes", [4.0, 4.0, 2.0]);
+        let (text, pass) = run(
+            "drum-loss",
+            base.clone(),
+            row("a.wav", "gtzan/rock", "yes", [1.6, 1.6, 0.8]),
+        );
+        assert!(!pass, "{text}");
+        assert!(
+            text.contains("FAIL (drum cells): 1 drum-tagged tracks"),
+            "{text}"
+        );
+        // Keeping 55 % passes: the check is a threshold, not any change.
+        let (_, pass) = run(
+            "drum-keep",
+            base,
+            row("a.wav", "gtzan/rock", "yes", [2.2, 2.2, 1.1]),
+        );
+        assert!(pass);
+    }
+
+    #[test]
+    fn an_unknown_track_that_loses_60_percent_is_listed_and_passes() {
+        let base = row("b.wav", "gtzan/blues", "unknown", [4.0, 4.0, 2.0]);
+        let (text, pass) = run(
+            "unknown-loss",
+            base,
+            row("b.wav", "gtzan/blues", "unknown", [1.6, 1.6, 0.8]),
+        );
+        assert!(pass, "{text}");
+        assert!(
+            text.contains("| gtzan/blues | b.wav | 4.00/4.00/2.00 | 1.60/1.60/0.80 |"),
+            "{text}"
+        );
+        assert!(text.contains("| gtzan/blues | 1 | 1 | 100 % |"), "{text}");
+    }
+
+    #[test]
+    fn a_track_without_drums_may_lose_events() {
+        let base = row("c.wav", "smd/piano-onsets", "no", [4.0, 4.0, 2.0]);
+        let (text, pass) = run(
+            "no-drums",
+            base,
+            row("c.wav", "smd/piano-onsets", "no", [0.0, 0.0, 0.0]),
+        );
+        assert!(pass, "{text}");
+        assert!(!text.contains("kept less than"), "{text}");
+    }
 }
