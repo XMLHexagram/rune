@@ -1102,7 +1102,7 @@ fn a_song_with_weight_one_keeps_its_streams_exactly() {
 // ---- stage 3: the beat-free curves ----------------------------------------------------------
 
 /// The peaks of the harmonic change `xi` (every `hop` s) by the rule fixed in the stage-3 design:
-/// the local maxima over +-0.5 s (a plateau of equal values is one peak, at its first frame) that are at least half the largest value in `1 s ..= duration -
+/// the local maxima over +-0.5 s (a plateau of equal values is one peak, at its first frame: the same rule as librosa's `peak_pick` wait, and the curves are rounded to 3 decimals, so two adjacent frames can be equal) that are at least half the largest value in `1 s ..= duration -
 /// 1 s`, looked for in that same range (the entry from silence is left out).
 fn hcdf_peaks(xi: &[f64], hop: f64, duration: f64) -> Vec<f64> {
     let (a, b) = (
@@ -1151,6 +1151,8 @@ fn the_harmonic_change_peaks_at_each_chord_change() {
         r.chart.curves.hop,
         r.chart.duration,
     );
+    // The peaks come 0.1 to 0.3 s after the true changes (the pad fades in over about a second); the
+    // +-0.5 s tolerance is the design's and stays.
     println!("chord_changes peaks {peaks:?}");
     let (precision, recall) = peak_scores(&peaks, &changes);
     assert_eq!((precision, recall), (1.0, 1.0), "peaks {peaks:?}");
