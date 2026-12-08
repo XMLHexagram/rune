@@ -16,16 +16,24 @@ use std::array;
 
 /// `pick(odf, gap)`: the onset peaks of a 0 to about 1 strength curve (its values `f32`s held in
 /// `f64`s), as `[t, strength]`: the local maximum within `gap` seconds, `pick_delta` above the
-/// mean of the surrounding `pick_average` seconds and at least `pick_floor`.
+/// mean of the surrounding `pick_average` seconds and at least `pick_floor`. After a peak the
+/// next one is more than `gap` seconds later (the same frames as the maximum filter: librosa's
+/// `peak_pick` `wait`), so a plateau of equal values gives one event, at its first frame.
 pub fn pick(odf: &[f64], gap: f64, p: &Params) -> Vec<[f64; 2]> {
     let w = 1.max((gap * FPS) as usize);
     let (mut buf, mut mx) = (Vec::new(), vec![0.0; odf.len()]);
     maximum_filter1d(odf, 2 * w + 1, &mut buf, &mut mx);
     let mean = uniform_filter1d(odf, 3.max((p.pick_average * 2.0 * FPS) as usize));
+    let mut last: Option<usize> = None;
     (0..odf.len())
         .filter(|&i| {
             let v = odf[i] as f32;
-            odf[i] == mx[i] && v >= mean[i] as f32 + p.pick_delta && v >= p.pick_floor
+            let peak = odf[i] == mx[i] && v >= mean[i] as f32 + p.pick_delta && v >= p.pick_floor;
+            let waited = last.is_none_or(|l| i - l > w);
+            if peak && waited {
+                last = Some(i);
+            }
+            peak && waited
         })
         .map(|i| [round_to(i as f64 / FPS, 3), round_to(odf[i].min(1.0), 2)])
         .collect()
@@ -171,5 +179,24 @@ mod tests {
         let p = Params::default();
         assert_eq!(pick(&odf, 0.06, &p), want);
         assert!(pick(&[0.0; 40], 0.06, &p).is_empty());
+    }
+
+    #[test]
+    fn a_plateau_gives_one_event_at_its_first_frame() {
+        let p = Params::default();
+        let mut odf = vec![0.0; 100];
+        odf[40] = 0.8;
+        odf[41] = 0.8;
+        let got = pick(&odf, 0.06, &p);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0][0], round_to(40.0 / FPS, 3));
+        // Peaks further apart than the gap are both kept.
+        odf[41] = 0.0;
+        odf[48] = 0.8;
+        assert_eq!(pick(&odf, 0.06, &p).len(), 2);
+        // A longer plateau is still one event.
+        let mut odf = vec![0.0; 100];
+        odf[30..36].fill(0.9);
+        assert_eq!(pick(&odf, 0.06, &p).len(), 1);
     }
 }

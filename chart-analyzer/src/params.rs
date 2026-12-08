@@ -264,9 +264,9 @@ impl Default for Params {
             loud_floor_percentile: 5.0,
             loud_range_db: 40.0,
             drum_a: 0.0588,
-            drum_b: 0.0482,
+            drum_b: 0.0458,
             drum_stream: 0,
-            drum_window: 16.0,
+            drum_window: 8.0,
             drum_merge: 0.03,
 
             multiples: vec![(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)],

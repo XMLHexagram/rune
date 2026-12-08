@@ -660,8 +660,9 @@ fn pianissimo_piano_reads_as_loud_piano_does() {
     near(r.chart.tempo.bpm, 144.04, 4.0, "bpm");
     assert_eq!(class(&r, 72.0), metrics::TempoClass::Double);
     near(r.beat_f, 0.64, 0.12, "beat F");
-    // today: the harmonic stream finds the notes as well as it does at -2 dB (onset F 0.88).
-    near(r.harmonic_f, 0.88, 0.08, "harmonic onset F");
+    // The harmonic stream finds the notes as well as it does at -2 dB. Stage 2 C2b (`pick` waits
+    // after a peak, so a plateau gives one event) raised it from 0.88 to 1.0.
+    near(r.harmonic_f, 1.0, 0.05, "harmonic onset F");
 }
 
 #[test]
