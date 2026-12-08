@@ -136,8 +136,10 @@ impl Truth {
         }
     }
 
-    /// The `Start` column of an SMD csv (`Start;Duration;Pitch;...`), with the onsets closer than
-    /// 30 ms to the one before merged into it: a chord is one onset.
+    /// The `Start` column of an SMD csv (`Start;Duration;Pitch;...`), merged as `eval` merges
+    /// them (`merge_close`, 30 ms): single linkage, a note joins the cluster when it is at most
+    /// 30 ms after the note before it, and each cluster is its mean, so a rolled chord is one
+    /// onset whichever note came first.
     fn from_onsets_csv(text: &str) -> Self {
         let mut starts: Vec<f64> = text
             .lines()
@@ -146,10 +148,18 @@ impl Truth {
             .collect();
         starts.sort_by(f64::total_cmp);
         let mut onsets: Vec<f64> = Vec::new();
+        let (mut sum, mut n, mut prev) = (0.0, 0usize, f64::NEG_INFINITY);
         for t in starts {
-            if onsets.last().is_none_or(|&last| t - last >= 0.03) {
-                onsets.push(t);
+            if n > 0 && t - prev > 0.03 {
+                onsets.push(sum / n as f64);
+                (sum, n) = (0.0, 0);
             }
+            sum += t;
+            n += 1;
+            prev = t;
+        }
+        if n > 0 {
+            onsets.push(sum / n as f64);
         }
         Self {
             onsets: Some(onsets),
@@ -887,7 +897,7 @@ const USAGE: &str = "usage:
             [--cells FILE] [--truth-dir DIR] [--jsonl PATH] [--md PATH] CHART.json...
   plan_eval --tracks tracks.jsonl --charts DIR [--manifest FILE] [--split dev|test] [--summary-only]
             --out DIR [same options]
-  plan_eval compare BASE_DIR NEW_DIR [--split dev|test] [--md PATH]
+  plan_eval compare BASE_DIR NEW_DIR --base-charts DIR --new-charts DIR [--split dev|test|excluded] [--md PATH]
   plan_eval tolerances RUN_DIR [--split dev|test|excluded] [--md PATH]";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
@@ -935,10 +945,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
             "--manifest" => options.manifest = Some(value("a file")?.into()),
             "--split" => {
                 let split = value("dev, test or excluded")?;
-                if !["dev", "test", "excluded"].contains(&split.as_str()) {
-                    bail!("--split takes dev, test or excluded, not {split:?}");
-                }
-                options.split = Some(split);
+                options.split = Some(check_split(split)?);
             }
             "--summary-only" => options.summary_only = true,
             "--out" => options.out = Some(value("a directory")?.into()),
@@ -958,6 +965,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
         bail!("{USAGE}");
     }
     Ok(options)
+}
+
+/// `dev`, `test` or `excluded`: the splits of a track list; anything else is refused.
+fn check_split(split: String) -> Result<String> {
+    if ["dev", "test", "excluded"].contains(&split.as_str()) {
+        Ok(split)
+    } else {
+        bail!("--split takes dev, test or excluded, not {split:?}")
+    }
 }
 
 fn stem(path: &Path) -> String {
@@ -1328,20 +1344,76 @@ struct Comparison {
     md: String,
     /// Tracks of the base that are missing or failed in the new run.
     missing: usize,
-    /// Tracks whose `tempo` series is not the same.
-    tempo_differs: usize,
+    /// Tracks that fail the tempo gate: grid beats unchanged and the `tempo` series not
+    /// identical, or grid beats changed and the series off by more than 4 % and its octaves.
+    tempo_fails: usize,
+}
+
+/// The times of the beats of an analyzer chart file (`beats[].t`).
+fn grid_beats(path: &Path) -> Result<Vec<f64>> {
+    let value: Value = serde_json::from_str(
+        &fs::read_to_string(path).with_context(|| path.display().to_string())?,
+    )?;
+    Ok(value["beats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["t"].as_f64())
+        .collect())
+}
+
+/// Whether the `tempo` series `new` stays within 4 % (Acc1, Gouyon et al. 2006) of `base`, or of
+/// an octave of it (x2, x4, /2, /4), in every bucket where both have a value: none when it does
+/// not (or the series differ in length or in where a value is); `Some(false)` when it stays within
+/// 4 % of the base itself, `Some(true)` when some bucket needs an octave.
+fn tempo_within(base: &[f32], new: &[f32]) -> Option<bool> {
+    if base.len() != new.len() || base.iter().zip(new).any(|(a, b)| a.is_nan() != b.is_nan()) {
+        return None;
+    }
+    let mut octave = false;
+    for (&a, &b) in base.iter().zip(new).filter(|(a, _)| !a.is_nan()) {
+        let (a, b) = (f64::from(a), f64::from(b));
+        if a == b {
+            continue;
+        }
+        if a <= 0.0 || b <= 0.0 {
+            return None;
+        }
+        if (b / a - 1.0).abs() <= 0.04 {
+            continue;
+        }
+        if [0.25, 0.5, 2.0, 4.0]
+            .iter()
+            .any(|k| (b / (a * k) - 1.0).abs() <= 0.04)
+        {
+            octave = true;
+        } else {
+            return None;
+        }
+    }
+    Some(octave)
 }
 
 /// Compare two runs track by track (by key) and by cell: whether the `tempo` series is the same,
 /// the KS distance of the `hit` distribution, and the paired differences (new minus base) of
 /// [`COMPARED`] with their bootstrap interval (`*` when it excludes 0). A track of the base that
 /// is missing or failed in the new run is a failure, not left out of the means.
-fn compare_runs(base: &Path, new: &Path, split: Option<&str>) -> Result<Comparison> {
+fn compare_runs(
+    base: &Path,
+    new: &Path,
+    split: Option<&str>,
+    charts: (&Path, &Path),
+) -> Result<Comparison> {
     let (base_rows, new_rows) = (load_run(base)?, load_run(new)?);
     struct Pair {
         cell: String,
         key: String,
         tempo: Option<f64>,
+        /// Whether the grid beats of the two charts are the same.
+        grid_same: bool,
+        /// Whether the tempo gate holds, and whether it needed an octave.
+        tempo_ok: bool,
+        octave: bool,
         ks: Option<f64>,
         diffs: Vec<Option<f64>>,
     }
@@ -1369,10 +1441,27 @@ fn compare_runs(base: &Path, new: &Path, split: Option<&str>) -> Result<Comparis
             ),
             _ => (Some(f64::INFINITY), None),
         };
+        let grid_same = grid_beats(&charts.0.join(format!("{key}.json")))?
+            == grid_beats(&charts.1.join(format!("{key}.json")))?;
+        let within = match (series(base), series(new)) {
+            (Ok(bs), Ok(ns)) => match (bs.get("tempo"), ns.get("tempo")) {
+                (Some(a), Some(b)) => tempo_within(a, b),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (tempo_ok, octave) = if grid_same {
+            (tempo.is_none(), false)
+        } else {
+            (within.is_some(), within == Some(true))
+        };
         pairs.push(Pair {
             cell: b["cell"].as_str().unwrap_or("none").to_string(),
             key: key.clone(),
             tempo,
+            grid_same,
+            tempo_ok,
+            octave,
             ks,
             diffs: COMPARED
                 .iter()
@@ -1380,29 +1469,49 @@ fn compare_runs(base: &Path, new: &Path, split: Option<&str>) -> Result<Comparis
                 .collect(),
         });
     }
+    anyhow::ensure!(
+        !pairs.is_empty(),
+        "no track is paired{}",
+        split.map_or(String::new(), |s| format!(" in split {s}"))
+    );
     let mut cells: BTreeMap<&str, Vec<&Pair>> = BTreeMap::new();
     for pair in &pairs {
         cells.entry(&pair.cell).or_default().push(pair);
     }
-    let differs: Vec<&Pair> = pairs.iter().filter(|p| p.tempo.is_some()).collect();
+    let differs: Vec<&Pair> = pairs.iter().filter(|p| !p.tempo_ok).collect();
+    let (same_grid, changed_grid): (Vec<&Pair>, Vec<&Pair>) =
+        pairs.iter().partition(|p| p.grid_same);
     let mut md = format!(
         "# Plan comparison\n\nBase `{}`, new `{}`{}. Paired by track; differences are new minus base; \
          `*` marks a 95 % bootstrap interval of the mean difference over tracks that excludes 0.\n\n\
-         - tracks paired: {}; missing or failed in the new run: {}; tracks whose `tempo` series differs: {}.\n\n",
+         - tracks paired: {}; missing or failed in the new run: {}; tracks that fail the tempo gate: {}.\n\
+         - **Tempo gate (plan-v4 section 7.2).** Grid beats unchanged (same beat times in the two charts): {} tracks, `tempo` identical in {}. \
+         Grid beats changed: {} tracks, `tempo` within 4 % of the base (Acc1) in {} of them, of which {} only up to an octave (x2, x4, /2, /4).\n\n",
         base.display(),
         new.display(),
         split.map_or(String::new(), |s| format!(", split {s}")),
         pairs.len(),
         missing.len(),
         differs.len(),
+        same_grid.len(),
+        same_grid.iter().filter(|p| p.tempo_ok).count(),
+        changed_grid.len(),
+        changed_grid.iter().filter(|p| p.tempo_ok).count(),
+        changed_grid
+            .iter()
+            .filter(|p| p.tempo_ok && p.octave)
+            .count(),
     );
     md += &format!(
-        "| cell | n | tempo same | tempo max rel diff | KS(hit) mean | {} |\n|---|---:|---:|---:|---:|{}\n",
+        "| cell | n | grid same: tempo identical | grid changed: tempo ok | tempo max rel diff | KS(hit) mean | {} |\n|---|---:|---:|---:|---:|---:|{}\n",
         COMPARED.map(|c| c.0).join(" | "),
         "---:|".repeat(COMPARED.len())
     );
     for (cell, pairs) in &cells {
-        let same = pairs.iter().filter(|p| p.tempo.is_none()).count();
+        let same: Vec<&&Pair> = pairs.iter().filter(|p| p.grid_same).collect();
+        let changed: Vec<&&Pair> = pairs.iter().filter(|p| !p.grid_same).collect();
+        let same_ok = same.iter().filter(|p| p.tempo_ok).count();
+        let changed_ok = changed.iter().filter(|p| p.tempo_ok).count();
         let worst = pairs
             .iter()
             .filter_map(|p| p.tempo)
@@ -1430,13 +1539,15 @@ fn compare_runs(base: &Path, new: &Path, split: Option<&str>) -> Result<Comparis
             }
         });
         md += &format!(
-            "| {cell} | {n} | {same}/{n} | {worst} | {} | {} |\n",
+            "| {cell} | {n} | {same_ok}/{} | {changed_ok}/{} | {worst} | {} | {} |\n",
+            same.len(),
+            changed.len(),
             fmt(ks, 4),
             columns.join(" | "),
             n = pairs.len(),
         );
     }
-    md += "\n## Tracks whose `tempo` series differs\n\n";
+    md += "\n## Tracks that fail the tempo gate\n\n";
     if differs.is_empty() {
         md += "None.\n";
     }
@@ -1445,7 +1556,12 @@ fn compare_runs(base: &Path, new: &Path, split: Option<&str>) -> Result<Comparis
             Some(v) if v.is_finite() => format!("max rel diff {v:.4}"),
             _ => "different shape or no series".to_string(),
         };
-        md += &format!("- {} ({}): {how}\n", p.key, p.cell);
+        let grid = if p.grid_same {
+            "grid same"
+        } else {
+            "grid changed"
+        };
+        md += &format!("- {} ({}), {grid}: {how}\n", p.key, p.cell);
     }
     md += "\n## Missing or failed in the new run\n\n";
     if missing.is_empty() {
@@ -1457,16 +1573,31 @@ fn compare_runs(base: &Path, new: &Path, split: Option<&str>) -> Result<Comparis
     Ok(Comparison {
         md,
         missing: missing.len(),
-        tempo_differs: differs.len(),
+        tempo_fails: differs.len(),
     })
 }
 
 fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     let (mut dirs, mut split, mut md) = (Vec::new(), None, None);
+    let (mut base_charts, mut new_charts) = (None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--split" => split = Some(args.next().context("--split needs dev or test")?),
+            "--split" => {
+                split = Some(check_split(
+                    args.next().context("--split needs dev, test or excluded")?,
+                )?);
+            }
+            "--base-charts" => {
+                base_charts = Some(PathBuf::from(
+                    args.next().context("--base-charts needs a directory")?,
+                ));
+            }
+            "--new-charts" => {
+                new_charts = Some(PathBuf::from(
+                    args.next().context("--new-charts needs a directory")?,
+                ));
+            }
             "--md" => md = Some(PathBuf::from(args.next().context("--md needs a path")?)),
             other if other.starts_with("--") => bail!("unknown option {other}"),
             _ => dirs.push(PathBuf::from(arg)),
@@ -1475,7 +1606,10 @@ fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     let [base, new] = dirs.as_slice() else {
         bail!("{USAGE}")
     };
-    let result = compare_runs(base, new, split.as_deref())?;
+    let (Some(base_charts), Some(new_charts)) = (base_charts, new_charts) else {
+        bail!("compare needs --base-charts and --new-charts: the grid beats decide the tempo gate")
+    };
+    let result = compare_runs(base, new, split.as_deref(), (&base_charts, &new_charts))?;
     match md {
         Some(path) => fs::write(&path, &result.md).with_context(|| path.display().to_string())?,
         None => print!("{}", result.md),
@@ -1486,10 +1620,10 @@ fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
             result.missing
         );
     }
-    if result.tempo_differs > 0 {
-        eprintln!(
-            "{} tracks have a different tempo series",
-            result.tempo_differs
+    if result.tempo_fails > 0 {
+        bail!(
+            "{} tracks fail the tempo gate (see the report)",
+            result.tempo_fails
         );
     }
     Ok(())
@@ -1586,7 +1720,11 @@ fn tolerances_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--md" => md = Some(PathBuf::from(args.next().context("--md needs a path")?)),
-            "--split" => split = Some(args.next().context("--split needs dev or test")?),
+            "--split" => {
+                split = Some(check_split(
+                    args.next().context("--split needs dev, test or excluded")?,
+                )?);
+            }
             other if other.starts_with("--") => bail!("unknown option {other}"),
             _ => dirs.push(PathBuf::from(arg)),
         }
@@ -1602,6 +1740,7 @@ fn tolerances_command(args: impl IntoIterator<Item = String>) -> Result<()> {
                 .is_none_or(|s| r["split"].as_str() == Some(s))
         })
         .collect();
+    anyhow::ensure!(!rows.is_empty(), "no track of the run is in that split");
     let table = tolerances_markdown(&rows);
     match md {
         Some(path) => fs::write(&path, table).with_context(|| path.display().to_string())?,
@@ -2110,10 +2249,10 @@ mod tests {
         let beats = Truth::from_beats("# note\n0.5 2\n1.5 3\n2.5 1\n3.5\n");
         assert_eq!(beats.beats.as_deref(), Some(&[0.5, 1.5, 2.5, 3.5][..]));
         assert_eq!(beats.downbeats.as_deref(), Some(&[2.5][..]));
-        // A chord (notes within 30 ms) is one onset.
+        // A chord (notes within 30 ms) is one onset, at its mean.
         let onsets =
             Truth::from_onsets_csv("Start;Duration;Pitch\n1.000;1;60\n1.020;1;64\n2.000;1;60\n");
-        assert_eq!(onsets.onsets.as_deref(), Some(&[1.0, 2.0][..]));
+        assert_eq!(onsets.onsets.as_deref(), Some(&[1.01, 2.0][..]));
         let corpus = Truth::from_corpus(
             r#"{"beats": [{"t": 1.0, "pos": 0}, {"t": 2.0, "pos": 1}], "sections": [{"start": 0}, {"start": 30.5}]}"#,
         )
@@ -2167,7 +2306,7 @@ mod tests {
         charts: &[(&str, chart_analyzer::Chart)],
         seeds: &str,
     ) -> PathBuf {
-        let chart_dir = dir.join("charts");
+        let chart_dir = dir.join(format!("{out}-charts"));
         fs::create_dir_all(&chart_dir).unwrap();
         let mut tracks = String::new();
         for (audio, chart) in charts {
@@ -2214,6 +2353,7 @@ mod tests {
             ("/a/lost.wav", lost.clone()),
         ];
         let base = run_in(&dir, "base", &charts, "2");
+        let base_charts = dir.join("base-charts");
         for file in ["plan.jsonl", "plan.md"] {
             assert!(base.join(file).exists());
         }
@@ -2245,32 +2385,91 @@ mod tests {
         );
         assert!(num(row, &["hits_max_per_s"]).unwrap() >= 2.0);
 
-        let same = compare_runs(&base, &base, None).unwrap();
-        assert_eq!((same.missing, same.tempo_differs), (0, 0), "{}", same.md);
-        assert!(same.md.contains("| c | 2 | 2/2 |"), "{}", same.md);
+        let same = compare_runs(&base, &base, None, (&base_charts, &base_charts)).unwrap();
+        assert_eq!((same.missing, same.tempo_fails), (0, 0), "{}", same.md);
+        assert!(same.md.contains("| c | 2 | 2/2 | 0/0 |"), "{}", same.md);
 
-        // A chart with a slower beat: its tempo series is not the base's.
+        // A chart with a slower beat: the grid changed and the tempo is not an octave of the base's.
         let mut changed = steady.clone();
         changed.beats.iter_mut().for_each(|b| b.t *= 1.25);
         let new = run_in(
             &dir,
             "new",
-            &[("/a/steady.wav", changed), ("/a/lost.wav", lost)],
+            &[("/a/steady.wav", changed), ("/a/lost.wav", lost.clone())],
             "1",
         );
-        let found = compare_runs(&base, &new, None).unwrap();
-        assert_eq!((found.missing, found.tempo_differs), (0, 1), "{}", found.md);
-
-        // A track that is not in the new run is a failure, and the split narrows the pairs.
-        let only = run_in(&dir, "only", &[("/a/steady.wav", steady)], "1");
-        let gone = compare_runs(&base, &only, None).unwrap();
-        assert_eq!(gone.missing, 1, "{}", gone.md);
+        let new_charts = dir.join("new-charts");
+        let found = compare_runs(&base, &new, None, (&base_charts, &new_charts)).unwrap();
+        assert_eq!((found.missing, found.tempo_fails), (0, 1), "{}", found.md);
         assert!(
-            gone.md.contains("lost.wav") || gone.md.contains("lost"),
+            found.md.contains("Grid beats changed: 1 tracks"),
             "{}",
-            gone.md
+            found.md
         );
-        assert_eq!(compare_runs(&base, &only, Some("test")).unwrap().missing, 0);
+
+        // Half the tempo is an octave of the base's: the gate holds, and says it needed one.
+        let mut slow = steady.clone();
+        slow.beats.iter_mut().for_each(|b| b.t *= 2.0);
+        let octave = run_in(
+            &dir,
+            "octave",
+            &[("/a/steady.wav", slow), ("/a/lost.wav", lost)],
+            "1",
+        );
+        let octave_charts = dir.join("octave-charts");
+        let held = compare_runs(&base, &octave, None, (&base_charts, &octave_charts)).unwrap();
+        assert_eq!(held.tempo_fails, 0, "{}", held.md);
+        assert!(
+            held.md.contains("of which 1 only up to an octave"),
+            "{}",
+            held.md
+        );
+
+        // A track that is not in the new run is a failure; a split with no pair is an error.
+        let only = run_in(&dir, "only", &[("/a/steady.wav", steady)], "1");
+        let only_charts = dir.join("only-charts");
+        let gone = compare_runs(&base, &only, None, (&base_charts, &only_charts)).unwrap();
+        assert_eq!(gone.missing, 1, "{}", gone.md);
+        assert!(gone.md.contains("lost"), "{}", gone.md);
+        assert!(compare_runs(&base, &only, Some("test"), (&base_charts, &only_charts)).is_err());
+    }
+
+    #[test]
+    fn a_split_is_dev_test_or_excluded() {
+        for ok in ["dev", "test", "excluded"] {
+            assert_eq!(check_split(ok.to_string()).unwrap(), ok);
+        }
+        assert!(check_split("tset".to_string()).is_err());
+        assert!(check_split(String::new()).is_err());
+        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(compare_command(args(&["a", "b", "--split", "all"])).is_err());
+        assert!(tolerances_command(args(&["a", "--split", "dve"])).is_err());
+        assert!(parse_args(args(&["x.json", "--split", "all"])).is_err());
+    }
+
+    #[test]
+    fn a_tempo_within_four_percent_or_an_octave_passes() {
+        let base = [100.0, 120.0, f32::NAN];
+        assert_eq!(tempo_within(&base, &base), Some(false));
+        assert_eq!(tempo_within(&base, &[103.0, 116.5, f32::NAN]), Some(false));
+        assert_eq!(tempo_within(&base, &[50.0, 120.0, f32::NAN]), Some(true));
+        assert_eq!(tempo_within(&base, &[200.0, 240.0, f32::NAN]), Some(true));
+        assert_eq!(tempo_within(&base, &[110.0, 120.0, f32::NAN]), None);
+        assert_eq!(tempo_within(&base, &[100.0, 120.0, 1.0]), None);
+        assert_eq!(tempo_within(&base, &[0.0, 120.0, f32::NAN]), None);
+    }
+
+    #[test]
+    fn a_rolled_chord_is_one_onset_at_its_mean() {
+        // Whichever note came first: notes within 30 ms of the one before are one onset.
+        let csv = "Start;Duration;Pitch\n0.831;1;60\n0.799;1;64\n0.827;1;67\n2.000;1;60\n";
+        let onsets = Truth::from_onsets_csv(csv).onsets.unwrap();
+        assert_eq!(onsets.len(), 2);
+        assert!((onsets[0] - 0.819).abs() < 1e-9, "{onsets:?}");
+        assert_eq!(onsets[1], 2.0);
+        // Single linkage keeps a long roll whole, however far its ends are apart.
+        let roll = "Start;D\n1.00;1\n1.025;1\n1.05;1\n1.075;1\n";
+        assert_eq!(Truth::from_onsets_csv(roll).onsets.unwrap().len(), 1);
     }
 
     #[test]
