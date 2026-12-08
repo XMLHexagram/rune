@@ -114,7 +114,7 @@ pub struct MusicValues {
     /// song's sections (see `scene::signals`).
     pub level: f32,
     /// How long a beat is, in bpm (never 0): the grid's tempo while the beat is followed, else
-    /// `tempo`. Durations in beats and everything in phase with `clock` take it. Where the
+    /// what `feel` says (as `tempo`). Durations in beats and everything in phase with `clock` take it. Where the
     /// motion octave is 0 it equals `tempo`.
     pub beat_tempo: f32,
 }

@@ -198,6 +198,12 @@ id = "energy"
 label = "The energy of the moment, spread over the whole range and eased over a second (0 to 1)"
 rest = 0.5
 
+[[input]]
+id = "beat_pace"
+label = "How long a beat is, against a song of 90 bpm (`beat_tempo`, held to 0.25 to 3)"
+range = [0.25, 3.0]
+rest = 1.0
+
 [[bind]]
 target = "beat"
 source = "hits"
@@ -228,6 +234,14 @@ fallback = "cues"
 [[bind]]
 target = "pace"
 source = "tempo"
+how = "follow"
+when = { from = [22.5, 270.0], to = [0.25, 3.0] }
+
+# The same for the length of a beat: half a beat is the least between two steps of the wall, and a
+# beat is the grid's, not the motion's.
+[[bind]]
+target = "beat_pace"
+source = "beat_tempo"
 how = "follow"
 when = { from = [22.5, 270.0], to = [0.25, 3.0] }
 

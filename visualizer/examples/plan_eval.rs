@@ -1354,32 +1354,19 @@ struct Comparison {
     /// Tracks of the base that are missing or failed in the new run.
     missing: usize,
     /// Tracks that fail the tempo gate: grid beats unchanged and the `tempo` series not
-    /// identical, or grid beats changed and the series off by more than 4 % and its octaves.
+    /// identical, or grid beats changed and the series not within 4 % at factor 1 (an octave only is a fail).
     tempo_fails: usize,
-    /// Tracks that fail the `beat_tempo` gate: the grid's bpm unchanged (within 0.5 %) and the
+    /// Tracks that fail the `beat_tempo` gate: the grid beats unchanged and the
     /// `beat_tempo` series not identical to the base's.
     beat_fails: usize,
 }
 
-/// The tempo the analysis gave a chart file (`tempo.bpm`): the grid's own bpm.
-fn grid_bpm(path: &Path) -> Result<f64> {
-    let value: Value = serde_json::from_str(
-        &fs::read_to_string(path).with_context(|| path.display().to_string())?,
-    )?;
-    value["tempo"]["bpm"]
-        .as_f64()
-        .with_context(|| format!("{} has no tempo.bpm", path.display()))
-}
-
-/// How far two grid bpms may differ, as a share, for the grid to count as unmoved.
-const GRID_SAME_SHARE: f64 = 0.005;
-
-/// Whether the `beat_tempo` gate holds: where the grid did not move (the two bpms agree within
-/// [`GRID_SAME_SHARE`]) the series must be identical to the base's (`difference` is none); where
-/// it moved the series follows the new grid, and is reported but not gated.
-fn beat_tempo_gate(base_bpm: f64, new_bpm: f64, difference: Option<f64>) -> bool {
-    let moved = (base_bpm - new_bpm).abs() > GRID_SAME_SHARE * base_bpm.abs().max(new_bpm.abs());
-    moved || difference.is_none()
+/// Whether the `beat_tempo` gate holds: where the grid beats are unchanged (`grid_same`: the same
+/// beat times in the two charts, as for the `tempo` gate) the series must be identical to the
+/// base's (`difference` is none); where the grid changed the series follows the new grid, and is
+/// reported but not gated.
+fn beat_tempo_gate(grid_same: bool, difference: Option<f64>) -> bool {
+    !grid_same || difference.is_none()
 }
 
 /// The times of the beats of an analyzer chart file (`beats[].t`).
@@ -1449,7 +1436,7 @@ fn compare_runs(
         beat_ok: bool,
         /// Whether the grid beats of the two charts are the same.
         grid_same: bool,
-        /// Whether the tempo gate holds, and whether it needed an octave.
+        /// Whether the tempo gate holds, and whether it matched only at an octave (which fails).
         tempo_ok: bool,
         octave: bool,
         ks: Option<f64>,
@@ -1486,13 +1473,9 @@ fn compare_runs(
             ),
             _ => (Some(f64::INFINITY), Some(f64::INFINITY), None),
         };
-        let beat_ok = beat_tempo_gate(
-            grid_bpm(&charts.0.join(format!("{key}.json")))?,
-            grid_bpm(&charts.1.join(format!("{key}.json")))?,
-            beat_tempo,
-        );
         let grid_same = grid_beats(&charts.0.join(format!("{key}.json")))?
             == grid_beats(&charts.1.join(format!("{key}.json")))?;
+        let beat_ok = beat_tempo_gate(grid_same, beat_tempo);
         let within = match (series(base), series(new)) {
             (Ok(bs), Ok(ns)) => match (bs.get("tempo"), ns.get("tempo")) {
                 (Some(a), Some(b)) => tempo_within(a, b),
@@ -1503,7 +1486,9 @@ fn compare_runs(
         let (tempo_ok, octave) = if grid_same {
             (tempo.is_none(), false)
         } else {
-            (within.is_some(), within == Some(true))
+            // Acc1 at factor 1: a match only at an octave is a fail, for it means the motion
+            // octave was not set (plan-v4 section 7.2).
+            (within == Some(false), within == Some(true))
         };
         pairs.push(Pair {
             cell: b["cell"].as_str().unwrap_or("none").to_string(),
@@ -1539,9 +1524,9 @@ fn compare_runs(
          `*` marks a 95 % bootstrap interval of the mean difference over tracks that excludes 0.\n\n\
          - tracks paired: {}; missing or failed in the new run: {}; tracks that fail the tempo gate: {}.\n\
          - **Tempo gate (plan-v4 section 7.2).** Grid beats unchanged (same beat times in the two charts): {} tracks, `tempo` identical in {}. \
-         Grid beats changed: {} tracks, `tempo` within 4 % of the base (Acc1) in {} of them, of which {} only up to an octave (x2, x4, /2, /4).\n\
+         Grid beats changed: {} tracks, `tempo` within 4 % of the base (Acc1, factor 1) in {} of them; {} more match only at an octave (x2, x4, /2, /4), which fails: the motion octave was not set.\n\
          - **`beat_tempo`** (the length of a beat; against the base's `beat_tempo`, or its `tempo` where it has none): identical in {} of {} tracks with the grid beats unchanged, and in {} of {} tracks in all. \
-         Gate: where the grid's bpm is unchanged (within 0.5 %) the series must be identical; where it moved it is reported, not gated. Tracks that fail it: {}.\n\n",
+         Gate: where the grid beats are unchanged the series must be identical; where the grid changed it is reported, not gated. Tracks that fail it: {}.\n\n",
         base.display(),
         new.display(),
         split.map_or(String::new(), |s| format!(", split {s}")),
@@ -1552,10 +1537,7 @@ fn compare_runs(
         same_grid.iter().filter(|p| p.tempo_ok).count(),
         changed_grid.len(),
         changed_grid.iter().filter(|p| p.tempo_ok).count(),
-        changed_grid
-            .iter()
-            .filter(|p| p.tempo_ok && p.octave)
-            .count(),
+        changed_grid.iter().filter(|p| p.octave).count(),
         same_grid.iter().filter(|p| p.beat_tempo.is_none()).count(),
         same_grid.len(),
         pairs.iter().filter(|p| p.beat_tempo.is_none()).count(),
@@ -1632,7 +1614,7 @@ fn compare_runs(
             Some(v) if v.is_finite() => format!("max rel diff {v:.4}"),
             _ => "different shape or no series".to_string(),
         };
-        md += &format!("- {} ({}), grid bpm unchanged: {how}\n", p.key, p.cell);
+        md += &format!("- {} ({}), grid beats unchanged: {how}\n", p.key, p.cell);
     }
     md += "\n## Missing or failed in the new run\n\n";
     if missing.is_empty() {
@@ -2500,12 +2482,11 @@ mod tests {
             failed.md
         );
         assert!(failed.md.contains(&steady_key), "{}", failed.md);
-        // The gate itself: moved only past 0.5 %, and only a changed series fails.
-        assert!(beat_tempo_gate(120.0, 120.0, None));
-        assert!(!beat_tempo_gate(120.0, 120.0, Some(0.01)));
-        assert!(!beat_tempo_gate(120.0, 120.5, Some(0.01)));
-        assert!(beat_tempo_gate(120.0, 100.0, Some(0.2)));
-        assert!(!beat_tempo_gate(0.0, 0.0, Some(f64::INFINITY)));
+        // The gate itself: only a grid that did not change is held to an identical series.
+        assert!(beat_tempo_gate(true, None));
+        assert!(!beat_tempo_gate(true, Some(0.01)));
+        assert!(!beat_tempo_gate(true, Some(f64::INFINITY)));
+        assert!(beat_tempo_gate(false, Some(0.2)));
         assert!(same.md.contains("| c | 2 | 2/2 | 0/0 |"), "{}", same.md);
         // The beat's tempo is told too: identical in a run against itself.
         assert!(
@@ -2517,7 +2498,6 @@ mod tests {
         // A chart with a slower beat: the grid changed and the tempo is not an octave of the base's.
         let mut changed = steady.clone();
         changed.beats.iter_mut().for_each(|b| b.t *= 1.25);
-        changed.tempo.bpm /= 1.25;
         let new = run_in(
             &dir,
             "new",
@@ -2535,24 +2515,38 @@ mod tests {
             found.md
         );
 
-        // Half the tempo is an octave of the base's: the gate holds, and says it needed one.
+        // Half the tempo is an octave of the base's, and the motion octave was not set: the gate
+        // fails and says it matched only at an octave.
         let mut slow = steady.clone();
         slow.beats.iter_mut().for_each(|b| b.t *= 2.0);
-        slow.tempo.bpm /= 2.0;
         let octave = run_in(
             &dir,
             "octave",
-            &[("/a/steady.wav", slow), ("/a/lost.wav", lost)],
+            &[
+                ("/a/steady.wav", slow.clone()),
+                ("/a/lost.wav", lost.clone()),
+            ],
             "1",
         );
         let octave_charts = dir.join("octave-charts");
         let held = compare_runs(&base, &octave, None, (&base_charts, &octave_charts)).unwrap();
-        assert_eq!((held.tempo_fails, held.beat_fails), (0, 0), "{}", held.md);
+        assert_eq!(held.tempo_fails, 1, "{}", held.md);
         assert!(
-            held.md.contains("of which 1 only up to an octave"),
+            held.md.contains("1 more match only at an octave"),
             "{}",
             held.md
         );
+        // The same grid with the motion octave set keeps the motion's tempo: the gate holds.
+        slow.tempo.motion_octave = 1;
+        let kept = run_in(
+            &dir,
+            "kept",
+            &[("/a/steady.wav", slow), ("/a/lost.wav", lost)],
+            "1",
+        );
+        let kept_charts = dir.join("kept-charts");
+        let held = compare_runs(&base, &kept, None, (&base_charts, &kept_charts)).unwrap();
+        assert_eq!((held.tempo_fails, held.beat_fails), (0, 0), "{}", held.md);
 
         // A track that is not in the new run is a failure; a split with no pair is an error.
         let only = run_in(&dir, "only", &[("/a/steady.wav", steady)], "1");

@@ -145,8 +145,10 @@ const VERSION: u8 = 2;
 const MOTION_OCTAVE_MAX: i32 = 3;
 
 /// Version 1 of the feed layout (no prefix), frozen: [`Chart`] before the tempo confidence, the
-/// motion octave and the drum weight. A chart written then still decodes through it. `Section`
-/// and `Lead` are the crate's own, and a change to either has to freeze a copy here.
+/// motion octave and the drum weight. A chart written then still decodes through it. `Section`,
+/// `Lead` and `SongSection` are the crate's own, and a change to any of them, or to the
+/// analyzer's `Beat` or `Curves`, changes the layout: it needs a version bump, and a frozen copy
+/// of the old type here (see the byte-pinned `V2_CHART` of the tests).
 #[derive(Deserialize)]
 struct ChartV1 {
     beats: Vec<BeatV1>,
@@ -357,7 +359,7 @@ impl Chart {
             "chart has an invalid lead stream"
         );
         anyhow::ensure!(
-            chart.motion_octave.abs() <= MOTION_OCTAVE_MAX,
+            (-MOTION_OCTAVE_MAX..=MOTION_OCTAVE_MAX).contains(&chart.motion_octave),
             "chart has an invalid motion octave"
         );
         anyhow::ensure!(
@@ -1201,6 +1203,23 @@ mod tests {
         "00000000000001000000000000000002000000000000104000000000000018400000000000001440",
     );
 
+    /// `chart()` as the version 2 layout writes it, pinned byte by byte. A change to `Beat`,
+    /// `Curves`, `SongSection`, `Section` or `Lead` (or to a field of `Chart`) changes these
+    /// bytes and needs a version bump with a frozen copy of this layout, as `ChartV1` is.
+    const V2_CHART: &str = concat!(
+        "ff5243480205000000000000f03f0000000000000000f03f9a9999999999e93f000000000000f83f0002000000000000",
+        "f03f9a9999999999e93f00000000000000400004000000000000f03f9a9999999999e93f000000000000044000060000",
+        "00000000f03f9a9999999999e93f00000000000008400200000000000000f03f333333333333e33f0000000000001040",
+        "666666666666e63f02000000000000000000000000000020400000000000000000333333333333d33f00000000000000",
+        "00000000000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec",
+        "3f0000000000000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc",
+        "4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f00000100000000000022400000",
+        "00000000f03f000200000000000000000000000000002040000000000000f03f00000000000020400000000000003440",
+        "0000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f01000000000000",
+        "000001000000000000000001000000000000000002000000000000104000000000000018400000000000001440cdcccc",
+        "ccccccec3f00000000000000f03f",
+    );
+
     fn from_hex(hex: &str) -> Vec<u8> {
         (0..hex.len())
             .step_by(2)
@@ -1230,6 +1249,15 @@ mod tests {
     }
 
     #[test]
+    fn the_version_2_layout_is_pinned_byte_by_byte() {
+        let bytes = from_hex(V2_CHART);
+        assert_eq!(chart().encode().unwrap(), bytes);
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.encode().unwrap(), bytes);
+        assert_eq!(back.at(1.75), chart().at(1.75));
+    }
+
+    #[test]
     fn a_chart_of_version_2_round_trips_with_its_prefix() {
         let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
         json["tempo"]["motion_octave"] = 1.into();
@@ -1255,6 +1283,18 @@ mod tests {
         assert!(Chart::decode(b"\xFFRCH").is_err());
         assert!(Chart::decode(b"\xFFRCX\x02").is_err());
         assert!(Chart::decode(b"\xFF").is_err());
+        // A motion octave out of range is refused, the extremes of `i32` among them.
+        for octave in [
+            i32::MIN,
+            i32::MAX,
+            -(MOTION_OCTAVE_MAX + 1),
+            MOTION_OCTAVE_MAX + 1,
+        ] {
+            let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+            json["tempo"]["motion_octave"] = octave.into();
+            let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+            assert!(Chart::decode(&chart.encode().unwrap()).is_err(), "{octave}");
+        }
     }
 
     #[test]

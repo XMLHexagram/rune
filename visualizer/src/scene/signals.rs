@@ -332,8 +332,6 @@ pub struct Signals {
     /// `tempo` (the motion speed) and the length of a beat, each gliding to its target.
     tempo: TempoGlide,
     beat_tempo: TempoGlide,
-    /// `beat_tempo` as told: the beat's own while the beat is trusted, else `tempo`.
-    beat_told: f64,
     /// The beat clock, the whole beat it eases to after a hit while there is no beat to trust,
     /// and whether the last frame had a beat to trust.
     clock: f64,
@@ -376,7 +374,6 @@ impl Default for Signals {
             now: 0.0,
             tempo: TempoGlide::default(),
             beat_tempo: TempoGlide::default(),
-            beat_told: TEMPO_DEFAULT,
             clock: 0.0,
             clock_target: 0.0,
             clock_trusted: false,
@@ -441,7 +438,7 @@ impl Signals {
         self.section_energy = f64::from(m.section_energy);
 
         m.tempo = self.tempo.value as f32;
-        m.beat_tempo = self.beat_told as f32;
+        m.beat_tempo = self.beat_tempo.value as f32;
         m.clock = self.clock as f32;
         m.meter = meter as f32;
         m.locked = self.locked as f32;
@@ -463,9 +460,10 @@ impl Signals {
 
     /// `tempo` and `beat_tempo`. With a beat to trust, the beat's tempo is the local grid's
     /// `bpm` and the motion speed is that times `2^motion_octave` (the analyzer's choice of
-    /// octave for the motion); otherwise both are what `feel` stands for, and `beat_tempo` is
-    /// `tempo`. Each is told as it comes and glides to a new target when its source switches or
-    /// the target steps (see [`TempoGlide`]).
+    /// octave for the motion); otherwise both are what `feel` stands for. Each is told as it comes
+    /// and glides to a new target when its source switches or the target steps (see
+    /// [`TempoGlide`]), so neither jumps when the beat is lost; with no octave the two have the
+    /// same input and are one.
     fn follow_tempo(&mut self, input: &SignalInput, m: &MusicValues, first: bool, dt: f64) {
         let source = (input.trusted, input.chart.is_some());
         let (beat, speed) = if input.trusted {
@@ -479,11 +477,6 @@ impl Signals {
         self.beat_tempo
             .follow(beat, source, input.trusted, first, dt);
         self.tempo.follow(speed, source, input.trusted, first, dt);
-        self.beat_told = if input.trusted {
-            self.beat_tempo.value
-        } else {
-            self.tempo.value
-        };
     }
 
     /// `clock`: with a beat to trust it runs at the beat's tempo with the beat's phase, and when it
@@ -1093,6 +1086,39 @@ mod tests {
         let m = rig.hold(felt, Some(&chart), &Rhythm::default(), 10.0);
         assert_eq!(m.tempo, m.beat_tempo);
         assert!((m.tempo - 110.0).abs() < 0.1, "{}", m.tempo);
+    }
+
+    #[test]
+    fn the_beat_tempo_does_not_jump_when_the_beat_is_lost() {
+        let chart = ChartState {
+            motion_octave: 1,
+            beats_per_bar: 4.0,
+            ..Default::default()
+        };
+        let felt = MusicValues {
+            feel: 5.0,
+            ..Default::default()
+        };
+        let mut rig = Rig::default();
+        let (mut beat, mut m) = (0.0, MusicValues::default());
+        for _ in 0..200 {
+            beat += DT * 2.0;
+            m = rig.step(raw_bpm(120.0), Some(&chart), &beating(120.0, beat));
+        }
+        assert_eq!((m.tempo, m.beat_tempo), (240.0, 120.0));
+        // Trust is lost: the beat's tempo glides from 120 to what `feel` says, a frame at a time.
+        let mut last = m.beat_tempo;
+        for _ in 0..200 {
+            m = rig.step(felt, Some(&chart), &Rhythm::default());
+            assert!(
+                (m.beat_tempo - last).abs() < 2.0,
+                "{last} to {}",
+                m.beat_tempo
+            );
+            last = m.beat_tempo;
+        }
+        // Both glides are over: one tempo again.
+        assert_eq!((m.tempo, m.beat_tempo), (90.0, 90.0));
     }
 
     #[test]

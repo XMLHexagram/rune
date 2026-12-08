@@ -41,7 +41,7 @@ analyzer's value, which is `none`.
 above `FOLLOWED`, `beat_tempo` is the grid's tempo, and these files turn beats into seconds with
 `60 / beat_tempo`: `switching.rs:46`, `course.rs:188`, `scene/director.rs:846`, `:892` and `:989`,
 `bind/runtime.rs:594` and `:864`, `bind/eval.rs:1250` and `:1260`, and the built-in scenes whose
-`tempo` input reads `beat_tempo` (Emoji Tunnel, Neon Street, Paperclip and Torii Sea). Their rows say
+`tempo` input reads `beat_tempo` (Emoji Tunnel, Neon Street, Paperclip and Torii Sea), Armillary's `pace_tempo` (its fades and counted beats) and CRT Wall's `beat_pace` (the least gap between steps). Their rows say
 "Uses `beat_tempo` as a beat length". Where `motion_octave` is 0 the two are equal.
 
 ## Constants (analysis to signal)
@@ -58,7 +58,7 @@ above `FOLLOWED`, `beat_tempo` is the grid's tempo, and these files turn beats i
 | `MAGIC` | `chart.rs:141` | `*b"\xFFRCH"` | 4 bytes | C | derivation: plan-v4 section 7.7: 0xFF is never a valid first byte of a `bincode::config::standard()` v1 chart (a varint tag stops at 254), so an old decoder fails and a new one tells the versions apart | The prefix of a feed chart of version 2 and later. A wire format, not a tuned number. |
 | `VERSION` | `chart.rs:143` | `2` | version of the feed layout | C | derivation: plan-v4 section 7.7 (schema v2) | The byte after `MAGIC`. A wire format, not a tuned number. |
 | `MOTION_OCTAVE_MAX` | `chart.rs:145` | `3` | 3 octaves | none | none | The most a decoded chart's `motion_octave` may be from 0 (the analyzer writes -1, 0 or 1). A guard against a garbage feed (2^k stays finite); no record. |
-| `STREAM_KINDS` | `chart.rs:474` | `(long)` | 3 pairs | C | derivation: the analyzer's low, mid and high streams are the kick, snare and hat | Maps stream indices to event kinds, in `ChartState::events`. Structural. |
+| `STREAM_KINDS` | `chart.rs:476` | `(long)` | 3 pairs | C | derivation: the analyzer's low, mid and high streams are the kick, snare and hat | Maps stream indices to event kinds, in `ChartState::events`. Structural. |
 | `HIT_DECAY` | `scene/signals.rs:19` | `0.2` | 0.2 s; time constant of `hit` fading | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | A swell gone within about half a second, slower than a kick's own envelope so that it reads on a screen. |
 | `HIT_GAP` | `scene/signals.rs:22` | `0.25` | 0.25 s; at most 4 hits per second | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | The least time between two hits made from onsets. Two of them are 4 per second. Note for stage 4: WCAG 2.3.1 allows 3 flashes per second (see the constraint row below). A hit is not always a flash, but the limit has to hold in every scene that flashes on a hit. |
 | `CHART_HIT_MIN` | `scene/signals.rs:25` | `0.3` | 0.3; onset strength relative to the song | none | none | Onsets of the chart weaker than this are not hits: "ornaments and noise, not moments". A detection or filtering threshold, open to a later class-D sweep; not a visual-design choice. |
@@ -226,10 +226,10 @@ Numbers written inside functions, not named constants. Not checked by the ledger
 
 | name | where | value | in s or Hz | class | source | note |
 |---|---|---|---|---|---|---|
-| beat event strength | chart.rs:469 | clamp(0.1, 1.0) |  | none | none | Strength of a beat event, from the analyzer's `Beat.strength` (which is `onset / strength_full`, `strength_full` having no source). No record of how it was chosen. |
-| onset event strength | chart.rs:488 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
-| section accent strength | chart.rs:501 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
-| envelope cut-off | chart.rs:690 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |
+| beat event strength | chart.rs:471 | clamp(0.1, 1.0) |  | none | none | Strength of a beat event, from the analyzer's `Beat.strength` (which is `onset / strength_full`, `strength_full` having no source). No record of how it was chosen. |
+| onset event strength | chart.rs:490 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
+| section accent strength | chart.rs:503 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
+| envelope cut-off | chart.rs:692 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |
 | feel to tempo, 3 Hz and 7 Hz | scene/signals.rs:271 | (feel - 3) / 4, clamped to 0..1 | 3 Hz is slow, 7 Hz is fast | none | none | The `feel` values that `TEMPO_FEEL_SLOW` and `TEMPO_FEEL_FAST` stand for. The analyzer's own measurements are 3 to 4 Hz for ballads and classical and 6 to 7.4 for drum and bass, dubstep, hardcore and metal (TASK-4.7). A detection-side mapping, open to a later class-D sweep. |
 | effect chances, default | moments.rs:50 | strong 0.4, medium 0.15 | 40 % of strong moments, 15 % of medium ones | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::Default`: about two effects in a song. |
 | effect chances, more | moments.rs:54 | strong 0.6, medium 0.3 | 60 % and 30 % | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::More`. |

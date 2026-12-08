@@ -122,8 +122,8 @@ saturation = 1.1
 # are their rates, the angles' constants are folded in), times how much is heard, so that they
 # stop in silence. The raw numbers the scene keeps, because its shaders need the number itself:
 # `energy` (the accent's strength, the planet's size, a bar's nudge, the light of the rings and the
-# shapes), `audible` (the phase and the gate of every discrete move), `pace_tempo` (the length of a
-# beat in seconds, for the fades and the counted beats), `core_bass` (the planet's swell with the
+# shapes), `audible` (the phase and the gate of every discrete move), `pace_tempo` (the beat's tempo,
+# `beat_tempo`: the length of a beat in seconds, for the fades and the counted beats), `core_bass` (the planet's swell with the
 # bass) and `followed`.
 
 # How much is heard, eased over half a second so that whatever goes by it slows with a song's own
@@ -183,7 +183,7 @@ range = [0, 1.5]
 
 [[input]]
 id = "pace_tempo"
-label = "The tempo, held at 40 or more"
+label = "The length of a beat (`beat_tempo`), held at 40 or more"
 range = [40, 1000]
 
 [[input]]
@@ -210,6 +210,11 @@ range = [0, 1000000]
 id = "cam_drift"
 label = "The camera's drift, summed (starting anew with each shot)"
 range = [0, 1000000]
+
+[[input]]
+id = "speed_tempo"
+label = "The motion speed (`tempo`), held at 40 or more"
+range = [40, 1000]
 
 [[input]]
 id = "heard_tempo"
@@ -274,6 +279,13 @@ when = { from = [1.0, 2.5], to = [0.0, 1.5] }
 
 [[bind]]
 target = "pace_tempo"
+source = "beat_tempo"
+how = "follow"
+when = { from = [40.0, 1000.0], to = [40.0, 1000.0] }
+
+# The motion's tempo, which the planet's turn is a speed of (`tempo`, not the grid's beat).
+[[bind]]
+target = "speed_tempo"
 source = "tempo"
 how = "follow"
 when = { from = [40.0, 1000.0], to = [40.0, 1000.0] }
@@ -312,7 +324,7 @@ when = { per = "second", mul = "input:audible", rate = { param = "drift" }, rese
 # tempo to multiply by).
 [[bind]]
 target = "heard_tempo"
-source = "input:pace_tempo"
+source = "input:speed_tempo"
 how = "follow"
 when = { clamp = false, mul = "input:audible", to = [0.0, 1.0] }
 
