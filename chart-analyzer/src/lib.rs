@@ -36,6 +36,12 @@ pub fn analyze(samples: &[f32]) -> Chart {
     back::back_with(&front::front_with(samples, &params), None, &params)
 }
 
+/// [`analyze`] and the [`diag::Diagnostics`] of the analysis; the chart is the same one.
+pub fn analyze_diag(samples: &[f32]) -> (Chart, diag::Diagnostics) {
+    let params = Params::default();
+    back::back_with_diag(&front::front_with(samples, &params), None, &params)
+}
+
 /// [`analyze`] with `params` in place of the defaults. Fails when [`Params::validate`] does.
 pub fn analyze_with(samples: &[f32], params: &Params) -> Result<Chart> {
     params.validate()?;

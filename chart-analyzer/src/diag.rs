@@ -27,7 +27,16 @@ pub struct EventShares {
     /// Per band: the share of every event, in the stream's event order.
     pub frame: [Vec<f64>; 3],
     pub window: [Vec<f64>; 3],
+    /// The strength of every event, as the chart has it (2 decimals).
+    pub strength: Vec<f64>,
+    /// The median of the mid band's frame share over the frames within `REGION` seconds either
+    /// side of the event (frames with sound only: `P + H >= EPS32`), 4 decimals; 0 when there
+    /// are none.
+    pub region_mid: Vec<f64>,
 }
+
+/// Half the length (s) of the region `region_mid` takes its median over.
+pub const REGION: f64 = 8.0;
 
 /// The share of each band over the whole song: the median over the fine frames whose
 /// `P_b + H_b` is at least `EPS32` (the code's own epsilon; silent frames have no share), and how
@@ -90,8 +99,17 @@ fn song_shares(f: &Front, nf: usize) -> SongShares {
     out
 }
 
+/// The mid band's frame share, `None` where the frame has no sound (`P + H < EPS32`).
+fn mid_shares(f: &Front, nf: usize) -> Vec<Option<f64>> {
+    let (p, h) = band(f, 1, nf);
+    (0..nf)
+        .map(|t| ((p[t] as f32 + h[t] as f32) >= EPS32).then(|| share(p[t], h[t])))
+        .collect()
+}
+
 /// The shares of the three bands at `events` (`[t, strength]`) with a pick window of `gap` s.
 fn event_shares(f: &Front, nf: usize, events: &[[f64; 2]], gap: f64) -> EventShares {
+    let mid = mid_shares(f, nf);
     let mut out = EventShares {
         events: events.len(),
         ..EventShares::default()
@@ -100,6 +118,17 @@ fn event_shares(f: &Front, nf: usize, events: &[[f64; 2]], gap: f64) -> EventSha
         return out;
     }
     let w = 1.max((gap * FPS) as usize);
+    let reach = (REGION * FPS) as usize;
+    for &[t, strength] in events {
+        let at = ((t * FPS).round() as usize).min(nf - 1);
+        let near: Vec<f64> = mid[at.saturating_sub(reach)..(at + reach + 1).min(nf)]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        out.strength.push(strength);
+        out.region_mid.push(round_to(median(&near), 4));
+    }
     for b in 0..3 {
         let (p, h) = band(f, b, nf);
         for &[t, _] in events {
@@ -163,6 +192,8 @@ mod tests {
         assert_eq!(plain, chart);
         assert!(d.octave.is_some());
         assert_eq!(d.low.events, chart.streams.low.events.len());
+        assert_eq!(d.low.strength.len(), d.low.events);
+        assert_eq!(d.high.region_mid.len(), d.high.events);
         assert_eq!(
             d.harmonic.frame[0].len(),
             chart.streams.harmonic.events.len()

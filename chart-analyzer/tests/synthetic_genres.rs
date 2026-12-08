@@ -15,7 +15,7 @@
 #[path = "../examples/support/metrics.rs"]
 mod metrics;
 
-use chart_analyzer::analyze;
+use chart_analyzer::analyze_diag;
 use chart_analyzer::chart::Chart;
 use std::f64::consts::TAU;
 
@@ -249,7 +249,18 @@ struct Read {
 }
 
 fn read(name: &str, x: &[f64], peak: f64, beats: &[f64], onsets: &[f64]) -> Read {
-    let chart = analyze(&finish(x, peak));
+    let (chart, diag) = analyze_diag(&finish(x, peak));
+    // For the stage-1 simulation (`examples/diag_sim.rs`): with `DIAG_DUMP_DIR` set, the song's
+    // diagnostics and its true tempo are written there. Nothing else changes.
+    if let Ok(dir) = std::env::var("DIAG_DUMP_DIR") {
+        let truth = metrics::truth_tempo(beats);
+        let dump = serde_json::json!({"name": name, "bpm": chart.tempo.bpm, "truth_bpm": truth, "diag": diag});
+        std::fs::write(
+            format!("{dir}/{name}.json"),
+            serde_json::to_vec(&dump).unwrap(),
+        )
+        .unwrap();
+    }
     let est: Vec<f64> = chart.beats.iter().map(|b| b.t).collect();
     let double: Vec<f64> = beats
         .windows(2)
