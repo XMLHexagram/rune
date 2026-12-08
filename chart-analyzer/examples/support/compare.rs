@@ -1,0 +1,745 @@
+//! `eval compare BASE NEW`: the stage gate. It compares two `tracks.jsonl` files track by track
+//! and prints Markdown that a stage report can paste, ending with `RESULT: PASS` or `RESULT: FAIL`
+//! (and the exit code says the same).
+//!
+//! ```text
+//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all]
+//!                       [--out FILE] [--no-charts]
+//! ```
+//!
+//! What it checks (a FAIL line each, per cell where it applies; cells are the gating cells: a
+//! sub-cell such as an ASAP composer, and the `*dataset` / `*all` roll-ups, are reported only):
+//!
+//! 1. **Integrity.** Tracks of BASE that are missing in NEW, that failed in NEW, or that got no
+//!    beat in NEW while BASE had some: each count above 0 is a FAIL, and the tracks are listed.
+//!    (A track that drops out of the pairing would otherwise raise the means by leaving.)
+//! 2. **Drum cells** (cells tagged with drums, [`DRUM_CELL_RULES`]): the tempo class is the same
+//!    on every track, the beat agreement (beat F of the new beats against BASE's beats, from
+//!    `--dump-charts`) is at least 0.98 on every track, and the lower bound of the paired
+//!    difference of beat F is at least -0.01. Without chart folders the agreement cannot be
+//!    checked, which is a FAIL (waive it with `--no-charts`).
+//! 3. **Non-inferiority.** For each metric of [`GATES`], the lower bound of the paired 95 %
+//!    interval of (NEW - BASE) is at least -delta (for a lower-is-better metric, the upper bound
+//!    is at most +delta). A cell with fewer than 4 paired tracks has no interval and is listed
+//!    as not gating. CPU time is reported, never gated: it follows the load of the machine
+//!    (use `eval ab` for the runtime gate).
+//!
+//! Also reported: per track, how many got worse by more than the metric's threshold; the
+//! tempo-class transitions; the number of charts whose bytes differ (`chart_fnv`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
+use chart_analyzer::chart::Chart;
+use serde_json::Value;
+
+use super::metrics;
+use super::{
+    BOOTSTRAP_REPS, Bin, ECE_BINS, field, group_keys, hash_of, read_rows, row_bins, str_field,
+    sum_bins,
+};
+
+/// Which way a metric should move.
+#[derive(Clone, Copy, PartialEq)]
+enum Better {
+    Higher,
+    Lower,
+    /// Reported, never gated.
+    Neither,
+}
+
+/// One row of the gate table: the metric, where it is read, how it counts, the threshold of a
+/// worse track, the non-inferiority margin `delta`, and where the number comes from.
+struct Gate {
+    key: &'static str,
+    field: &'static str,
+    /// Only on tracks tagged without drums (the phantom-drum rates).
+    nodrum_only: bool,
+    better: Better,
+    /// A track counts as worse when it moves the wrong way by more than this.
+    worse_by: f64,
+    delta: f64,
+    source: &'static str,
+}
+
+const SCORE_DELTA: &str = "proposal: no number in plan-v4 (it says \"not worse\", lines 195-196); \
+                           0.01 is the beat-F margin of plan-v4:191-192 applied by analogy";
+
+/// The metrics of the tables, their directions and the margins of the non-inferiority check. The
+/// line numbers are those of `plan-v4.md` (the plan of the Rune visualizer analysis work).
+const GATES: &[Gate] = &[
+    Gate {
+        key: "beat_f",
+        field: "beat_f",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: "plan-v4:191-192 (drum cells: beat F not worse by more than 0.01); other cells by analogy",
+    },
+    Gate {
+        key: "cmlt",
+        field: "cmlt",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: SCORE_DELTA,
+    },
+    Gate {
+        key: "amlt",
+        field: "amlt",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: SCORE_DELTA,
+    },
+    Gate {
+        key: "info_gain",
+        field: "info_gain",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: SCORE_DELTA,
+    },
+    Gate {
+        key: "tempo_acc1",
+        field: "tempo_acc1",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.5,
+        delta: 0.01,
+        source: SCORE_DELTA,
+    },
+    Gate {
+        key: "tempo_acc2",
+        field: "tempo_acc2",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.5,
+        delta: 0.01,
+        source: "plan-v4:195 (weak-drum cells: tempo Acc2 not worse); margin by analogy",
+    },
+    Gate {
+        key: "down_f",
+        field: "down_f",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: "plan-v4:196 (downbeat F per cell: not worse); margin by analogy",
+    },
+    Gate {
+        key: "onset_f_harmonic",
+        field: "onset_f_harmonic",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: SCORE_DELTA,
+    },
+    Gate {
+        key: "onset_f_union",
+        field: "onset_f_union",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.05,
+        delta: 0.01,
+        source: SCORE_DELTA,
+    },
+    Gate {
+        key: "section_p",
+        field: "section_p",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.25,
+        delta: 0.01,
+        source: "plan-v4:196 (section P/R per cell: not worse); margin by analogy",
+    },
+    Gate {
+        key: "section_r",
+        field: "section_r",
+        nodrum_only: false,
+        better: Better::Higher,
+        worse_by: 0.25,
+        delta: 0.01,
+        source: "plan-v4:196 (section P/R per cell: not worse); margin by analogy",
+    },
+    Gate {
+        key: "phantom_low",
+        field: "rate_low",
+        nodrum_only: true,
+        better: Better::Lower,
+        worse_by: 0.5,
+        delta: 0.1,
+        source: "proposal: events/s; 0.1 is the floor of the baseline tolerance table (plan-v4:262 asks for fewer phantom drums)",
+    },
+    Gate {
+        key: "phantom_mid",
+        field: "rate_mid",
+        nodrum_only: true,
+        better: Better::Lower,
+        worse_by: 0.5,
+        delta: 0.1,
+        source: "as phantom_low",
+    },
+    Gate {
+        key: "phantom_high",
+        field: "rate_high",
+        nodrum_only: true,
+        better: Better::Lower,
+        worse_by: 0.5,
+        delta: 0.1,
+        source: "as phantom_low",
+    },
+    Gate {
+        key: "low_conf_share",
+        field: "low_conf_share",
+        nodrum_only: false,
+        better: Better::Neither,
+        worse_by: 0.1,
+        delta: 0.0,
+        source: "reported only: neither direction is better (calibration is the ECE)",
+    },
+    Gate {
+        key: "n_beats",
+        field: "n_beats",
+        nodrum_only: false,
+        better: Better::Neither,
+        worse_by: f64::INFINITY,
+        delta: 0.0,
+        source: "reported only",
+    },
+    Gate {
+        key: "beats_conf_ge_half",
+        field: "beats_conf_ge_half",
+        nodrum_only: false,
+        better: Better::Neither,
+        worse_by: f64::INFINITY,
+        delta: 0.0,
+        source: "reported only",
+    },
+    Gate {
+        key: "lead_switches_per_min",
+        field: "lead_switches_per_min",
+        nodrum_only: false,
+        better: Better::Neither,
+        worse_by: f64::INFINITY,
+        delta: 0.0,
+        source: "reported only",
+    },
+    Gate {
+        key: "cpu_per_minute",
+        field: "cpu_per_minute",
+        nodrum_only: false,
+        better: Better::Neither,
+        worse_by: f64::INFINITY,
+        delta: 0.0,
+        source: "reported only: plan-v4:197 asks for <= 1.5x, measured with `eval ab`, not from two runs",
+    },
+];
+
+/// The margin of the pooled ECE (lower is better), for the same check.
+const ECE_DELTA: f64 = 0.01;
+/// plan-v4:191-192: the beat F of drum cells is not worse by more than this.
+const DRUM_BEAT_F_DELTA: f64 = 0.01;
+/// plan-v4:192-193: beat agreement with the baseline on drum tracks.
+const DRUM_AGREEMENT_MIN: f64 = 0.98;
+/// Fewer paired tracks than this give no interval, so the cell cannot gate.
+const MIN_PAIRS: usize = 4;
+
+/// The drum-cell rules, for the table that documents them (plan-v4:190-194).
+const DRUM_CELL_RULES: &str = "tempo class identical per track (plan-v4:191); beat agreement >= 0.98 per \
+     track (plan-v4:192-193); lower bound of the paired difference of beat F >= -0.01 \
+     (plan-v4:191-192)";
+
+fn signed(x: f64) -> String {
+    // A difference that rounds to zero is written +0.000, whatever its sign.
+    if x.abs() < 0.0005 {
+        "+0.000".into()
+    } else {
+        format!("{x:+.3}")
+    }
+}
+
+/// `+0.012 [-0.003, +0.027]`, starred when the interval leaves 0.
+fn cell_with_ci(mean: f64, ci: Option<(f64, f64)>, n: usize) -> String {
+    if n < MIN_PAIRS {
+        return format!("{} (n<{MIN_PAIRS})", signed(mean));
+    }
+    match ci {
+        Some((lo, hi)) => {
+            let star = if lo > 0.0005 || hi < -0.0005 { "*" } else { "" };
+            format!("{} [{}, {}]{star}", signed(mean), signed(lo), signed(hi))
+        }
+        None => signed(mean),
+    }
+}
+
+fn chart_beats(dir: &Path, audio: &str) -> Option<Vec<f64>> {
+    let bytes = fs::read(dir.join(format!("{}.json", hash_of(audio)))).ok()?;
+    let chart: Chart = serde_json::from_slice(&bytes).ok()?;
+    Some(chart.beats.iter().map(|b| b.t).collect())
+}
+
+/// The reliability bins of a track in the base run and in the new one.
+type BinPair = ([Bin; ECE_BINS], [Bin; ECE_BINS]);
+
+type Pair<'a> = (&'a Value, &'a Value);
+
+/// The paired differences (new minus base) of a metric over the pairs that have it in both.
+fn diffs(ps: &[Pair], g: &Gate) -> Vec<f64> {
+    ps.iter()
+        .filter(|(b, _)| !g.nodrum_only || str_field(b, "drums") == "no")
+        .filter_map(|(b, n)| Some(field(n, g.field)? - field(b, g.field)?))
+        .collect()
+}
+
+fn paired_ci(d: &[f64], key: &str) -> Option<(f64, f64)> {
+    metrics::mean_ci(d, BOOTSTRAP_REPS, metrics::fnv1a(key.as_bytes()))
+}
+
+fn ece_stat(s: &[&BinPair]) -> Option<f64> {
+    let side = |pick: fn(&BinPair) -> &[Bin; ECE_BINS]| {
+        let v: Vec<&[Bin; ECE_BINS]> = s.iter().map(|p| pick(p)).collect();
+        metrics::ece(&sum_bins(&v))
+    };
+    Some(side(|p| &p.1)? - side(|p| &p.0)?)
+}
+
+fn is_gating(key: &str) -> bool {
+    !key.starts_with('*') && key.matches('/').count() < 2
+}
+
+/// A short list of paths for a FAIL line.
+fn listed(paths: &[String]) -> String {
+    let mut s = paths.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+    if paths.len() > 8 {
+        s.push_str(&format!(", and {} more", paths.len() - 8));
+    }
+    s
+}
+
+pub struct Options {
+    pub charts: (Option<PathBuf>, Option<PathBuf>),
+    pub subset: String,
+    pub waive_charts: bool,
+}
+
+/// The Markdown report, and whether it passes.
+pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
+    let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
+    let by_audio: BTreeMap<&str, &Value> =
+        rows_n.iter().map(|r| (str_field(r, "audio"), r)).collect();
+    let mut fails: Vec<String> = vec![];
+    let (mut missing, mut failed, mut lost_beats): (Vec<String>, Vec<String>, Vec<String>) =
+        (vec![], vec![], vec![]);
+    let mut pairs: Vec<Pair> = vec![];
+    let mut base_failed = 0usize;
+    for b in &rows_b {
+        if o.subset != "all" && str_field(b, "split") != o.subset {
+            continue;
+        }
+        if b.get("error").is_some() {
+            base_failed += 1;
+            continue;
+        }
+        let audio = str_field(b, "audio").to_string();
+        match by_audio.get(audio.as_str()) {
+            None => missing.push(audio),
+            Some(n) if n.get("error").is_some() => failed.push(audio),
+            Some(n) => {
+                if field(b, "n_beats").unwrap_or(0.0) > 0.0 && field(n, "n_beats") == Some(0.0) {
+                    lost_beats.push(audio);
+                }
+                pairs.push((b, n));
+            }
+        }
+    }
+    for (what, list) in [
+        ("tracks of BASE missing in NEW", &missing),
+        ("tracks that failed in NEW", &failed),
+        ("tracks that went to 0 beats", &lost_beats),
+    ] {
+        if !list.is_empty() {
+            fails.push(format!(
+                "FAIL (all cells): {} {what}: {}",
+                list.len(),
+                listed(list)
+            ));
+        }
+    }
+    let mut groups: BTreeMap<String, Vec<Pair>> = BTreeMap::new();
+    for &(b, n) in &pairs {
+        for k in group_keys(b) {
+            groups.entry(k).or_default().push((b, n));
+        }
+    }
+    let mut out = format!(
+        "base `{}` ({} rows), new `{}` ({} rows), subset `{}`: {} paired tracks \
+         ({} failed in BASE and left out).\n\n",
+        base.display(),
+        rows_b.len(),
+        new.display(),
+        rows_n.len(),
+        o.subset,
+        pairs.len(),
+        base_failed
+    );
+    out.push_str(
+        "Differences are new minus base. `[lo, hi]` is the paired bootstrap 95 % interval over \
+         tracks (1000 draws, fixed seed); `*` marks one that leaves 0. ECE is the pooled \
+         difference. Beat agreement is the beat F of the new beats against the baseline beats on \
+         drum-tagged tracks. Gating cells are the cells; the sub-cells and the `*` rows are \
+         reported only.\n\n",
+    );
+
+    // ---- table 1: pairing, bytes, drum checks, transitions
+    out.push_str(
+        "| cell | paired | chart bytes differ | tempo class changed (drum tracks) | beat agreement (drum tracks): mean, min, tracks < 0.98 | tempo-class transitions |\n|---|---|---|---|---|---|\n",
+    );
+    let (cb, cn) = (o.charts.0.as_deref(), o.charts.1.as_deref());
+    for (key, ps) in &groups {
+        let gating = is_gating(key);
+        let have: Vec<(&str, &str)> = ps
+            .iter()
+            .filter_map(|(b, n)| {
+                Some((b.get("chart_fnv")?.as_str()?, n.get("chart_fnv")?.as_str()?))
+            })
+            .collect();
+        let differ = if have.is_empty() {
+            "–".to_string()
+        } else {
+            format!(
+                "{} of {}",
+                have.iter().filter(|(a, b)| a != b).count(),
+                have.len()
+            )
+        };
+        let drum: Vec<&Pair> = ps
+            .iter()
+            .filter(|(b, _)| str_field(b, "drums") == "yes")
+            .collect();
+        let class_changed: Vec<String> = drum
+            .iter()
+            .filter(|(b, n)| str_field(b, "tempo_class") != str_field(n, "tempo_class"))
+            .map(|(b, _)| str_field(b, "audio").to_string())
+            .collect();
+        let class_cell = if drum.is_empty() {
+            "–".to_string()
+        } else {
+            class_changed.len().to_string()
+        };
+        if gating && !class_changed.is_empty() {
+            fails.push(format!(
+                "FAIL {key}: tempo class changed on {} drum tracks: {}",
+                class_changed.len(),
+                listed(&class_changed)
+            ));
+        }
+        let agreement = match (cb, cn) {
+            (Some(cb), Some(cn)) if !drum.is_empty() => {
+                let mut fs: Vec<(f64, String)> = vec![];
+                let mut unreadable = vec![];
+                for (b, _) in &drum {
+                    let audio = str_field(b, "audio");
+                    match (chart_beats(cb, audio), chart_beats(cn, audio)) {
+                        (Some(a), Some(n)) => fs.push((
+                            if a.is_empty() && n.is_empty() {
+                                1.0
+                            } else {
+                                metrics::beat_f(&a, &n)
+                            },
+                            audio.to_string(),
+                        )),
+                        _ => unreadable.push(audio.to_string()),
+                    }
+                }
+                let low: Vec<String> = fs
+                    .iter()
+                    .filter(|(f, _)| *f < DRUM_AGREEMENT_MIN)
+                    .map(|(_, a)| a.clone())
+                    .collect();
+                if gating && !low.is_empty() {
+                    fails.push(format!(
+                        "FAIL {key}: beat agreement < {DRUM_AGREEMENT_MIN} on {} drum tracks: {}",
+                        low.len(),
+                        listed(&low)
+                    ));
+                }
+                if gating && !unreadable.is_empty() {
+                    fails.push(format!(
+                        "FAIL {key}: no chart for {} drum tracks (--dump-charts both runs): {}",
+                        unreadable.len(),
+                        listed(&unreadable)
+                    ));
+                }
+                let all: Vec<f64> = fs.iter().map(|(f, _)| *f).collect();
+                match metrics::mean(&all) {
+                    Some(m) => format!(
+                        "{m:.3}, {:.3}, {}",
+                        all.iter().copied().fold(1.0, f64::min),
+                        low.len()
+                    ),
+                    None => "–".into(),
+                }
+            }
+            _ => {
+                if gating && !drum.is_empty() && !o.waive_charts {
+                    fails.push(format!(
+                        "FAIL {key}: beat agreement not checked (give --base-charts and --new-charts, or waive with --no-charts)"
+                    ));
+                }
+                "–".into()
+            }
+        };
+        let mut moves: BTreeMap<String, usize> = BTreeMap::new();
+        for (b, n) in ps {
+            let (x, y) = (str_field(b, "tempo_class"), str_field(n, "tempo_class"));
+            if x != y {
+                let name = |s: &str| {
+                    if s.is_empty() {
+                        "-".to_string()
+                    } else {
+                        s.to_string()
+                    }
+                };
+                *moves.entry(format!("{}→{}", name(x), name(y))).or_default() += 1;
+            }
+        }
+        let mut moves: Vec<(String, usize)> = moves.into_iter().collect();
+        moves.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let moves = if moves.is_empty() {
+            "none".to_string()
+        } else {
+            moves
+                .iter()
+                .map(|(k, n)| format!("{k} ×{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        out.push_str(&format!(
+            "| {key} | {} | {differ} | {class_cell} | {agreement} | {moves} |\n",
+            ps.len()
+        ));
+    }
+
+    // ---- table 2: paired differences, with the non-inferiority check
+    out.push_str("\n| cell |");
+    for g in GATES {
+        out.push_str(&format!(" Δ {} |", g.key));
+    }
+    out.push_str(" Δ ECE |\n|---|");
+    out.push_str(&"---|".repeat(GATES.len() + 1));
+    out.push('\n');
+    let mut not_gating: Vec<String> = vec![];
+    for (key, ps) in &groups {
+        let gating = is_gating(key);
+        let drum_cell = ps.iter().any(|(b, _)| str_field(b, "drums") == "yes");
+        out.push_str(&format!("| {key} |"));
+        for g in GATES {
+            let d = diffs(ps, g);
+            let mean = metrics::mean(&d);
+            let ci = paired_ci(&d, &format!("compare/{key}/{}", g.key));
+            out.push_str(&format!(
+                " {} |",
+                mean.map_or("–".to_string(), |m| cell_with_ci(m, ci, d.len()))
+            ));
+            if mean.is_none() || !gating || g.better == Better::Neither {
+                continue;
+            }
+            if d.len() < MIN_PAIRS {
+                not_gating.push(format!("{key}/{} (n={})", g.key, d.len()));
+                continue;
+            }
+            let Some((lo, hi)) = ci else { continue };
+            let delta = if g.key == "beat_f" && drum_cell {
+                DRUM_BEAT_F_DELTA
+            } else {
+                g.delta
+            };
+            let bad = match g.better {
+                Better::Higher => lo < -delta - 1e-12,
+                Better::Lower => hi > delta + 1e-12,
+                Better::Neither => false,
+            };
+            if bad {
+                fails.push(format!(
+                    "FAIL {key}: {} {} (the {} bound {} is beyond the margin {delta})",
+                    g.key,
+                    if g.better == Better::Higher {
+                        "lower"
+                    } else {
+                        "higher"
+                    },
+                    if g.better == Better::Higher {
+                        "lower"
+                    } else {
+                        "upper"
+                    },
+                    signed(if g.better == Better::Higher { lo } else { hi }),
+                ));
+            }
+        }
+        let bins: Vec<BinPair> = ps
+            .iter()
+            .filter_map(|(b, n)| Some((row_bins(b)?, row_bins(n)?)))
+            .collect();
+        let all: Vec<&BinPair> = bins.iter().collect();
+        let cell = match ece_stat(&all) {
+            Some(d) => {
+                let ci = metrics::bootstrap_ci(
+                    &bins,
+                    BOOTSTRAP_REPS,
+                    metrics::fnv1a(format!("compare/{key}/ece").as_bytes()),
+                    ece_stat,
+                );
+                if gating && bins.len() >= MIN_PAIRS {
+                    if let Some((_, hi)) = ci.filter(|&(_, hi)| hi > ECE_DELTA + 1e-12) {
+                        fails.push(format!(
+                            "FAIL {key}: ECE higher (the upper bound {} is beyond the margin {ECE_DELTA})",
+                            signed(hi)
+                        ));
+                    }
+                } else if gating {
+                    not_gating.push(format!("{key}/ece (n={})", bins.len()));
+                }
+                cell_with_ci(d, ci, bins.len())
+            }
+            None => "–".into(),
+        };
+        out.push_str(&format!(" {cell} |\n"));
+    }
+
+    // ---- table 3: per-track worse counts
+    out.push_str("\nTracks that got worse (by more than the threshold of the margin table), per cell and metric:\n\n| cell |");
+    let counted: Vec<&Gate> = GATES
+        .iter()
+        .filter(|g| g.better != Better::Neither)
+        .collect();
+    for g in &counted {
+        out.push_str(&format!(" {} |", g.key));
+    }
+    out.push_str("\n|---|");
+    out.push_str(&"---|".repeat(counted.len()));
+    out.push('\n');
+    for (key, ps) in &groups {
+        out.push_str(&format!("| {key} |"));
+        for g in &counted {
+            let d = diffs(ps, g);
+            let worse = d
+                .iter()
+                .filter(|&&x| match g.better {
+                    Better::Higher => x < -g.worse_by,
+                    Better::Lower => x > g.worse_by,
+                    Better::Neither => false,
+                })
+                .count();
+            out.push_str(&if d.is_empty() {
+                " – |".to_string()
+            } else {
+                format!(" {worse} of {} |", d.len())
+            });
+        }
+        out.push('\n');
+    }
+
+    // ---- the margins and the verdict
+    out.push_str(&format!(
+        "\nMargins of the non-inferiority check (lower bound of Δ >= -delta; for lower-is-better \
+         metrics, upper bound <= +delta) and the threshold of a worse track. Drum cells: {DRUM_CELL_RULES}. \
+         Pooled ECE: upper bound <= +{ECE_DELTA}. A cell with fewer than {MIN_PAIRS} paired tracks has no interval and does not gate.\n\n\
+         | metric | better | delta | worse track | source |\n|---|---|---|---|---|\n",
+    ));
+    for g in GATES {
+        let dir = match g.better {
+            Better::Higher => "higher",
+            Better::Lower => "lower",
+            Better::Neither => "–",
+        };
+        out.push_str(&format!(
+            "| {} | {dir} | {} | {} | {} |\n",
+            g.key,
+            if g.better == Better::Neither {
+                "–".to_string()
+            } else {
+                format!("{}", g.delta)
+            },
+            if g.worse_by.is_finite() {
+                format!("{}", g.worse_by)
+            } else {
+                "–".into()
+            },
+            g.source
+        ));
+    }
+    if !not_gating.is_empty() {
+        out.push_str(&format!(
+            "\nNot gating (fewer than {MIN_PAIRS} paired tracks): {}\n",
+            not_gating.join(", ")
+        ));
+    }
+    out.push('\n');
+    for f in &fails {
+        out.push_str(&format!("{f}\n"));
+    }
+    let pass = fails.is_empty();
+    out.push_str(&format!(
+        "\nRESULT: {}{}\n",
+        if pass { "PASS" } else { "FAIL" },
+        if pass {
+            String::new()
+        } else {
+            format!(" ({} failures)", fails.len())
+        }
+    ));
+    Ok((out, pass))
+}
+
+/// `eval compare ...` (the arguments after `compare`).
+pub fn run(args: &[String]) -> Result<bool> {
+    let flag = |n: &str| {
+        args.iter()
+            .position(|a| a == n)
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from)
+    };
+    let mut files = vec![];
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+        } else if a == "--no-charts" {
+        } else if a.starts_with("--") {
+            skip = true;
+        } else {
+            files.push(PathBuf::from(a));
+        }
+    }
+    let [base, new] = files.as_slice() else {
+        bail!(
+            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all] [--out FILE] [--no-charts]"
+        );
+    };
+    let subset = flag("--subset")
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "all".into());
+    if !["dev", "test", "all"].contains(&subset.as_str()) {
+        bail!("--subset is dev, test or all");
+    }
+    let options = Options {
+        charts: (flag("--base-charts"), flag("--new-charts")),
+        subset,
+        waive_charts: args.iter().any(|a| a == "--no-charts"),
+    };
+    let (text, pass) = compare(base, new, &options)?;
+    if let Some(o) = flag("--out") {
+        fs::write(o, &text)?;
+    }
+    print!("{text}");
+    Ok(pass)
+}

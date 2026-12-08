@@ -157,6 +157,12 @@ fn warp(n: usize, bpm: impl Fn(f64) -> f64, t0: f64) -> Vec<f64> {
 /// A chord progression (I-vi-IV-V in C) with a melody: a bass held through each bar, a chord on
 /// beats 1 and 3, and a melody note on each beat (and one between beats if `eighths`).
 fn piano_score(beats: &[f64], rng: &mut Lcg, eighths: bool) -> Vec<Note> {
+    piano_score_in(beats, rng, eighths, 4)
+}
+
+/// [`piano_score`] in bars of `per_bar` beats (4 or 3; the chord is on beats 1 and 3 in 4, on
+/// beat 1 in 3).
+fn piano_score_in(beats: &[f64], rng: &mut Lcg, eighths: bool, per_bar: usize) -> Vec<Note> {
     let chords: [[f64; 3]; 4] = [
         [60., 64., 67.],
         [57., 60., 64.],
@@ -165,7 +171,7 @@ fn piano_score(beats: &[f64], rng: &mut Lcg, eighths: bool) -> Vec<Note> {
     ];
     let mut notes = vec![];
     for (k, &bt) in beats.iter().enumerate() {
-        let (bar, pos) = (k / 4, k % 4);
+        let (bar, pos) = (k / per_bar, k % per_bar);
         let ch = chords[bar % 4];
         let next = beats.get(k + 1).copied().unwrap_or(bt + 0.8);
         let ibi = next - bt;
@@ -175,10 +181,10 @@ fn piano_score(beats: &[f64], rng: &mut Lcg, eighths: bool) -> Vec<Note> {
                 t: bt,
                 midi: ch[0] - 24.0,
                 vel: 0.5 * accent,
-                dur: 4.0 * ibi,
+                dur: per_bar as f64 * ibi,
             });
         }
-        if pos % 2 == 0 {
+        if pos == 0 || (per_bar == 4 && pos == 2) {
             for &m in &ch {
                 notes.push(Note {
                     t: bt + 0.01 * rng.next(),
@@ -314,6 +320,16 @@ fn metered_piano(bpm: f64) -> Read {
     read(&format!("piano{bpm}"), &x, 0.8, &beats, &onsets_of(&notes))
 }
 
+/// A waltz-like piano in 3/4 at `bpm`, with eighth notes in the melody.
+fn waltz_piano(bpm: f64) -> Read {
+    let beats = grid(0.5, 60.0 / bpm, SECS);
+    let mut rng = Lcg(23);
+    let mut x = samples(SECS);
+    let notes = piano_score_in(&beats, &mut rng, true, 3);
+    render(&mut x, &notes, PIANO, &mut rng);
+    read(&format!("waltz{bpm}"), &x, 0.8, &beats, &onsets_of(&notes))
+}
+
 /// Rubato piano: 72 bpm with a slow sway of +-20 % (16 beats a period) and a ritardando of 35 % at
 /// the end of each 8-beat phrase.
 fn rubato_piano() -> Read {
@@ -396,11 +412,15 @@ fn pianissimo() -> Read {
 }
 
 /// Drums and the piano on the same beats, at 100 bpm.
-fn drums_and_piano() -> Read {
-    let beats: Vec<f64> = (0..32)
+fn drums_and_piano_beats() -> Vec<f64> {
+    (0..32)
         .map(|k| 0.3 + 0.6 * k as f64)
         .filter(|&t| t < SECS - 1.0)
-        .collect();
+        .collect()
+}
+
+fn drums_and_piano() -> Read {
+    let beats = drums_and_piano_beats();
     let mut rng = Lcg(7);
     let mut x = samples(SECS);
     let notes = piano_score(&beats, &mut rng, true);
@@ -410,8 +430,12 @@ fn drums_and_piano() -> Read {
 }
 
 /// Drums alone at 120 bpm.
+fn drums_only_beats() -> Vec<f64> {
+    (0..39).map(|k| 0.25 + 0.5 * k as f64).collect()
+}
+
 fn drums_only() -> Read {
-    let beats: Vec<f64> = (0..39).map(|k| 0.25 + 0.5 * k as f64).collect();
+    let beats = drums_only_beats();
     let mut x = samples(SECS);
     drums(&mut x, &beats);
     read("drums_only", &x, 0.8, &beats, &beats)
@@ -458,6 +482,20 @@ fn near(got: f64, want: f64, tol: f64, what: &str) {
         (got - want).abs() <= tol,
         "{what}: {got} is not {want} +- {tol}"
     );
+}
+
+/// The chart has one beat for each true one, each within `tol` s of it (the pin of drums, whose
+/// beats are as sharp as the analyzer's grid allows).
+fn beats_within(r: &Read, truth: &[f64], tol: f64) {
+    assert_eq!(r.chart.beats.len(), truth.len(), "the number of beats");
+    for (b, &t) in r.chart.beats.iter().zip(truth) {
+        assert!(
+            (b.t - t).abs() <= tol,
+            "beat at {} is {:.1} ms from the true one at {t}",
+            b.t,
+            (b.t - t).abs() * 1000.0
+        );
+    }
 }
 
 fn class(r: &Read, truth_bpm: f64) -> metrics::TempoClass {
@@ -507,6 +545,19 @@ fn metered_piano_96_reads_right() {
     assert_eq!(class(&r, 96.0), metrics::TempoClass::Ok);
     assert!(r.beat_f >= 0.9, "beat F {}", r.beat_f);
     assert!(r.harmonic_f >= 0.85, "harmonic onset F {}", r.harmonic_f);
+}
+
+#[test]
+fn waltz_piano_72_reads_in_four() {
+    let r = waltz_piano(72.0);
+    // today: a 3/4 piece at 72 bpm is read at double tempo (144) and as 4/4, with a meter
+    // confidence of 0.31 (the true meter is 3); stage 1 flips the tempo to 72 (ok), stage 2 the
+    // meter to 3. (At 96 and 120 bpm the same score reads right: 3/4, confidence 1.)
+    near(r.chart.tempo.bpm, 144.04, 4.0, "bpm");
+    assert_eq!(class(&r, 72.0), metrics::TempoClass::Double);
+    assert_eq!(r.chart.meter.beats_per_bar, 4, "today's reading is 4/4");
+    near(r.chart.meter.confidence, 0.31, 0.15, "meter confidence");
+    near(r.beat_f, 0.64, 0.12, "beat F");
 }
 
 #[test]
@@ -570,6 +621,10 @@ fn pad_with_a_noise_floor_gets_beats_and_drums() {
         r.low + r.mid + r.high
     );
     assert!(r.mid >= 4.0, "mid events/s {}", r.mid);
+    // today: the harmonic stream also invents events on the pad, 6.5 a second (130 for 5 chord
+    // changes), and almost none is at a chord change (onset F 0.03).
+    assert!(r.harmonic >= 4.0, "harmonic events/s {}", r.harmonic);
+    assert!(r.harmonic_f < 0.1, "harmonic onset F {}", r.harmonic_f);
 }
 
 #[test]
@@ -579,29 +634,32 @@ fn pianissimo_piano_reads_as_loud_piano_does() {
     near(r.chart.tempo.bpm, 144.04, 4.0, "bpm");
     assert_eq!(class(&r, 72.0), metrics::TempoClass::Double);
     near(r.beat_f, 0.64, 0.12, "beat F");
+    // today: the harmonic stream finds the notes as well as it does at -2 dB (onset F 0.88).
+    near(r.harmonic_f, 0.88, 0.08, "harmonic onset F");
 }
 
 #[test]
 fn drums_and_piano_read_right() {
     let r = drums_and_piano();
+
     // today: right: 100 bpm, the beats on the drums.
     near(r.chart.tempo.bpm, 100.02, 1.5, "bpm");
     assert_eq!(class(&r, 100.0), metrics::TempoClass::Ok);
     assert!(r.beat_f >= 0.95, "beat F {}", r.beat_f);
-    assert!(
-        (30..=34).contains(&r.chart.beats.len()),
-        "{} beats",
-        r.chart.beats.len()
-    );
+    // today: 32 beats, each within 10 ms of the drum hit (the largest offset is 6 ms).
+    beats_within(&r, &drums_and_piano_beats(), 0.010);
 }
 
 #[test]
 fn drums_only_read_right() {
     let r = drums_only();
+
     // today: right: 120 bpm, every beat found.
     near(r.chart.tempo.bpm, 119.97, 1.5, "bpm");
     assert_eq!(class(&r, 120.0), metrics::TempoClass::Ok);
     assert!(r.beat_f >= 0.95, "beat F {}", r.beat_f);
+    // today: 39 beats, each within 10 ms of the drum hit (the largest offset is 8 ms).
+    beats_within(&r, &drums_only_beats(), 0.010);
     assert!(r.percussive > 0.1, "percussive {}", r.percussive);
 }
 

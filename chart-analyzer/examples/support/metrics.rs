@@ -43,16 +43,17 @@ fn sorted(v: &[f64]) -> Vec<f64> {
     v
 }
 
-/// `mir_eval.util.match_events`: a largest set of pairs `(i, j)` with `|reference[i] -
-/// estimated[j]| <= window`, each event in at most one pair. For two sorted lists and a window
+/// `mir_eval.util.match_events`: a largest set of pairs `(i, j)` with `estimated[j] - window <=
+/// reference[i] <= estimated[j] + window` (the window edge counts, computed as `mir_eval`'s
+/// `_fast_hit_windows` does), each event in at most one pair. For two sorted lists and a window
 /// that is the same size everywhere, walking both lists once and pairing the first that fit
 /// gives a maximum matching, as the bipartite matching of `mir_eval` does. Both must be sorted.
 pub fn match_events(reference: &[f64], estimated: &[f64], window: f64) -> Vec<(usize, usize)> {
     let (mut i, mut j, mut out) = (0, 0, vec![]);
     while i < reference.len() && j < estimated.len() {
-        if estimated[j] < reference[i] - window {
+        if reference[i] > estimated[j] + window {
             j += 1;
-        } else if estimated[j] > reference[i] + window {
+        } else if reference[i] < estimated[j] - window {
             i += 1;
         } else {
             out.push((i, j));
@@ -99,26 +100,48 @@ pub fn beat_f(reference: &[f64], estimated: &[f64]) -> f64 {
     prf(reference, estimated, BEAT_WINDOW).f
 }
 
-/// Onset F-measure and the median signed offset (estimated minus reference, s) of the matched
-/// pairs (`None` when nothing matched).
+/// Onset F-measure and the median signed offset (estimated minus reference, s). The offset pairs
+/// each reference onset with the *nearest* estimated one (minimum distance, no one-to-one rule),
+/// counting those within `window` (`None` when there are none), so that it does not depend on
+/// which of two equally good matches the F-measure's matching took.
 pub fn onset_f(reference: &[f64], estimated: &[f64], window: f64) -> (Prf, Option<f64>) {
     let score = prf(reference, estimated, window);
-    let (reference, estimated) = (sorted(reference), sorted(estimated));
-    let offsets: Vec<f64> = match_events(&reference, &estimated, window)
-        .into_iter()
-        .map(|(i, j)| estimated[j] - reference[i])
+    let estimated = sorted(estimated);
+    let offsets: Vec<f64> = reference
+        .iter()
+        .filter_map(|&r| {
+            let k = estimated.partition_point(|&e| e < r);
+            let before = k.checked_sub(1).map(|i| estimated[i] - r);
+            let after = estimated.get(k).map(|e| e - r);
+            let d = match (before, after) {
+                (Some(b), Some(a)) => Some(if a.abs() <= b.abs() { a } else { b }),
+                (b, a) => b.or(a),
+            };
+            d.filter(|d| d.abs() <= window)
+        })
         .collect();
     (score, median(&offsets))
 }
 
-/// Events closer than `gap` seconds to the one before are merged into it (sorted first); the
-/// truth of piano onsets has several near-simultaneous notes per chord.
+/// Events are sorted and grouped into clusters by single linkage: an event joins the cluster
+/// when it is at most `gap` after the *previous raw event*; each cluster becomes its mean. A
+/// rolled chord (`[0.799, 0.827, 0.831]`) is one onset at its mean, whichever note came first.
+/// (madmom's `combine_events` compares each event with the running mean of the cluster instead,
+/// which can split a long roll that single linkage keeps whole; this follows the plan's rule.)
 pub fn merge_close(events: &[f64], gap: f64) -> Vec<f64> {
-    let mut out: Vec<f64> = vec![];
+    let mut out = vec![];
+    let (mut sum, mut n, mut prev) = (0.0, 0usize, f64::NEG_INFINITY);
     for t in sorted(events) {
-        if out.last().is_none_or(|&l| t - l > gap) {
-            out.push(t);
+        if n > 0 && t - prev > gap {
+            out.push(sum / n as f64);
+            (sum, n) = (0.0, 0);
         }
+        sum += t;
+        n += 1;
+        prev = t;
+    }
+    if n > 0 {
+        out.push(sum / n as f64);
     }
     out
 }
@@ -305,7 +328,9 @@ fn beat_error_entropy(reference: &[f64], estimated: &[f64], bins: usize) -> f64 
     edges[bins] = 0.5;
     let mut counts = vec![0.0f64; bins];
     for &x in &beat_error {
-        if x < edges[0] || x > edges[bins] {
+        // Also skips NaN and infinity (an interval of 0 between duplicate beats), as
+        // `np.histogram` does with explicit bin edges.
+        if !(x >= edges[0] && x <= edges[bins]) {
             continue;
         }
         let k = if x == edges[bins] {
@@ -316,6 +341,10 @@ fn beat_error_entropy(reference: &[f64], estimated: &[f64], bins: usize) -> f64 
         counts[k] += 1.0;
     }
     let sum: f64 = counts.iter().sum();
+    if sum == 0.0 {
+        // numpy divides 0 by 0 here and gets NaN.
+        return f64::NAN;
+    }
     -counts
         .iter()
         .map(|&c| {
@@ -335,7 +364,13 @@ pub fn information_gain(reference: &[f64], estimated: &[f64], bins: usize) -> f6
     let forward = beat_error_entropy(reference, estimated, bins);
     let backward = beat_error_entropy(estimated, reference, bins);
     let norm = (bins as f64).log2();
-    (norm - forward.max(backward)) / norm
+    // `if forward > backward` as in mir_eval, so that a NaN entropy is handled as it is there.
+    let larger = if forward > backward {
+        forward
+    } else {
+        backward
+    };
+    (norm - larger) / norm
 }
 
 /// How the estimated tempo relates to the truth.
@@ -431,17 +466,58 @@ pub fn reliability_bins(confidences: &[f64], hits: &[bool]) -> [Bin; ECE_BINS] {
     bins
 }
 
-/// For each estimated beat time, whether a truth beat (sorted) is within `BEAT_WINDOW`.
+/// For each estimated beat (sorted), whether it is matched to a truth beat (sorted) within
+/// `BEAT_WINDOW` in the same one-to-one matching as the beat F-measure, so that one truth beat
+/// cannot make two estimated beats right.
 pub fn beat_hits(reference: &[f64], estimated: &[f64]) -> Vec<bool> {
-    estimated
-        .iter()
-        .map(|&e| {
-            let k = reference.partition_point(|&r| r < e);
-            let near =
-                |i: Option<usize>| i.is_some_and(|i| (reference[i] - e).abs() <= BEAT_WINDOW);
-            near(k.checked_sub(1)) || near((k < reference.len()).then_some(k))
-        })
-        .collect()
+    let mut hits = vec![false; estimated.len()];
+    for (_, j) in match_events(reference, estimated, BEAT_WINDOW) {
+        hits[j] = true;
+    }
+    hits
+}
+
+/// Whether `v` is in non-decreasing order (mir_eval's `validate_events` refuses other beats).
+pub fn is_sorted(v: &[f64]) -> bool {
+    v.windows(2).all(|w| w[0] <= w[1])
+}
+
+/// How far the mean inter-beat interval is from the median one, as a fraction of the median
+/// (`None` under two beats). Above `TEMPO_TOL` the truth tempo (from the median) is ill-defined
+/// at the accuracy Acc1 and Acc2 ask for, as on rubato music.
+pub fn ibi_skew(beats: &[f64]) -> Option<f64> {
+    let beats = sorted(beats);
+    let intervals: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
+    let (m, a) = (median(&intervals)?, mean(&intervals)?);
+    (m > 0.0).then(|| (a / m - 1.0).abs())
+}
+
+/// Section boundary precision and recall at +-2 s after the prototype's `evaluate.py` (`hits`
+/// and `boundaries`): the boundaries are the section starts between 1 s and 1 s before the end of
+/// the song; precision is the share of estimated ones with a true one within 2 s, recall the share
+/// of true ones with an estimated one within 2 s. `None` without true boundaries; both 0 (as
+/// in `evaluate.py`) without estimated ones.
+pub fn boundary_pr(estimated: &[f64], truth: &[f64], tolerance: f64) -> Option<(f64, f64)> {
+    if truth.is_empty() {
+        return None;
+    }
+    if estimated.is_empty() {
+        return Some((0.0, 0.0));
+    }
+    let near = |t: f64, others: &[f64]| others.iter().any(|&o| (o - t).abs() <= tolerance);
+    let p = estimated.iter().filter(|&&t| near(t, truth)).count() as f64 / estimated.len() as f64;
+    let r = truth.iter().filter(|&&t| near(t, estimated)).count() as f64 / truth.len() as f64;
+    Some((p, r))
+}
+
+/// Changes of the lead stream per minute: the spans of `lead` whose stream differs from the one
+/// before, over the duration (s). 0 for a song of no length.
+pub fn lead_switches_per_minute(lead: &[Option<&str>], duration: f64) -> f64 {
+    if duration <= 0.0 {
+        return 0.0;
+    }
+    let switches = lead.windows(2).filter(|w| w[0] != w[1]).count();
+    switches as f64 / (duration / 60.0)
 }
 
 /// The expected calibration error (Naeini et al. 2015; Guo et al. 2017): the beat-weighted mean
@@ -546,44 +622,160 @@ mod tests {
         (0..n).map(|k| k as f64).collect()
     }
 
-    /// `tests/data/beat/{ref,est,output}NN` of mir_eval: the expected scores are the ones in its
+    fn json(name: &str) -> serde_json::Value {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/mir_eval")
+            .join(name);
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn score_matches(reference: &[f64], estimated: &[f64], want: [f64; 6], what: &str) {
+        let [f, cml_c, cml_t, aml_c, aml_t, ig] = want;
+        let c = continuity(reference, estimated);
+        let got = [
+            beat_f(reference, estimated),
+            c.cml_c,
+            c.cml_t,
+            c.aml_c,
+            c.aml_t,
+            information_gain(reference, estimated, IG_BINS),
+        ];
+        for (name, (g, w)) in ["F", "CMLc", "CMLt", "AMLc", "AMLt", "IG"]
+            .iter()
+            .zip(got.iter().zip([f, cml_c, cml_t, aml_c, aml_t, ig]))
+        {
+            // Equal, NaN included (mir_eval can return NaN for a histogram with nothing in it).
+            assert!(
+                (g - w).abs() <= 1e-12 || (g.is_nan() && w.is_nan()),
+                "{what}: {name} {g} != {w}"
+            );
+        }
+    }
+
+    /// `tests/data/beat/{ref,est,output}NN` of mir_eval: the expected scores are read from its
     /// `output00.json` and `output01.json` (tolerance 1e-12 there, as in `tests/test_beat.py`).
     #[test]
     fn beat_metrics_match_mir_eval_fixtures() {
-        // (set, F-measure, CMLc, CMLt, AMLc, AMLt, Information gain)
-        let cases = [
-            (
-                "00",
-                0.6216216216216216,
-                0.032818532818532815,
-                0.654_440_154_440_154_5,
-                0.032818532818532815,
-                0.654_440_154_440_154_5,
-                0.20492902479030584,
-            ),
-            (
-                "01",
-                0.5714285714285714,
-                0.065_286_624_203_821_66,
-                0.592_356_687_898_089_2,
-                0.065_286_624_203_821_66,
-                0.592_356_687_898_089_2,
-                0.18165289235165968,
-            ),
-        ];
-        for (set, f, cml_c, cml_t, aml_c, aml_t, ig) in cases {
+        for set in ["00", "01"] {
             // `mir_eval.beat.evaluate` trims the first 5 s before it scores; the port does not, so
             // the test does it.
             let reference = trim_beats(&load(&format!("ref{set}.txt")), 5.0);
             let estimated = trim_beats(&load(&format!("est{set}.txt")), 5.0);
-            close(beat_f(&reference, &estimated), f, 1e-12);
-            let c = continuity(&reference, &estimated);
-            close(c.cml_c, cml_c, 1e-12);
-            close(c.cml_t, cml_t, 1e-12);
-            close(c.aml_c, aml_c, 1e-12);
-            close(c.aml_t, aml_t, 1e-12);
-            close(information_gain(&reference, &estimated, IG_BINS), ig, 1e-12);
+            let out = json(&format!("output{set}.json"));
+            let get = |k: &str| out[k].as_f64().unwrap();
+            score_matches(
+                &reference,
+                &estimated,
+                [
+                    get("F-measure"),
+                    get("Correct Metric Level Continuous"),
+                    get("Correct Metric Level Total"),
+                    get("Any Metric Level Continuous"),
+                    get("Any Metric Level Total"),
+                    get("Information gain"),
+                ],
+                set,
+            );
         }
+    }
+
+    /// `edge_cases.json`: scores of mir_eval 0.8.2 (made by `gen_edge_cases.py` next to it) for the
+    /// window edge (beats on a 1 ms grid, many exactly 70 ms apart), duplicates, empty and one-beat
+    /// inputs.
+    #[test]
+    fn beat_metrics_match_mir_eval_edge_cases() {
+        let doc = json("edge_cases.json");
+        let cases = doc["cases"].as_array().unwrap();
+        assert!(cases.len() >= 50);
+        for c in cases {
+            let list = |k: &str| -> Vec<f64> {
+                c[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect()
+            };
+            let get = |k: &str| c[k].as_f64().unwrap_or(f64::NAN);
+            score_matches(
+                &list("ref"),
+                &list("est"),
+                [
+                    get("f"),
+                    get("cml_c"),
+                    get("cml_t"),
+                    get("aml_c"),
+                    get("aml_t"),
+                    get("ig"),
+                ],
+                c["name"].as_str().unwrap(),
+            );
+        }
+    }
+
+    /// Duplicate truth beats make a zero interval: no panic, and mir_eval's value (1.0 for these).
+    #[test]
+    fn information_gain_survives_duplicate_beats() {
+        close(
+            information_gain(&[1.0, 2.0, 2.0, 3.0], &[1.0, 2.0, 3.0], IG_BINS),
+            1.0,
+            1e-12,
+        );
+        let _ = information_gain(&[2.0, 2.0, 2.0], &[2.0, 2.0, 2.0], IG_BINS);
+    }
+
+    #[test]
+    fn window_edge_counts() {
+        // On a 1 ms grid the edge is hit exactly: 70 ms apart matches, as in mir_eval.
+        for t in [1.0, 2.001, 3.5] {
+            assert_eq!(beat_f(&[t], &[t + 0.07]), 1.0, "{t}");
+            assert_eq!(beat_f(&[t + 0.07], &[t]), 1.0, "{t}");
+            assert_eq!(beat_f(&[t], &[t + 0.071]), 0.0, "{t}");
+        }
+    }
+
+    #[test]
+    fn merge_close_is_single_linkage_with_the_cluster_mean() {
+        // A rolled chord is one onset at its mean.
+        let m = merge_close(&[0.831, 0.799, 0.827], 0.03);
+        assert_eq!(m.len(), 1);
+        close(m[0], (0.799 + 0.827 + 0.831) / 3.0, 1e-12);
+        // A long roll stays whole while each step is within the gap, and a bigger step splits.
+        let m = merge_close(&[1.0, 1.025, 1.05, 1.075, 1.2], 0.03);
+        assert_eq!(m.len(), 2);
+        close(m[0], 1.0375, 1e-12);
+        assert_eq!(m[1], 1.2);
+        assert!(merge_close(&[], 0.03).is_empty());
+    }
+
+    #[test]
+    fn beat_hits_are_one_to_one() {
+        // One truth beat makes one estimated beat right, not two.
+        assert_eq!(beat_hits(&[1.0], &[0.98, 1.02]), [true, false]);
+        assert_eq!(beat_hits(&[1.0, 1.05], &[0.98, 1.02]), [true, true]);
+    }
+
+    #[test]
+    fn small_helpers() {
+        assert!(is_sorted(&[1.0, 1.0, 2.0]) && !is_sorted(&[2.0, 1.0]));
+        // Steady beats: no skew; one long gap: the mean leaves the median.
+        assert!(ibi_skew(&arange(10)).unwrap() < 1e-12);
+        assert!(ibi_skew(&[0.0, 1.0, 2.0, 3.0, 10.0]).unwrap() > TEMPO_TOL);
+        assert_eq!(ibi_skew(&[1.0]), None);
+        // Boundaries at +-2 s: 10.5 is near 10 and 31 is not near 20 or 40.
+        assert_eq!(
+            boundary_pr(&[10.5, 31.0], &[10.0, 20.0, 40.0], 2.0),
+            Some((0.5, 1.0 / 3.0))
+        );
+        assert_eq!(boundary_pr(&[], &[10.0], 2.0), Some((0.0, 0.0)));
+        assert_eq!(boundary_pr(&[10.0], &[], 2.0), None);
+        let lead = [
+            None,
+            Some("harmonic"),
+            Some("harmonic"),
+            Some("low"),
+            Some("harmonic"),
+        ];
+        close(lead_switches_per_minute(&lead, 120.0), 1.5, 1e-12);
     }
 
     /// `test_beat_perfect` in mir_eval's `tests/test_beat.py`: `np.arange(10)` against itself
@@ -706,7 +898,8 @@ mod tests {
         close(s.r, 3.0 / 4.0, 1e-12);
         close(off.unwrap(), 0.04, 1e-12); // offsets 0.02, 0.04, 0.04
         assert_eq!(onset_f(&truth, &[9.0], ONSET_WINDOW).1, None);
-        assert_eq!(merge_close(&[1.0, 1.01, 1.2, 1.21], 0.03), [1.0, 1.2]);
+        let m = merge_close(&[1.0, 1.01, 1.2, 1.21], 0.03);
+        assert!((m[0] - 1.005).abs() < 1e-12 && (m[1] - 1.205).abs() < 1e-12);
     }
 
     #[test]
