@@ -133,6 +133,9 @@ pub struct Chart {
     motion_octave: i32,
     /// How much the song sounds like it has drums, 0 to 1; 1 where it was not measured.
     drum_weight: f64,
+    /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
+    /// not measured.
+    lra: f64,
 }
 
 /// The magic that opens a feed chart of version 2 and later. 0xFF is never the first byte of a
@@ -212,11 +215,16 @@ impl From<ChartV1> for Chart {
                 percussive: v1.curves.percussive,
                 beat_conf: v1.curves.beat_conf,
                 feel: v1.curves.feel,
+                harmonic_change: vec![],
+                note_density: vec![],
+                swell: vec![],
+                drum_weight: vec![],
             },
             song_feel: v1.song_feel,
             tempo_confidence: 0.0,
             motion_octave: 0,
             drum_weight: 1.0,
+            lra: 0.0,
         }
     }
 }
@@ -366,6 +374,22 @@ impl Chart {
             chart.drum_weight.is_finite() && chart.tempo_confidence.is_finite(),
             "chart has a value that is not a number"
         );
+        anyhow::ensure!(
+            chart.lra.is_finite() && chart.lra >= 0.0,
+            "chart has an invalid loudness range"
+        );
+        let c = &chart.curves;
+        anyhow::ensure!(
+            [
+                &c.harmonic_change,
+                &c.note_density,
+                &c.swell,
+                &c.drum_weight
+            ]
+            .iter()
+            .all(|curve| curve.iter().all(|v| v.is_finite())),
+            "chart has a curve value that is not a number"
+        );
         Ok(chart)
     }
 
@@ -436,6 +460,7 @@ impl Chart {
             tempo_confidence: chart.tempo.confidence,
             motion_octave: chart.tempo.motion_octave,
             drum_weight: chart.drum_weight,
+            lra: chart.lra,
         }
     }
 
@@ -1207,17 +1232,17 @@ mod tests {
     /// `Curves`, `SongSection`, `Section` or `Lead` (or to a field of `Chart`) changes these
     /// bytes and needs a version bump with a frozen copy of this layout, as `ChartV1` is.
     const V2_CHART: &str = concat!(
-        "ff5243480205000000000000f03f0000000000000000f03f9a9999999999e93f000000000000f83f0002000000000000",
-        "f03f9a9999999999e93f00000000000000400004000000000000f03f9a9999999999e93f000000000000044000060000",
-        "00000000f03f9a9999999999e93f00000000000008400200000000000000f03f333333333333e33f0000000000001040",
-        "666666666666e63f02000000000000000000000000000020400000000000000000333333333333d33f00000000000000",
-        "00000000000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec",
-        "3f0000000000000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc",
-        "4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f00000100000000000022400000",
-        "00000000f03f000200000000000000000000000000002040000000000000f03f00000000000020400000000000003440",
-        "0000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f01000000000000",
-        "000001000000000000000001000000000000000002000000000000104000000000000018400000000000001440cdcccc",
-        "ccccccec3f00000000000000f03f",
+        "ff5243480205000000000000f03f0000000000000000f03f9a9999999999e93f000000000000f83f0002000000000000f0",
+        "3f9a9999999999e93f00000000000000400004000000000000f03f9a9999999999e93f0000000000000440000600000000",
+        "0000f03f9a9999999999e93f00000000000008400200000000000000f03f333333333333e33f0000000000001040666666",
+        "666666e63f02000000000000000000000000000020400000000000000000333333333333d33f0000000000000000000000",
+        "000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f00000000",
+        "00000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f02000000",
+        "000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f03f00",
+        "0200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000000000",
+        "000000000000e03f030000000000000000000000000000f03f000000000000e03f01000000000000000001000000000000",
+        "00000100000000000000000200000000000010400000000000001840000000000000000000001440cdccccccccccec3f00",
+        "000000000000f03f0000000000000000",
     );
 
     fn from_hex(hex: &str) -> Vec<u8> {
@@ -1236,10 +1261,16 @@ mod tests {
             (old.tempo_confidence, old.motion_octave, old.drum_weight),
             (0.0, 0, 1.0)
         );
+        // Nor did it have the loudness range or the beat-free curves.
+        assert_eq!(old.lra, 0.0);
+        let c = &old.curves;
+        assert!(c.harmonic_change.is_empty() && c.note_density.is_empty());
+        assert!(c.swell.is_empty() && c.drum_weight.is_empty());
         // What the chart held then is still there: it is `chart()` with the defaults.
         let now = chart();
         assert_eq!(old.beats, now.beats);
         assert_eq!(old.curves, now.curves);
+        assert_eq!(now.lra, 0.0);
         assert_eq!(old.lead.len(), now.lead.len());
         assert_eq!(old.at(1.75), {
             let mut s = now.at(1.75);
@@ -1294,6 +1325,46 @@ mod tests {
             json["tempo"]["motion_octave"] = octave.into();
             let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
             assert!(Chart::decode(&chart.encode().unwrap()).is_err(), "{octave}");
+        }
+    }
+
+    #[test]
+    fn the_loudness_range_and_the_new_curves_round_trip_and_bad_values_are_refused() {
+        let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+        json["lra"] = 7.5.into();
+        json["curves"]["harmonic_change"] = serde_json::json!([0.0, 1.5]);
+        json["curves"]["note_density"] = serde_json::json!([2.0, 3.0]);
+        json["curves"]["swell"] = serde_json::json!([0.0, -0.5]);
+        json["curves"]["drum_weight"] = serde_json::json!([1.0, 0.5]);
+        let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+        let bytes = chart.encode().unwrap();
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.lra, 7.5);
+        assert_eq!(back.curves.harmonic_change, vec![0.0, 1.5]);
+        assert_eq!(back.curves.swell, vec![0.0, -0.5]);
+        assert_eq!(back.encode().unwrap(), bytes);
+        // A loudness range that is negative or not a number, and a curve value that is not a
+        // number, are refused.
+        for lra in [-0.5, f64::NAN, f64::INFINITY] {
+            let mut bad = chart.clone();
+            bad.lra = lra;
+            assert!(Chart::decode(&bad.encode().unwrap()).is_err(), "lra {lra}");
+        }
+        for which in 0..4 {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut bad = chart.clone();
+                let c = &mut bad.curves;
+                [
+                    &mut c.harmonic_change,
+                    &mut c.note_density,
+                    &mut c.swell,
+                    &mut c.drum_weight,
+                ][which][1] = value;
+                assert!(
+                    Chart::decode(&bad.encode().unwrap()).is_err(),
+                    "curve {which} {value}"
+                );
+            }
         }
     }
 

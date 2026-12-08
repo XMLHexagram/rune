@@ -656,6 +656,7 @@ fn back_impl(
         .iter()
         .map(|&t| interp(t, &r.fcenters, &r.feels))
         .collect();
+    let short_term = crate::loudness::short_term(&f.k_power[..nc]);
     chart.curves = Curves {
         hop: round_to(CHOP as f64 / SR as f64, 6),
         loudness: r3(&r.loud01),
@@ -663,7 +664,25 @@ fn back_impl(
         percussive: r3(&percussive_curve(f, nf, &r.ctimes, params)),
         beat_conf: r3(&bconf),
         feel: r3(&feel_curve),
+        harmonic_change: r3(&crate::curves::harmonic_change(&f.chroma[..nc])),
+        note_density: r3(&crate::curves::note_density(
+            &chart.streams.harmonic.events,
+            &chart.streams.mid.events,
+            nc,
+            duration,
+        )),
+        swell: r3(&crate::loudness::swell(&short_term)),
+        drum_weight: r3(&crate::drum::weight_curve(
+            f,
+            nf,
+            r.drum_weight,
+            &r.measured,
+            params.pick_gaps[params.drum_stream.min(1)],
+            &r.ctimes,
+            params,
+        )),
     };
+    chart.lra = round_to(crate::loudness::loudness_range(&short_term), 2);
     (chart, nf, r.octave)
 }
 

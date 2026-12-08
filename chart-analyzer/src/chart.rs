@@ -27,6 +27,11 @@ pub struct Chart {
     /// gives the percussive streams. 1 in a chart made before it was measured.
     #[serde(default = "full_weight")]
     pub drum_weight: f64,
+    /// The song's loudness range in LU (EBU Tech 3342, over the K-weighted short-term loudness of
+    /// each coarse frame); 0 in a chart made before it was measured, and for a song with no sound
+    /// above -70 LUFS.
+    #[serde(default)]
+    pub lra: f64,
 }
 
 fn full_weight() -> f64 {
@@ -106,6 +111,23 @@ pub struct Curves {
     pub percussive: Vec<f64>,
     pub beat_conf: Vec<f64>,
     pub feel: Vec<f64>,
+    /// Tonal-centroid distance per second (Harte et al. 2006's harmonic change detection
+    /// function), of the full mix: it peaks where the harmony changes. Empty in a chart made
+    /// before it was measured.
+    #[serde(default)]
+    pub harmonic_change: Vec<f64>,
+    /// Harmonic and mid-band events per second over a 3 s window centred on the frame. On a song
+    /// with drums the mid events are drum hits too.
+    #[serde(default)]
+    pub note_density: Vec<f64>,
+    /// How the K-weighted short-term loudness is changing, LU per second (positive in a
+    /// crescendo); 0 within 1.5 s of the ends.
+    #[serde(default)]
+    pub swell: Vec<f64>,
+    /// The drum weight at each frame, 0 to 1: the weight the analysis gives a percussive event
+    /// there (the larger of the song's and the local one).
+    #[serde(default)]
+    pub drum_weight: Vec<f64>,
 }
 
 impl Chart {
@@ -149,8 +171,13 @@ impl Chart {
                 percussive: vec![],
                 beat_conf: vec![],
                 feel: vec![],
+                harmonic_change: vec![],
+                note_density: vec![],
+                swell: vec![],
+                drum_weight: vec![],
             },
             drum_weight: 1.0,
+            lra: 0.0,
         }
     }
 }

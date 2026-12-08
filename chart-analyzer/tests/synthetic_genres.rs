@@ -754,9 +754,9 @@ fn rate_in(events: &[[f64; 2]], t0: f64, t1: f64) -> f64 {
     events.iter().filter(|e| e[0] >= t0 && e[0] < t1).count() as f64 / (t1 - t0)
 }
 
-/// Chord changes over a steady texture: a quiet repeated note every 0.5 s, and a slow pad whose chord
-/// changes every 5 s (the truth: the changes at 5.2, 10.2 and 15.2 s).
-fn chord_changes() -> (Read, Vec<f64>) {
+/// The signal of `chord_changes`: a quiet repeated note every 0.5 s, and a slow pad whose chord
+/// changes every 5 s.
+fn chord_signal() -> Vec<f64> {
     let mut rng = Lcg(29);
     let chords: [[f64; 4]; 4] = [
         [48., 60., 64., 67.],
@@ -786,8 +786,53 @@ fn chord_changes() -> (Read, Vec<f64>) {
     let mut x = samples(SECS);
     render(&mut x, &pad, PAD, &mut rng);
     render(&mut x, &texture, SOFT_PIANO, &mut rng);
+    x
+}
+
+/// Chord changes over a steady texture: a quiet repeated note every 0.5 s, and a slow pad whose chord
+/// changes every 5 s (the truth: the changes at 5.2, 10.2 and 15.2 s).
+fn chord_changes() -> (Read, Vec<f64>) {
+    let x = chord_signal();
     let changes = vec![5.2, 10.2, 15.2];
     (read("chord_changes", &x, 0.8, &[], &changes), changes)
+}
+
+/// A drum loop at 120 bpm for `secs` s: a kick on beats 1 and 3, a snare on 2 and 4 and hats on
+/// the eighths. Peak about 1.
+fn drum_loop(x: &mut [f64], rng: &mut Lcg) {
+    let beat = 0.5;
+    let mut hit = |t0: f64, len: f64, f: &mut dyn FnMut(f64, &mut Lcg) -> f64| {
+        let first = (t0 * SR) as usize;
+        for i in first..(first + (len * SR) as usize).min(x.len()) {
+            x[i] += f(i as f64 / SR - t0, rng);
+        }
+    };
+    for k in 0..((SECS - 1.0) / beat) as usize {
+        let t = k as f64 * beat;
+        if k % 2 == 0 {
+            hit(t, 0.3, &mut |u, _| {
+                (-u / 0.08).exp() * (TAU * (60.0 + 80.0 * (-u / 0.03).exp()) * u).sin()
+            });
+        } else {
+            hit(t, 0.25, &mut |u, r| {
+                (-u / 0.06).exp() * (0.6 * r.next() * 2.0 + 0.5 * (TAU * 190.0 * u).sin())
+            });
+        }
+        for e in 0..2 {
+            hit(t + e as f64 * beat / 2.0, 0.05, &mut |u, r| {
+                0.3 * (-u / 0.01).exp() * r.next() * 2.0
+            });
+        }
+    }
+}
+
+/// `chord_changes` with a drum loop under it.
+fn chords_with_drums() -> (Read, Vec<f64>) {
+    let mut x = chord_signal();
+    let mut rng = Lcg(43);
+    drum_loop(&mut x, &mut rng);
+    let changes = vec![5.2, 10.2, 15.2];
+    (read("chords_with_drums", &x, 0.8, &[], &changes), changes)
 }
 
 /// Note-rate steps: a single melodic line of piano notes, 2 a second for 7 s, 6 a second for 7 s, then
@@ -846,8 +891,8 @@ fn chord_changes_have_no_boundary_at_the_changes() {
     let (r, changes) = chord_changes();
     // Today there is no harmonic-change curve. The only structure the chart has is `sections`: it
     // finds one boundary, at 11.3 s, which is none of the true changes (5.2, 10.2, 15.2 s), and
-    // the lead is the harmonic stream from 0.75 s on. Stage 3's `harmonic_change` curve is tested
-    // here: it must peak at each change.
+    // the lead is the harmonic stream from 0.75 s on. Stage 3's `harmonic_change` curve is tested in
+    // `the_harmonic_change_peaks_at_each_chord_change`.
     assert_eq!(r.chart.sections.len(), 2, "{:?}", r.chart.sections);
     let boundary = r.chart.sections[1].start;
     near(boundary, 11.25, 1.0, "section boundary");
@@ -867,7 +912,8 @@ fn note_rate_steps_show_in_the_streams_and_copy_into_every_stream() {
     let s = &r.chart.streams;
     // Today the harmonic stream follows the note rate (2, 6, 3 a second: it reads 2.0, 5.9, 2.5 in
     // the three parts, the last of which is 5 s of notes in 6 s), which is right. The rate is the
-    // only thing the chart has of it: stage 3's `note_density` curve is tested here.
+    // only thing the chart has of it: stage 3's `note_density` curve is tested in
+    // `the_note_density_follows_the_note_rate`.
     near(
         rate_in(&s.harmonic.events, 0.0, 7.0),
         2.0,
@@ -909,7 +955,7 @@ fn loudness_ramp_shows_in_the_loudness_curve_only() {
     let (l, hop) = (&r.chart.curves.loudness, r.chart.curves.hop);
     // Today the loudness curve (0 to 1, relative to the song) rises with the crescendo and is flat
     // after it; nothing else notices (one section, no beat-level change). Stage 3's `swell` curve is
-    // tested here.
+    // tested in `the_swell_reads_the_crescendo_and_is_flat_after_it`.
     for (a, b, want) in [
         (0.0, 2.0, 0.095),
         (4.0, 6.0, 0.43),
@@ -1051,4 +1097,196 @@ fn a_song_with_weight_one_keeps_its_streams_exactly() {
         serde_json::to_string(&a.streams).unwrap(),
         serde_json::to_string(&b.streams).unwrap()
     );
+}
+
+// ---- stage 3: the beat-free curves ----------------------------------------------------------
+
+/// The peaks of the harmonic change `xi` (every `hop` s) by the rule fixed in the stage-3 design:
+/// the local maxima over +-0.5 s (a plateau of equal values is one peak, at its first frame) that are at least half the largest value in `1 s ..= duration -
+/// 1 s`, looked for in that same range (the entry from silence is left out).
+fn hcdf_peaks(xi: &[f64], hop: f64, duration: f64) -> Vec<f64> {
+    let (a, b) = (
+        (1.0 / hop).ceil() as usize,
+        ((duration - 1.0) / hop) as usize,
+    );
+    let b = b.min(xi.len() - 1);
+    let top = xi[a..=b].iter().fold(0.0f64, |m, &v| m.max(v));
+    let reach = (0.5 / hop).round() as usize;
+    (a..=b)
+        .filter(|&i| {
+            // A plateau of equal values is one peak, at its first frame.
+            let lo = i.saturating_sub(reach);
+            xi[i] > 0.0
+                && xi[i] >= 0.5 * top
+                && xi[lo..i].iter().all(|&v| v < xi[i])
+                && xi[i + 1..(i + reach + 1).min(xi.len())]
+                    .iter()
+                    .all(|&v| v <= xi[i])
+        })
+        .map(|i| i as f64 * hop)
+        .collect()
+}
+
+/// How many of `peaks` are within 0.5 s of a change, and how many changes have a peak within 0.5 s.
+fn peak_scores(peaks: &[f64], changes: &[f64]) -> (f64, f64) {
+    let hit = |c: f64| peaks.iter().any(|&p| (p - c).abs() <= 0.5);
+    let precision = peaks
+        .iter()
+        .filter(|&&p| changes.iter().any(|&c| (p - c).abs() <= 0.5))
+        .count();
+    let recall = changes.iter().filter(|&&c| hit(c)).count();
+    (
+        precision as f64 / peaks.len().max(1) as f64,
+        recall as f64 / changes.len() as f64,
+    )
+}
+
+#[test]
+fn the_harmonic_change_peaks_at_each_chord_change() {
+    // Truth: the chord changes at 5.2, 10.2 and 15.2 s. Acceptance (stage-3 design section 3): all
+    // three found within 0.5 s, and no other peak.
+    let (r, changes) = chord_changes();
+    let peaks = hcdf_peaks(
+        &r.chart.curves.harmonic_change,
+        r.chart.curves.hop,
+        r.chart.duration,
+    );
+    println!("chord_changes peaks {peaks:?}");
+    let (precision, recall) = peak_scores(&peaks, &changes);
+    assert_eq!((precision, recall), (1.0, 1.0), "peaks {peaks:?}");
+    assert_eq!(peaks.len(), 3, "peaks {peaks:?}");
+}
+
+#[test]
+fn the_harmonic_change_survives_a_drum_loop() {
+    // The same chords with a drum loop (kick on 1 and 3, snare on 2 and 4, hats on eighths, 120
+    // bpm). The chroma is of the full mix; acceptance: precision and recall of at least 0.8.
+    let (r, changes) = chords_with_drums();
+    let peaks = hcdf_peaks(
+        &r.chart.curves.harmonic_change,
+        r.chart.curves.hop,
+        r.chart.duration,
+    );
+    println!("chords_with_drums peaks {peaks:?}");
+    let (precision, recall) = peak_scores(&peaks, &changes);
+    assert!(
+        precision >= 0.8 && recall >= 0.8,
+        "P {precision} R {recall}, peaks {peaks:?}"
+    );
+}
+
+#[test]
+fn the_note_density_follows_the_note_rate() {
+    // Truth: 2 notes a second to 7 s, 6 to 14 s, then 3 (the notes stop at 19 s). Acceptance:
+    // within 20 % of the rate in the middle of each step.
+    let (r, _) = note_rate_steps();
+    let (d, hop) = (&r.chart.curves.note_density, r.chart.curves.hop);
+    for (a, b, rate) in [(2.5, 5.5, 2.0), (9.5, 12.5, 6.0), (15.5, 17.5, 3.0)] {
+        let got = curve_mean(d, hop, a, b);
+        println!("note_density {a}-{b} s: {got:.3} (truth {rate})");
+        near(got, rate, 0.2 * rate, &format!("note density {a}-{b} s"));
+    }
+}
+
+#[test]
+fn the_swell_reads_the_crescendo_and_is_flat_after_it() {
+    // The gain rises 20 dB over 10 s (`-20 * (1 - t / 10)` dB): 2 LU per second, and the K-weighted
+    // short-term loudness of a signal scaled by a gain moves by the gain's dB. Acceptance: in
+    // 3.5-6.5 s the mean swell is within 15 % of 2 and every value is above 0; in 13.5-16 s (past
+    // the ramp's 10 s plus the 3 s window, and the centred support of 6 s still inside the song)
+    // the 95th percentile of the swell's size is at most 0.2.
+    let r = loudness_ramp();
+    let (s, hop) = (&r.chart.curves.swell, r.chart.curves.hop);
+    let slice = |a: f64, b: f64| s[(a / hop) as usize..(b / hop) as usize].to_vec();
+    let rising = slice(3.5, 6.5);
+    let mean = metrics::mean(&rising).unwrap();
+    println!(
+        "swell 3.5-6.5 s mean {mean:.3}, min {:.3}",
+        rising.iter().fold(f64::MAX, |m, &v| m.min(v))
+    );
+    near(mean, 2.0, 0.3, "mean swell 3.5-6.5 s");
+    assert!(rising.iter().all(|&v| v > 0.0), "{rising:?}");
+    let mut flat: Vec<f64> = slice(13.5, 16.0).iter().map(|v| v.abs()).collect();
+    flat.sort_by(f64::total_cmp);
+    let p95 = flat[((flat.len() - 1) as f64 * 0.95).round() as usize];
+    println!("swell 13.5-16 s p95 |swell| {p95:.3}");
+    assert!(p95 <= 0.2, "p95 {p95}");
+}
+
+/// Pink noise (Paul Kellet's refined filter on white noise), peak scaled to `peak`.
+fn pink(seconds: f64, peak: f64, rng: &mut Lcg) -> Vec<f64> {
+    let (mut b0, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6) =
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut x: Vec<f64> = (0..(seconds * SR) as usize)
+        .map(|_| {
+            let w = rng.next() * 2.0;
+            b0 = 0.99886 * b0 + w * 0.0555179;
+            b1 = 0.99332 * b1 + w * 0.0750759;
+            b2 = 0.96900 * b2 + w * 0.1538520;
+            b3 = 0.86650 * b3 + w * 0.3104856;
+            b4 = 0.55000 * b4 + w * 0.5329522;
+            b5 = -0.7616 * b5 - w * 0.0168980;
+            let out = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362;
+            b6 = w * 0.115926;
+            out
+        })
+        .collect();
+    let top = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    x.iter_mut().for_each(|v| *v *= peak / top);
+    x
+}
+
+#[test]
+fn a_20_db_step_is_a_20_lu_range() {
+    // Truth: 10 s of pink noise at -20 dB, then 10 s of the same noise 20 dB louder: LRA 20 LU.
+    // Acceptance: 20 +- 1.
+    let mut rng = Lcg(53);
+    let mut x = pink(20.0, 0.9, &mut rng);
+    for v in &mut x[..(10.0 * SR) as usize] {
+        *v *= db(-20.0);
+    }
+    let chart = chart_analyzer::analyze(&finish(&x, 0.9));
+    println!("two_levels lra {}", chart.lra);
+    near(chart.lra, 20.0, 1.0, "two_levels LRA");
+}
+
+#[test]
+fn every_new_value_is_finite_with_digital_silence_around_the_sound() {
+    // 3 s of digital silence, a piano line, 3 s of digital silence; and silence alone.
+    let mut rng = Lcg(59);
+    let notes: Vec<Note> = (0..10)
+        .map(|k| Note {
+            t: 3.2 + 0.5 * k as f64,
+            midi: [60., 64., 67., 72.][k % 4],
+            vel: 0.3,
+            dur: 0.4,
+        })
+        .collect();
+    let mut x = samples(11.0);
+    render(&mut x, &notes, PIANO, &mut rng);
+    let sound = chart_analyzer::analyze(&finish(&x, 0.8));
+    let silent = chart_analyzer::analyze(&vec![0.0f32; (4.0 * SR) as usize]);
+    for (name, c) in [("with sound", &sound), ("silent", &silent)] {
+        let k = &c.curves;
+        for (curve, v) in [
+            ("harmonic_change", &k.harmonic_change),
+            ("note_density", &k.note_density),
+            ("swell", &k.swell),
+            ("drum_weight", &k.drum_weight),
+        ] {
+            assert_eq!(
+                v.len(),
+                k.loudness.len(),
+                "{name} {curve} has a value per frame"
+            );
+            assert!(v.iter().all(|x| x.is_finite()), "{name} {curve}");
+        }
+        assert!(c.lra.is_finite() && c.lra >= 0.0, "{name} lra {}", c.lra);
+    }
+    // Nothing above the floor in digital silence: no swell, no range.
+    assert!(silent.curves.swell.iter().all(|&v| v == 0.0));
+    assert_eq!(silent.lra, 0.0);
+    assert!(silent.curves.note_density.iter().all(|&v| v == 0.0));
+    // Digital silence has no tonal centroid, so no harmonic change at all.
+    assert!(silent.curves.harmonic_change.iter().all(|&v| v == 0.0));
 }

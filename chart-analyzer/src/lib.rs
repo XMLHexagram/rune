@@ -6,12 +6,14 @@
 
 pub mod back;
 pub mod chart;
+pub mod curves;
 pub mod decode;
 pub mod diag;
 pub mod drum;
 pub mod front;
 #[cfg(test)]
 mod front_whole;
+pub mod loudness;
 pub mod ndimage;
 pub mod np;
 pub mod onset_diag;

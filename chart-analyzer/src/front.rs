@@ -75,6 +75,9 @@ pub struct Front {
     pub timbre: Vec<[f64; TIMBRE_COEFFS]>,
     pub loud: Vec<f64>,
     pub cent: Vec<f64>,
+    /// Per coarse frame: the K-weighted mean square (BS.1770, `loudness`) of the samples within
+    /// half a hop of its centre; the short-term loudness and the loudness range come from it.
+    pub k_power: Vec<f64>,
     /// Per fine frame: the energy of the percussive and harmonic parts, and of the percussive
     /// one below 160 Hz, from 160 Hz to 4 kHz and from 5 kHz.
     pub energy_p: Vec<f64>,
@@ -700,6 +703,7 @@ pub struct FrontBuilder {
     coarse: Stft,
     hpss: Hpss,
     timbre: ChromaTimbreStage,
+    k_power: crate::loudness::KPower,
     samples: usize,
     /// The diagnostics' candidate onset curves, made beside the front end; `None` on the normal
     /// path, which then runs nothing of them.
@@ -730,6 +734,7 @@ impl FrontBuilder {
             coarse: Stft::new(CN, CHOP),
             hpss: Hpss::new(block.max(1), params),
             timbre: ChromaTimbreStage::new(params),
+            k_power: crate::loudness::KPower::new(),
             samples: 0,
             candidates: None,
         }
@@ -761,6 +766,7 @@ impl FrontBuilder {
             }),
         }
         self.coarse.push(x, &mut |row| self.timbre.push(row));
+        self.k_power.push(x);
     }
 
     /// The song is over: its `Front`.
@@ -787,6 +793,7 @@ impl FrontBuilder {
             curves.superflux_harmonic = stage.finish();
         }
         let (h, c) = (self.hpss, self.timbre.out);
+        let k_power = self.k_power.finish(c.loud.len());
         let front = Front {
             samples: self.samples,
             raw_low: h.raw_low.out,
@@ -801,6 +808,7 @@ impl FrontBuilder {
             timbre: c.timbre,
             loud: c.loud,
             cent: c.cent,
+            k_power,
             energy_p: h.e.p,
             energy_h: h.e.h,
             share_low: h.e.low,
@@ -864,6 +872,7 @@ mod tests {
                 &f.flux,
                 &f.loud,
                 &f.cent,
+                &f.k_power,
                 &f.energy_p,
                 &f.energy_h,
                 &f.share_low,

@@ -171,6 +171,20 @@ Notes on the table:
 
 Always allowed besides these fields: `rv_spectrum`, `rv_waveform`, and every `frame.*` field.
 
+### The chart's beat-free curves (stage 3, not yet signals)
+
+The chart carries four curves that do not depend on a beat, so that music without a clear beat (a piano piece, ambient music) still has something to drive a scene with, and one number for the whole song. They are analysis outputs only: no scene field reads them yet (stage 4 wires them in). All are sampled every `curves.hop` seconds (1102 samples, about 50 ms) with the other curves, every value is finite, and an old chart that lacks them reads as empty curves and `lra` 0.
+
+| chart field | what it means | unit |
+|---|---|---|
+| `curves.harmonic_change` | How fast the harmony is changing: the distance the tonal centroid (Harte, Sandler and Gasser 2006) moves between the frames either side, per second, after a Gaussian smoothing of 0.74 s. It peaks where a chord changes, and is 0 in digital silence. It reads the chroma of the full mix, so loud drums add some change of their own. | tonal-centroid distance per second |
+| `curves.note_density` | How many notes are being played: the harmonic-stream events and the `mid` events, merged within 30 ms, over a 3 s window centred on the frame, divided by the part of the window inside the song. **On a song with drums the `mid` events are drum hits too, so the value counts note and mid-percussive activity**, not melody alone; read `curves.drum_weight` with it. | events per second |
+| `curves.swell` | Whether the song is getting louder or softer: the K-weighted short-term loudness (EBU Tech 3341's 3 s window, centred) 1.5 s ahead minus that 1.5 s back, over the 3 s between them. Positive in a crescendo. 0 within 1.5 s of the song's ends and where either end is quieter than -70 LUFS. | LU per second |
+| `curves.drum_weight` | How much the analysis treats a percussive event at this time as a drum hit: the larger of the song's drum weight (the chart's top-level `drum_weight`) and the local one, the weight the relabel gives an event there. 1 on a song with drums. | 0 to 1 |
+| `lra` (top level) | The song's loudness range, EBU Tech 3342: the 10th to the 95th percentile of the short-term loudness after a -70 LUFS and a -20 LU gate. A solo piece with a wide dynamic range reads high; a steady track low. 0 when nothing is above -70 LUFS. | LU |
+
+The loudness is K-weighted as ITU-R BS.1770 prescribes, with the filters re-derived for 22050 Hz, on the mono mean of the channels: an absolute LUFS is not comparable with a broadcast meter's, but a slope or a range is. The constants and their sources are in `chart-analyzer/PARAMS.md`.
+
 ## Recommended practice
 
 ### Which signal for which role

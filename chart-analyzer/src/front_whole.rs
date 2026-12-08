@@ -264,11 +264,34 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
     out
 }
 
+/// The K-weighted mean square of each of `frames` coarse frames, by index arithmetic over the
+/// whole signal (frame `t` holds the samples `t * CHOP - CHOP / 2 ..< t * CHOP + CHOP / 2`) and a
+/// filter run over all of it at once, not through `KPower`'s stages.
+pub fn k_power(x: &[f32], frames: usize) -> Vec<f64> {
+    let mut filter = crate::loudness::KWeighting::new(SR as f64);
+    let y: Vec<f64> = x.iter().map(|&s| filter.process(f64::from(s))).collect();
+    let out: Vec<f64> = (0..frames)
+        .map(|t| {
+            let (lo, hi) = (
+                (t * CHOP).saturating_sub(CHOP / 2),
+                (t * CHOP + CHOP / 2).min(y.len()),
+            );
+            if lo >= hi {
+                return 0.0;
+            }
+            y[lo..hi].iter().map(|v| v * v).sum::<f64>() / (hi - lo) as f64
+        })
+        .collect();
+    out
+}
+
 /// `front(x)` of the Python.
 pub fn front_whole(x: &[f32]) -> Front {
     let s = stft(x, N, HOP);
     let (l, lp, lh, e) = hpss(s);
     let coarse = chroma_timbre(&stft(x, CN, CHOP));
+    // The K-weighted power, whole: one pass over the song, the frames' sums taken per sample.
+    let k_power = k_power(x, coarse.loud.len());
     Front {
         samples: x.len(),
         raw_low: superflux(&lp, 30.0, 160.0, 2),
@@ -283,6 +306,7 @@ pub fn front_whole(x: &[f32]) -> Front {
         timbre: coarse.timbre,
         loud: coarse.loud,
         cent: coarse.cent,
+        k_power,
         energy_p: e.p,
         energy_h: e.h,
         share_low: e.low,

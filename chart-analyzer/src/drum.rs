@@ -116,6 +116,44 @@ pub fn merge_events(events: &[[f64; 2]], gap: f64) -> Vec<[f64; 2]> {
     out
 }
 
+/// The drum weight at time `t`: the larger of the song's `w_song` and the window's, the drum
+/// weight of the median of `shares` (the windowed mid-band shares at the `measured` events, one
+/// each) over the events within `drum_window / 2` seconds either side of `t`, 0 with none. The
+/// weight [`relabel`] gives an event, and [`weight_curve`] gives each frame.
+pub fn weight_at(t: f64, w_song: f64, measured: &[[f64; 2]], shares: &[f64], p: &Params) -> f64 {
+    let half = p.drum_window / 2.0;
+    let lo = measured.partition_point(|e| e[0] < t - half);
+    let hi = measured.partition_point(|e| e[0] <= t + half);
+    let w_window = if hi > lo {
+        drum_weight(median(&shares[lo..hi]), p)
+    } else {
+        0.0
+    };
+    w_song.max(w_window)
+}
+
+/// The drum weight of each of `times` (s): [`weight_at`] with the `measured` events (the stream
+/// `drum_stream` names, as picked) of the first `nf` fine frames and that stream's pick `gap`. All
+/// 1 where the song's weight is 1.
+pub fn weight_curve(
+    f: &Front,
+    nf: usize,
+    w_song: f64,
+    measured: &[[f64; 2]],
+    gap: f64,
+    times: &[f64],
+    p: &Params,
+) -> Vec<f64> {
+    if w_song >= 1.0 || nf == 0 {
+        return vec![1.0; times.len()];
+    }
+    let shares = window_shares(f, nf, MEASURE_BAND, measured, gap);
+    times
+        .iter()
+        .map(|&t| weight_at(t, w_song, measured, &shares, p))
+        .collect()
+}
+
 /// The phantom-drum relabel, after `pick`. The weight of an event of `low`, `mid` or `high` is
 /// the larger of the song's `w_song` and the window's: the drum weight of the median windowed
 /// mid-band share at the `measured` events (the stream `drum_stream` names) within
@@ -137,17 +175,7 @@ pub fn relabel(
         return s;
     }
     let shares = window_shares(f, nf, MEASURE_BAND, measured, gap);
-    let half = p.drum_window / 2.0;
-    let weight = |t: f64| {
-        let lo = measured.partition_point(|e| e[0] < t - half);
-        let hi = measured.partition_point(|e| e[0] <= t + half);
-        let w_window = if hi > lo {
-            drum_weight(median(&shares[lo..hi]), p)
-        } else {
-            0.0
-        };
-        w_song.max(w_window)
-    };
+    let weight = |t: f64| weight_at(t, w_song, measured, &shares, p);
     let keep = |e: &[f64; 2]| ((e[1] * weight(e[0])) as f32) >= p.pick_floor;
     let mut harmonic = s.harmonic;
     let mut mid = vec![];
