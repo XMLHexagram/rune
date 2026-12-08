@@ -92,6 +92,9 @@ pub struct SongPlan {
     pub cuts: Vec<PlanCut>,
     pub looks: Vec<PlanLook>,
     pub moments: Vec<PlanMoment>,
+    /// The song time of each hit the scene's bindings hear (the `hits` source), at the step it
+    /// was heard in: one entry per hit, so two in a step are two entries.
+    pub hits: Vec<f64>,
     /// The columns of the lab's catalogue over the song, when the planner was given one.
     pub series: Option<PlanSeries>,
 }
@@ -188,6 +191,8 @@ fn play(
         }
         let time = f64::from(frame) * STEP;
         let (decision, music) = decider.step_heard(chart, frame, seed, live(time), None, QUALITY);
+        plan.hits
+            .extend(std::iter::repeat_n(time, music.hits as usize));
         if let Some(recorder) = &mut recorder {
             // As the scene on screen counts it: a cut, or the first frame of a scene with a
             // director.
