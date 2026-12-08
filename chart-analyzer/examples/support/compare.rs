@@ -28,7 +28,8 @@
 //!    (use `eval ab` for the runtime gate).
 //!
 //! 4. **Event loss.** A track whose low + mid + high events per second in NEW are below
-//!    [`EVENT_LOSS_BELOW`] of BASE's loses its events. Every such track of a drum-tagged cell is a
+//!    [`EVENT_LOSS_BELOW`] of BASE's, or whose events per second in any one of the three streams
+//!    are, loses its events. Every such track of a drum-tagged cell is a
 //!    FAIL (a drum track must keep its onset streams); on a cell tagged `unknown` the tracks are
 //!    listed with a count and share per cell, no FAIL. Cells tagged without drums are meant to
 //!    lose events (phantom drums) and are not checked.
@@ -385,11 +386,18 @@ struct EventLoss {
 }
 
 impl EventLoss {
-    /// The loss of a pair of rows, when NEW has less than [`EVENT_LOSS_BELOW`] of BASE's events.
+    /// The loss of a pair of rows, when NEW has less than [`EVENT_LOSS_BELOW`] of BASE's events, in
+    /// total or in any one stream.
     fn of(base: &Value, new: &Value) -> Option<EventLoss> {
         let (b, n) = (stream_rates(base)?, stream_rates(new)?);
         let (sb, sn) = (b.iter().sum::<f64>(), n.iter().sum::<f64>());
-        (sb > 0.0 && sn < EVENT_LOSS_BELOW * sb).then(|| EventLoss {
+        let total = sb > 0.0 && sn < EVENT_LOSS_BELOW * sb;
+        // One stream alone may lose its events while the others keep the total up.
+        let one = b
+            .iter()
+            .zip(&n)
+            .any(|(&b, &n)| b > 0.0 && n < EVENT_LOSS_BELOW * b);
+        (total || one).then(|| EventLoss {
             cell: str_field(base, "cell").to_string(),
             audio: str_field(base, "audio").to_string(),
             base: b,
@@ -483,7 +491,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     if !lost_drum.is_empty() {
         let audio: Vec<String> = lost_drum.iter().map(|l| l.audio.clone()).collect();
         fails.push(format!(
-            "FAIL (drum cells): {} drum-tagged tracks kept less than {:.0} % of their low+mid+high events: {}",
+            "FAIL (drum cells): {} drum-tagged tracks kept less than {:.0} % of their low+mid+high events, or of one stream's events: {}",
             lost_drum.len(),
             100.0 * EVENT_LOSS_BELOW,
             listed(&audio)
@@ -824,8 +832,8 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     }
     if !lost_drum.is_empty() || !lost_unknown.is_empty() {
         out.push_str(&format!(
-            "\nTracks that kept less than {:.0} % of their low+mid+high events per second \
-             (events/s low/mid/high; `drum_weight` of the new chart). Drum-tagged: FAIL. \
+            "\nTracks that kept less than {:.0} % of their low+mid+high events per second, \
+             or of one stream's (events/s low/mid/high; `drum_weight` of the new chart). Drum-tagged: FAIL. \
              Unknown cells: listed only.\n\n| cell | track | base | new | drum_weight |\n|---|---|---|---|---|\n",
             100.0 * EVENT_LOSS_BELOW
         ));
@@ -964,6 +972,45 @@ mod tests {
             row("a.wav", "gtzan/rock", "yes", [2.2, 2.2, 1.1]),
         );
         assert!(pass);
+    }
+
+    #[test]
+    fn a_drum_track_that_loses_one_whole_stream_fails_though_the_total_holds() {
+        // The high stream drops from 4 to 1.5 events/s (37 %); the total goes from 10 to 7.5
+        // (75 %).
+        let base = row("d.wav", "gtzan/rock", "yes", [3.0, 3.0, 4.0]);
+        let (text, pass) = run(
+            "drum-one-stream",
+            base.clone(),
+            row("d.wav", "gtzan/rock", "yes", [3.0, 3.0, 1.5]),
+        );
+        assert!(!pass, "{text}");
+        assert!(
+            text.contains("FAIL (drum cells): 1 drum-tagged tracks"),
+            "{text}"
+        );
+        // A stream that was empty in BASE cannot lose anything; 55 % of a stream is kept.
+        let (_, pass) = run(
+            "drum-one-stream-kept",
+            row("d.wav", "gtzan/rock", "yes", [3.0, 0.0, 4.0]),
+            row("d.wav", "gtzan/rock", "yes", [3.0, 0.0, 2.2]),
+        );
+        assert!(pass);
+    }
+
+    #[test]
+    fn an_unknown_track_that_loses_one_stream_is_listed_and_passes() {
+        let base = row("e.wav", "gtzan/blues", "unknown", [3.0, 3.0, 4.0]);
+        let (text, pass) = run(
+            "unknown-one-stream",
+            base,
+            row("e.wav", "gtzan/blues", "unknown", [3.0, 3.0, 1.5]),
+        );
+        assert!(pass, "{text}");
+        assert!(
+            text.contains("| gtzan/blues | e.wav | 3.00/3.00/4.00 | 3.00/3.00/1.50 |"),
+            "{text}"
+        );
     }
 
     #[test]

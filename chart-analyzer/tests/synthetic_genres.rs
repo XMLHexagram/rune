@@ -689,27 +689,39 @@ fn mixed_track_gets_one_tempo_and_one_section() {
     );
 }
 
-/// The mean of a curve sampled every `hop` seconds over `t0..t1`.
-/// A piano intro (0 to 15 s, 72 bpm) and then the piano with drums (15 to 23.5 s, 100 bpm): drums
-/// in 35 % of the song, 24 s long. The limit of a song-level drum weight.
+/// A piano intro (0 to 15 s) and then the piano with drums (15 to 23.5 s, 100 bpm): drums in 35 %
+/// of the song, 24 s long. The intro is the single melodic line of `note_rate_steps` (2 notes a
+/// second), which reads as a solo piano (w near 0 on its own). The limit of a song-level drum
+/// weight. Returns the read and the time the drums come in.
 fn piano_then_drums() -> (Read, f64) {
     let secs = 24.0;
     let mut rng = Lcg(31);
     let mut x = samples(secs);
-    let mut beats = grid(0.5, 60.0 / 72.0, 15.0);
-    let intro = beats.len();
+    let scale = [60., 62., 64., 65., 67., 69., 71., 72.];
+    let mut notes: Vec<Note> = vec![];
+    let (mut t, mut k) = (0.3, 0usize);
+    while t < 14.5 {
+        notes.push(Note {
+            t,
+            midi: scale[(k * 3) % 8],
+            vel: 0.3,
+            dur: 0.4,
+        });
+        t += 0.5 + 0.01 * rng.next();
+        k += 1;
+    }
     let kit: Vec<f64> = (0..14)
         .map(|k| 15.2 + 0.6 * k as f64)
         .filter(|&t| t < secs - 0.5)
         .collect();
-    beats.extend(&kit);
-    let notes = piano_score(&beats, &mut rng, true);
+    notes.extend(piano_score(&kit, &mut rng, true));
     render(&mut x, &notes, PIANO, &mut rng);
     drums(&mut x, &kit);
-    let r = read("piano_then_drums", &x, 0.8, &beats, &onsets_of(&notes));
-    (r, intro as f64)
+    let r = read("piano_then_drums", &x, 0.8, &kit, &onsets_of(&notes));
+    (r, 15.0)
 }
 
+/// The mean of a curve sampled every `hop` seconds over `t0..t1`.
 fn curve_mean(curve: &[f64], hop: f64, t0: f64, t1: f64) -> f64 {
     let (a, b) = ((t0 / hop) as usize, ((t1 / hop) as usize).min(curve.len()));
     metrics::mean(&curve[a.min(b)..b]).unwrap_or(0.0)
@@ -931,8 +943,7 @@ fn drum_weight_reads_one_on_the_dry_pianos_and_the_pad() {
 
 #[test]
 fn a_piano_intro_then_drums_gets_one_weight_for_the_whole_song() {
-    // Reported, not asserted as a fix: the weight is per song, so the phantom drums of the
-    // intro are weighted as the drums of the end are. The rates are per second of the section.
+    // Reported: the weight is per song, so the drums of the end are weighted as the intro is. The rates are per second of the section.
     let (r, _) = piano_then_drums();
     let s = &r.chart.streams;
     let report = |name: &str, t0: f64, t1: f64| {
@@ -946,5 +957,7 @@ fn a_piano_intro_then_drums_gets_one_weight_for_the_whole_song() {
     };
     report("intro", 0.0, 15.0);
     report("drums", 15.0, 23.5);
-    assert!((0.0..=1.0).contains(&r.chart.drum_weight));
+    // The limit: the intro reads w = 0, and the song has one weight, so the drums at the end
+    // (35 % of it) get w = 0 too (the median over the song's low-stream events is the intro's).
+    assert!(r.chart.drum_weight < 0.1, "w {}", r.chart.drum_weight);
 }

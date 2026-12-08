@@ -18,8 +18,9 @@ use std::path::Path;
 use chart_analyzer::Params;
 
 /// The files whose constants the ledger covers.
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     "back.rs",
+    "drum.rs",
     "tempo.rs",
     "sections.rs",
     "streams.rs",

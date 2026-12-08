@@ -106,6 +106,9 @@ pub struct Rhythm {
     pub odfs: Odfs,
     /// The song's drum weight, 0 to 1 (see `drum`).
     pub drum_weight: f64,
+    /// The events of the stream the drum measure read (`Params::drum_stream`: low or mid), as
+    /// picked: the chart's events of that stream.
+    pub measured: Vec<[f64; 2]>,
     /// The onset strength for the beat.
     pub odf: Vec<f64>,
     pub song_feel: f64,
@@ -325,10 +328,14 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
         (&odfs.mid, params.pick_gaps[1]),
     ][params.drum_stream.min(1)];
     // A prefix without a frame has no measure: its chart is the empty one, with the default weight.
+    let events = if nf == 0 {
+        vec![]
+    } else {
+        pick(measured, gap, params)
+    };
     let w_song = if nf == 0 {
         1.0
     } else {
-        let events = pick(measured, gap, params);
         drum_weight(song_measure(f, nf, &events, gap), params)
     };
     let odf = onset_strength(f, nf, params);
@@ -337,6 +344,7 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
     let mut r = Rhythm {
         odfs,
         drum_weight: w_song,
+        measured: events,
         odf,
         song_feel: 0.0,
         feels: vec![],
@@ -515,8 +523,16 @@ fn back_impl(
 
     let [low, mid, high, harmonic] =
         [&r.odfs.low, &r.odfs.mid, &r.odfs.high, &r.odfs.harmonic].map(|odf| odf.as_slice());
-    chart.streams.low.events = pick(low, params.pick_gaps[0], params);
-    chart.streams.mid.events = pick(mid, params.pick_gaps[1], params);
+    // The stream the drum measure read was picked already (`rhythm`).
+    let picked = |stream: usize, odf: &[f64]| {
+        if params.drum_stream.min(1) == stream {
+            r.measured.clone()
+        } else {
+            pick(odf, params.pick_gaps[stream], params)
+        }
+    };
+    chart.streams.low.events = picked(0, low);
+    chart.streams.mid.events = picked(1, mid);
     chart.streams.high.events = pick(high, params.pick_gaps[2], params);
     chart.streams.harmonic.events = pick(harmonic, params.pick_gaps[3], params);
     chart.streams.phrase.events = phrase_starts(&stack, &r.ctimes, &r.loud01, params);
