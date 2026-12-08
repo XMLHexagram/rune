@@ -23,6 +23,14 @@ pub struct Chart {
     pub streams: Streams,
     pub lead: Vec<LeadSpan>,
     pub curves: Curves,
+    /// How much the song sounds like it has drums, 0 to 1: the drum weight that the analysis
+    /// gives the percussive streams. 1 in a chart made before it was measured.
+    #[serde(default = "full_weight")]
+    pub drum_weight: f64,
+}
+
+fn full_weight() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -32,6 +40,11 @@ pub struct Tempo {
     pub confidence: f64,
     /// How fast the whole song sounds, Hz.
     pub feel: f64,
+    /// The octave of the motion against the beat grid: the scene moves at `bpm * 2^motion_octave`.
+    /// 1 where the grid took the slower of two octaves that fit about as well, so that the
+    /// motion keeps the faster one; 0 otherwise, and in a chart made before it was measured.
+    #[serde(default)]
+    pub motion_octave: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -113,6 +126,7 @@ impl Chart {
                 bpm: 0.0,
                 confidence: 0.0,
                 feel: 0.0,
+                motion_octave: 0,
             },
             beats: vec![],
             meter: Meter {
@@ -136,6 +150,7 @@ impl Chart {
                 beat_conf: vec![],
                 feel: vec![],
             },
+            drum_weight: 1.0,
         }
     }
 }

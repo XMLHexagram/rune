@@ -332,6 +332,7 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
             bpm: 0.0,
             confidence: 0.0,
             feel: 0.0,
+            motion_octave: 0,
         },
         beats_t: vec![],
         loud01,
@@ -379,6 +380,7 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
         bpm: 0.0,
         confidence: round_to(r.song_pulse, 2),
         feel: round_to(r.song_feel, 2),
+        motion_octave: 0,
     };
     if r.song_pulse >= params.min_pulse {
         let km: Vec<f64> = r
