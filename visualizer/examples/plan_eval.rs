@@ -1356,6 +1356,30 @@ struct Comparison {
     /// Tracks that fail the tempo gate: grid beats unchanged and the `tempo` series not
     /// identical, or grid beats changed and the series off by more than 4 % and its octaves.
     tempo_fails: usize,
+    /// Tracks that fail the `beat_tempo` gate: the grid's bpm unchanged (within 0.5 %) and the
+    /// `beat_tempo` series not identical to the base's.
+    beat_fails: usize,
+}
+
+/// The tempo the analysis gave a chart file (`tempo.bpm`): the grid's own bpm.
+fn grid_bpm(path: &Path) -> Result<f64> {
+    let value: Value = serde_json::from_str(
+        &fs::read_to_string(path).with_context(|| path.display().to_string())?,
+    )?;
+    value["tempo"]["bpm"]
+        .as_f64()
+        .with_context(|| format!("{} has no tempo.bpm", path.display()))
+}
+
+/// How far two grid bpms may differ, as a share, for the grid to count as unmoved.
+const GRID_SAME_SHARE: f64 = 0.005;
+
+/// Whether the `beat_tempo` gate holds: where the grid did not move (the two bpms agree within
+/// [`GRID_SAME_SHARE`]) the series must be identical to the base's (`difference` is none); where
+/// it moved the series follows the new grid, and is reported but not gated.
+fn beat_tempo_gate(base_bpm: f64, new_bpm: f64, difference: Option<f64>) -> bool {
+    let moved = (base_bpm - new_bpm).abs() > GRID_SAME_SHARE * base_bpm.abs().max(new_bpm.abs());
+    moved || difference.is_none()
 }
 
 /// The times of the beats of an analyzer chart file (`beats[].t`).
@@ -1421,6 +1445,8 @@ fn compare_runs(
         /// The same for `beat_tempo`, against the base's `beat_tempo`, or its `tempo` where the
         /// base was made before the two were split (then they were one).
         beat_tempo: Option<f64>,
+        /// Whether the `beat_tempo` gate holds.
+        beat_ok: bool,
         /// Whether the grid beats of the two charts are the same.
         grid_same: bool,
         /// Whether the tempo gate holds, and whether it needed an octave.
@@ -1460,6 +1486,11 @@ fn compare_runs(
             ),
             _ => (Some(f64::INFINITY), Some(f64::INFINITY), None),
         };
+        let beat_ok = beat_tempo_gate(
+            grid_bpm(&charts.0.join(format!("{key}.json")))?,
+            grid_bpm(&charts.1.join(format!("{key}.json")))?,
+            beat_tempo,
+        );
         let grid_same = grid_beats(&charts.0.join(format!("{key}.json")))?
             == grid_beats(&charts.1.join(format!("{key}.json")))?;
         let within = match (series(base), series(new)) {
@@ -1479,6 +1510,7 @@ fn compare_runs(
             key: key.clone(),
             tempo,
             beat_tempo,
+            beat_ok,
             grid_same,
             tempo_ok,
             octave,
@@ -1499,6 +1531,7 @@ fn compare_runs(
         cells.entry(&pair.cell).or_default().push(pair);
     }
     let differs: Vec<&Pair> = pairs.iter().filter(|p| !p.tempo_ok).collect();
+    let beat_differs: Vec<&Pair> = pairs.iter().filter(|p| !p.beat_ok).collect();
     let (same_grid, changed_grid): (Vec<&Pair>, Vec<&Pair>) =
         pairs.iter().partition(|p| p.grid_same);
     let mut md = format!(
@@ -1507,7 +1540,8 @@ fn compare_runs(
          - tracks paired: {}; missing or failed in the new run: {}; tracks that fail the tempo gate: {}.\n\
          - **Tempo gate (plan-v4 section 7.2).** Grid beats unchanged (same beat times in the two charts): {} tracks, `tempo` identical in {}. \
          Grid beats changed: {} tracks, `tempo` within 4 % of the base (Acc1) in {} of them, of which {} only up to an octave (x2, x4, /2, /4).\n\
-         - **`beat_tempo`** (the length of a beat; against the base's `beat_tempo`, or its `tempo` where it has none): identical in {} of {} tracks with the grid beats unchanged, and in {} of {} tracks in all.\n\n",
+         - **`beat_tempo`** (the length of a beat; against the base's `beat_tempo`, or its `tempo` where it has none): identical in {} of {} tracks with the grid beats unchanged, and in {} of {} tracks in all. \
+         Gate: where the grid's bpm is unchanged (within 0.5 %) the series must be identical; where it moved it is reported, not gated. Tracks that fail it: {}.\n\n",
         base.display(),
         new.display(),
         split.map_or(String::new(), |s| format!(", split {s}")),
@@ -1526,6 +1560,7 @@ fn compare_runs(
         same_grid.len(),
         pairs.iter().filter(|p| p.beat_tempo.is_none()).count(),
         pairs.len(),
+        beat_differs.len(),
     );
     md += &format!(
         "| cell | n | grid same: tempo identical | grid changed: tempo ok | tempo max rel diff | KS(hit) mean | {} |\n|---|---:|---:|---:|---:|---:|{}\n",
@@ -1588,6 +1623,17 @@ fn compare_runs(
         };
         md += &format!("- {} ({}), {grid}: {how}\n", p.key, p.cell);
     }
+    md += "\n## Tracks that fail the `beat_tempo` gate\n\n";
+    if beat_differs.is_empty() {
+        md += "None.\n";
+    }
+    for p in beat_differs.iter().take(200) {
+        let how = match p.beat_tempo {
+            Some(v) if v.is_finite() => format!("max rel diff {v:.4}"),
+            _ => "different shape or no series".to_string(),
+        };
+        md += &format!("- {} ({}), grid bpm unchanged: {how}\n", p.key, p.cell);
+    }
     md += "\n## Missing or failed in the new run\n\n";
     if missing.is_empty() {
         md += "None.\n";
@@ -1599,6 +1645,7 @@ fn compare_runs(
         md,
         missing: missing.len(),
         tempo_fails: differs.len(),
+        beat_fails: beat_differs.len(),
     })
 }
 
@@ -1649,6 +1696,12 @@ fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
         bail!(
             "{} tracks fail the tempo gate (see the report)",
             result.tempo_fails
+        );
+    }
+    if result.beat_fails > 0 {
+        bail!(
+            "{} tracks fail the beat_tempo gate (see the report)",
+            result.beat_fails
         );
     }
     Ok(())
@@ -2412,7 +2465,47 @@ mod tests {
         assert!(num(row, &["hits_max_per_s"]).unwrap() >= 2.0);
 
         let same = compare_runs(&base, &base, None, (&base_charts, &base_charts)).unwrap();
-        assert_eq!((same.missing, same.tempo_fails), (0, 0), "{}", same.md);
+        assert_eq!(
+            (same.missing, same.tempo_fails, same.beat_fails),
+            (0, 0, 0),
+            "{}",
+            same.md
+        );
+
+        // Two tracks in a new run against the same charts, so the grid's bpm is unchanged. The
+        // `beat_tempo` of one moved and the other's did not: the first fails the gate.
+        let moved = dir.join("moved");
+        fs::create_dir_all(moved.join("series")).unwrap();
+        for file in ["plan.jsonl", "plan.md"] {
+            fs::copy(base.join(file), moved.join(file)).unwrap();
+        }
+        let steady_key = format!("{:016x}", fnv1a(b"/a/steady.wav"));
+        for entry in fs::read_dir(base.join("series")).unwrap() {
+            let path = entry.unwrap().path();
+            let mut series = read_series(&path).unwrap();
+            if path.file_stem().unwrap().to_str() == Some(steady_key.as_str()) {
+                series.get_mut("beat_tempo").unwrap()[40] += 1.0;
+            }
+            let kept: Vec<(&str, Vec<f32>)> = series
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
+            write_series(&moved.join("series").join(path.file_name().unwrap()), &kept).unwrap();
+        }
+        let failed = compare_runs(&base, &moved, None, (&base_charts, &base_charts)).unwrap();
+        assert_eq!(
+            (failed.tempo_fails, failed.beat_fails),
+            (0, 1),
+            "{}",
+            failed.md
+        );
+        assert!(failed.md.contains(&steady_key), "{}", failed.md);
+        // The gate itself: moved only past 0.5 %, and only a changed series fails.
+        assert!(beat_tempo_gate(120.0, 120.0, None));
+        assert!(!beat_tempo_gate(120.0, 120.0, Some(0.01)));
+        assert!(!beat_tempo_gate(120.0, 120.5, Some(0.01)));
+        assert!(beat_tempo_gate(120.0, 100.0, Some(0.2)));
+        assert!(!beat_tempo_gate(0.0, 0.0, Some(f64::INFINITY)));
         assert!(same.md.contains("| c | 2 | 2/2 | 0/0 |"), "{}", same.md);
         // The beat's tempo is told too: identical in a run against itself.
         assert!(
@@ -2424,6 +2517,7 @@ mod tests {
         // A chart with a slower beat: the grid changed and the tempo is not an octave of the base's.
         let mut changed = steady.clone();
         changed.beats.iter_mut().for_each(|b| b.t *= 1.25);
+        changed.tempo.bpm /= 1.25;
         let new = run_in(
             &dir,
             "new",
@@ -2433,6 +2527,8 @@ mod tests {
         let new_charts = dir.join("new-charts");
         let found = compare_runs(&base, &new, None, (&base_charts, &new_charts)).unwrap();
         assert_eq!((found.missing, found.tempo_fails), (0, 1), "{}", found.md);
+        // The grid moved, so its `beat_tempo` follows it and is reported, not gated.
+        assert_eq!(found.beat_fails, 0, "{}", found.md);
         assert!(
             found.md.contains("Grid beats changed: 1 tracks"),
             "{}",
@@ -2442,6 +2538,7 @@ mod tests {
         // Half the tempo is an octave of the base's: the gate holds, and says it needed one.
         let mut slow = steady.clone();
         slow.beats.iter_mut().for_each(|b| b.t *= 2.0);
+        slow.tempo.bpm /= 2.0;
         let octave = run_in(
             &dir,
             "octave",
@@ -2450,7 +2547,7 @@ mod tests {
         );
         let octave_charts = dir.join("octave-charts");
         let held = compare_runs(&base, &octave, None, (&base_charts, &octave_charts)).unwrap();
-        assert_eq!(held.tempo_fails, 0, "{}", held.md);
+        assert_eq!((held.tempo_fails, held.beat_fails), (0, 0), "{}", held.md);
         assert!(
             held.md.contains("of which 1 only up to an octave"),
             "{}",
