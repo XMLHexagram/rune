@@ -67,6 +67,7 @@ const IN_AUDIBLE: usize = 14;
 const IN_CUE_IN: usize = 15;
 const IN_BRIGHT: usize = 16;
 const IN_BASS_SWELL: usize = 17;
+const IN_BEAT_PACE: usize = 18;
 
 // Params order from neon-street/scene.toml (53 params -> 55 floats).
 const P_CRUISE: usize = 0;
@@ -726,7 +727,7 @@ impl NeonStreetState {
         let audible = i_at(ctx.inputs, IN_AUDIBLE);
         let pace = i_at(ctx.inputs, IN_PACE).max(1e-3);
         let heard = beat > 0.5 && audible > 0.3;
-        let beat_s = 0.667 / pace;
+        let beat_s = 0.667 / i_at(ctx.inputs, IN_BEAT_PACE).max(1e-3);
         if heard {
             self.changes += audible;
             self.ring_gap = (t - self.ring_time).min(2.0);

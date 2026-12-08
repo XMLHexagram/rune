@@ -251,6 +251,12 @@ id = "bass_swell"
 label = "The bass's swell round the usual brightness (0 at an average bass)"
 range = [-1.0, 1.0]
 
+[[input]]
+id = "beat_pace"
+label = "How long a beat is against 90 bpm (`beat_tempo`, 0.4 to 2 times)"
+range = [0.4, 2.0]
+rest = 1.0
+
 [[bind]]
 target = "beat"
 source = "hits"
@@ -326,6 +332,13 @@ when = { clamp = false, to = [0.0, 1.0] }
 [[bind]]
 target = "pace"
 source = "tempo"
+how = "follow"
+when = { from = [36.0, 180.0] }
+
+# The same for the length of a beat, for the sway's and the scroll's lockouts (durations).
+[[bind]]
+target = "beat_pace"
+source = "beat_tempo"
 how = "follow"
 when = { from = [36.0, 180.0] }
 

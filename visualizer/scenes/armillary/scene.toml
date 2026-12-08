@@ -122,9 +122,9 @@ saturation = 1.1
 # are their rates, the angles' constants are folded in), times how much is heard, so that they
 # stop in silence. The raw numbers the scene keeps, because its shaders need the number itself:
 # `energy` (the accent's strength, the planet's size, a bar's nudge, the light of the rings and the
-# shapes), `audible` (the phase and the gate of every discrete move), `pace_tempo` (the beat's tempo,
-# `beat_tempo`: the length of a beat in seconds, for the fades and the counted beats), `core_bass` (the planet's swell with the
-# bass) and `followed`.
+# shapes), `audible` (the phase and the gate of every discrete move), `beat_tempo` (the grid's
+# tempo: the length of a beat in seconds, for the fades and the counted beats), `core_bass` (the
+# planet's swell with the bass) and `followed`.
 
 # How much is heard, eased over half a second so that whatever goes by it slows with a song's own
 # fade, so everything that moves stills in silence. The paces below, the scene's
@@ -183,7 +183,7 @@ range = [0, 1.5]
 
 [[input]]
 id = "pace_tempo"
-label = "The length of a beat (`beat_tempo`), held at 40 or more"
+label = "The tempo, held at 40 or more"
 range = [40, 1000]
 
 [[input]]
@@ -212,11 +212,6 @@ label = "The camera's drift, summed (starting anew with each shot)"
 range = [0, 1000000]
 
 [[input]]
-id = "speed_tempo"
-label = "The motion speed (`tempo`), held at 40 or more"
-range = [40, 1000]
-
-[[input]]
 id = "heard_tempo"
 label = "The tempo, held at 40 or more, slowing with a fade and nil in silence"
 range = [0, 1000]
@@ -225,6 +220,12 @@ range = [0, 1000]
 id = "planet_turn"
 label = "The planet's turn, summed (radians: a turn in 24 beats)"
 range = [0, 1000000]
+
+# Appended, so that the shaders' indices (`rvReadInput(15.0)` is `planet_turn`) stay.
+[[input]]
+id = "beat_tempo"
+label = "The length of a beat (`beat_tempo`), held at 40 or more"
+range = [40, 1000]
 
 # How much is heard.
 [[bind]]
@@ -279,14 +280,14 @@ when = { from = [1.0, 2.5], to = [0.0, 1.5] }
 
 [[bind]]
 target = "pace_tempo"
-source = "beat_tempo"
+source = "tempo"
 how = "follow"
 when = { from = [40.0, 1000.0], to = [40.0, 1000.0] }
 
-# The motion's tempo, which the planet's turn is a speed of (`tempo`, not the grid's beat).
+# The grid's tempo, which a beat's length is read from (the motion's `tempo` is a speed).
 [[bind]]
-target = "speed_tempo"
-source = "tempo"
+target = "beat_tempo"
+source = "beat_tempo"
 how = "follow"
 when = { from = [40.0, 1000.0], to = [40.0, 1000.0] }
 
@@ -324,7 +325,7 @@ when = { per = "second", mul = "input:audible", rate = { param = "drift" }, rese
 # tempo to multiply by).
 [[bind]]
 target = "heard_tempo"
-source = "input:speed_tempo"
+source = "input:pace_tempo"
 how = "follow"
 when = { clamp = false, mul = "input:audible", to = [0.0, 1.0] }
 

@@ -41,7 +41,7 @@ analyzer's value, which is `none`.
 above `FOLLOWED`, `beat_tempo` is the grid's tempo, and these files turn beats into seconds with
 `60 / beat_tempo`: `switching.rs:46`, `course.rs:188`, `scene/director.rs:846`, `:892` and `:989`,
 `bind/runtime.rs:594` and `:864`, `bind/eval.rs:1250` and `:1260`, and the built-in scenes whose
-`tempo` input reads `beat_tempo` (Emoji Tunnel, Neon Street, Paperclip and Torii Sea), Armillary's `pace_tempo` (its fades and counted beats) and CRT Wall's `beat_pace` (the least gap between steps). Their rows say
+`tempo` input reads `beat_tempo` (Emoji Tunnel, Neon Street, Paperclip and Torii Sea), Armillary's `beat_tempo` (its fades and counted beats) CRT Wall's `beat_pace` (the least gap between steps), Growth's `beat_tempo` (the lockout between ticks) and Neon Street's `beat_pace` (the sway and scroll lockouts). Their rows say
 "Uses `beat_tempo` as a beat length". Where `motion_octave` is 0 the two are equal.
 
 ## Constants (analysis to signal)

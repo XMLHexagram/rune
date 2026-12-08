@@ -62,7 +62,8 @@ pub fn find(name: &str) -> Option<Builtin> {
 mod tests {
     use super::*;
     use crate::engine::DEFAULT_PRESET_NAME;
-    use std::str;
+    use std::path::Path;
+    use std::{fs, str};
 
     #[test]
     fn every_scene_folder_is_a_scene_with_its_files() {
@@ -215,6 +216,109 @@ mod tests {
             reads.is_empty(),
             "bind these to inputs instead:\n{}",
             reads.join("\n")
+        );
+    }
+    /// The inputs the Flutter shaders read by index (`rvReadInput(N)` in `lib/shaders/visualizer`):
+    /// the scene folder, the shader file, the index and the id of the input at that index. A scene
+    /// whose inputs are reordered, or an input put in before one a shader reads, moves what the
+    /// shader reads without a word, so each index is pinned here. A new input goes at the end of a
+    /// scene's list (the manifest only refuses an `input:` source declared after its target, so
+    /// a bind that reads another input needs that one first: bind the source directly instead).
+    const SHADER_INPUTS: &[(&str, &str, usize, &str)] = &[
+        ("armillary", "armillary_body.glsl", 1, "energy"),
+        ("armillary", "armillary_body.glsl", 15, "planet_turn"),
+        ("crt-wall", "crt_wall_view_body.glsl", 6, "energy"),
+        ("emoji-tunnel", "emoji_tunnel_body.glsl", 4, "energy"),
+        ("neon-street", "neon_street_street_body.glsl", 4, "rewrites"),
+        ("neon-street", "neon_street_street_body.glsl", 6, "section"),
+        ("neon-street", "neon_street_street_body.glsl", 14, "audible"),
+        ("neon-street", "neon_street_street_body.glsl", 16, "bright"),
+        (
+            "neon-street",
+            "neon_street_street_body.glsl",
+            17,
+            "bass_swell",
+        ),
+        ("torii-sea", "torii_sea_body.glsl", 21, "band_low"),
+        ("torii-sea", "torii_sea_body.glsl", 22, "band_mid"),
+        ("torii-sea", "torii_sea_body.glsl", 23, "band_high"),
+        ("torii-sea", "torii_sea_body.glsl", 25, "energy"),
+    ];
+
+    /// The ids of the `[[input]]`s of a scene's manifest, in order.
+    fn input_ids(manifest: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut lines = manifest.lines();
+        while let Some(line) = lines.next() {
+            if line.trim() == "[[input]]" {
+                for next in lines.by_ref() {
+                    if let Some(id) = next.trim().strip_prefix("id = ") {
+                        ids.push(id.trim_matches('"').to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// The numbers read as `rvReadInput(<number>)` in `source`.
+    fn shader_input_reads(source: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (at, _) in source.match_indices("rvReadInput(") {
+            let rest = &source[at + "rvReadInput(".len()..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let after = &rest[digits.len()..];
+            if !digits.is_empty() && (after.starts_with(".0)") || after.starts_with(')')) {
+                found.push(digits.parse().unwrap());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_shaders_read_the_inputs_they_mean_by_index() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (scene, file, index, id) in SHADER_INPUTS {
+            let manifest =
+                fs::read_to_string(root.join("scenes").join(scene).join("scene.toml")).unwrap();
+            assert_eq!(
+                input_ids(&manifest).get(*index).map(String::as_str),
+                Some(*id),
+                "{file} reads input {index} of {scene}, which is no longer {id:?}: move the \
+                 index in the shader (and here) or put the new input at the end"
+            );
+        }
+        // Every literal index a shader reads is pinned above, so a new read has to be listed.
+        let shaders = root.join("../lib/shaders/visualizer");
+        let mut files: Vec<_> = fs::read_dir(&shaders)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "glsl" || e == "frag"))
+            .collect();
+        files.sort();
+        for path in files {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            for index in shader_input_reads(&fs::read_to_string(&path).unwrap()) {
+                assert!(
+                    SHADER_INPUTS
+                        .iter()
+                        .any(|(_, file, i, _)| *file == name && *i == index),
+                    "{name} reads input {index}, which `SHADER_INPUTS` does not pin"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scan_of_shader_input_reads_takes_the_literal_indices() {
+        let source = "a(rvReadInput(15.0)); b = rvReadInput(IN_ENERGY) + rvReadInput(4.0) + rvReadInput(x + 1);\n#define rvReadInput(idx) 0";
+        assert_eq!(shader_input_reads(source), [15, 4]);
+        assert_eq!(
+            input_ids(
+                "[[input]]\nid = \"a\"\nrange = [0, 1]\n\n[[input]]\nlabel = \"x\"\nid = \"b\"\n"
+            ),
+            ["a", "b"]
         );
     }
 }

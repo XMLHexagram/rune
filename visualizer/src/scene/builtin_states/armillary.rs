@@ -143,7 +143,7 @@ const IN_FOLLOWED: usize = 4;
 const IN_KICK: usize = 5;
 const IN_SECTION: usize = 6;
 const IN_CORE_BASS: usize = 7;
-const IN_PACE_TEMPO: usize = 8;
+const IN_BEAT_TEMPO: usize = 16;
 const IN_SPIN: usize = 12;
 const IN_CAM_DRIFT: usize = 13;
 
@@ -742,7 +742,7 @@ impl ArmillaryState {
             self.beat_age = 1000.0;
         }
 
-        let beat_time = 60.0 / inp(ctx, IN_PACE_TEMPO).max(40.0);
+        let beat_time = 60.0 / inp(ctx, IN_BEAT_TEMPO).max(40.0);
         let lp = if ctx.look.prev == 1 {
             1.0 - ctx.look.mix
         } else {
