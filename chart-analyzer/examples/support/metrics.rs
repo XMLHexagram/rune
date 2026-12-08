@@ -510,6 +510,18 @@ pub fn boundary_pr(estimated: &[f64], truth: &[f64], tolerance: f64) -> Option<(
     Some((p, r))
 }
 
+/// [`boundary_pr`] at +-2 s on the section starts as `evaluate.py` takes them: only those between
+/// 1 s and 1 s before the end of the `duration` (s) long song.
+pub fn section_scores(estimated: &[f64], truth: &[f64], duration: f64) -> Option<(f64, f64)> {
+    let inner = |v: &[f64]| -> Vec<f64> {
+        v.iter()
+            .copied()
+            .filter(|&x| x > 1.0 && x < duration - 1.0)
+            .collect()
+    };
+    boundary_pr(&inner(estimated), &inner(truth), 2.0)
+}
+
 /// Changes of the lead stream per minute: the spans of `lead` whose stream differs from the one
 /// before, over the duration (s). 0 for a song of no length.
 pub fn lead_switches_per_minute(lead: &[Option<&str>], duration: f64) -> f64 {
@@ -768,6 +780,14 @@ mod tests {
         );
         assert_eq!(boundary_pr(&[], &[10.0], 2.0), Some((0.0, 0.0)));
         assert_eq!(boundary_pr(&[10.0], &[], 2.0), None);
+        // The starts at 0 and in the last second are no boundaries; a rubato piece has true ones
+        // and no beats to score.
+        assert_eq!(
+            section_scores(&[0.0, 10.5, 59.5], &[0.0, 10.0, 59.8], 60.0),
+            Some((1.0, 1.0))
+        );
+        assert_eq!(section_scores(&[], &[0.0, 10.0], 60.0), Some((0.0, 0.0)));
+        assert_eq!(section_scores(&[10.0], &[0.0, 59.5], 60.0), None);
         let lead = [
             None,
             Some("harmonic"),

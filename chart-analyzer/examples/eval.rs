@@ -5,7 +5,8 @@
 //!      [--subset dev|test|all] [--workers N] [--limit N] [--resume]
 //! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
-//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--out FILE]
+//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
+//!                       [--out FILE] [--no-charts]
 //! ```
 //!
 //! It writes `DIR/tracks.jsonl` (one row per track, as each finishes), `DIR/summary.json` and
@@ -119,6 +120,14 @@ fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> 
                 _ => unreachable!(),
             };
             row.insert("n_beats_truth".into(), json!(truth.beats.len()));
+            // Before the early return: a rubato piece has true sections and no beats to score.
+            let est_starts: Vec<f64> = chart.sections.iter().map(|x| x.start).collect();
+            if let Some((p, r)) =
+                metrics::section_scores(&est_starts, &truth.sections, chart.duration)
+            {
+                row.insert("section_p".into(), json!(p));
+                row.insert("section_r".into(), json!(r));
+            }
             if truth.beats.len() < 2 {
                 return Ok(());
             }
@@ -171,22 +180,6 @@ fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> 
                     "down_f".into(),
                     json!(metrics::beat_f(&truth.downbeats, &est_down)),
                 );
-            }
-            if !truth.sections.is_empty() {
-                // As the prototype's evaluate.py: starts between 1 s and 1 s before the end.
-                let inner = |v: &[f64]| -> Vec<f64> {
-                    v.iter()
-                        .copied()
-                        .filter(|&x| x > 1.0 && x < chart.duration - 1.0)
-                        .collect()
-                };
-                let est: Vec<f64> = chart.sections.iter().map(|x| x.start).collect();
-                if let Some((p, r)) =
-                    metrics::boundary_pr(&inner(&est), &inner(&truth.sections), 2.0)
-                {
-                    row.insert("section_p".into(), json!(p));
-                    row.insert("section_r".into(), json!(r));
-                }
             }
             let hits = metrics::beat_hits(&refs, &est_beats);
             let conf: Vec<f64> = chart.beats.iter().map(|b| b.confidence).collect();
@@ -828,13 +821,18 @@ fn main() -> Result<()> {
     }
     // Names are checked before anything runs: an unknown one is an error, not a silent default.
     let base = params_set::with_sets(&a.sets)?;
+    base.validate().context("--set gives an invalid Params")?;
     let sweep: Option<(String, Vec<String>)> = match &a.sweep {
         None => None,
         Some(s) => {
             let (name, values) = params_set::split_assignment(s)?;
             let values: Vec<String> = values.split(',').map(str::to_string).collect();
             for v in &values {
-                params_set::set(&mut base.clone(), name, v)?;
+                let mut point = base.clone();
+                params_set::set(&mut point, name, v)?;
+                point
+                    .validate()
+                    .with_context(|| format!("--sweep {name}={v} gives an invalid Params"))?;
             }
             Some((name.to_string(), values))
         }

@@ -3,16 +3,19 @@
 //! (and the exit code says the same).
 //!
 //! ```text
-//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all]
+//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
 //!                       [--out FILE] [--no-charts]
 //! ```
 //!
 //! What it checks (a FAIL line each, per cell where it applies; cells are the gating cells: a
 //! sub-cell such as an ASAP composer, and the `*dataset` / `*all` roll-ups, are reported only):
 //!
-//! 1. **Integrity.** Tracks of BASE that are missing in NEW, that failed in NEW, or that got no
-//!    beat in NEW while BASE had some: each count above 0 is a FAIL, and the tracks are listed.
-//!    (A track that drops out of the pairing would otherwise raise the means by leaving.)
+//! 1. **Integrity.** Tracks of BASE that are missing in NEW or that failed in NEW: each count
+//!    above 0 is a FAIL, and the tracks are listed. (A track that drops out of the pairing would
+//!    otherwise raise the means by leaving.) A track of a drum-tagged cell that got no beat in NEW
+//!    while BASE had some is a FAIL too. On other cells that is no FAIL (stages 1b and 2 are meant
+//!    to take false beats off pads and free rhythm) but is listed, per cell, with the tracks.
+//!    `--subset` defaults to `test` (acceptance is read on test; sweeps read dev).
 //! 2. **Drum cells** (cells tagged with drums, [`DRUM_CELL_RULES`]): the tempo class is the same
 //!    on every track, the beat agreement (beat F of the new beats against BASE's beats, from
 //!    `--dump-charts`) is at least 0.98 on every track, and the lower bound of the paired
@@ -41,6 +44,16 @@ use super::{
     sum_bins,
 };
 
+/// Where a metric gates (it is reported everywhere).
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    All,
+    /// Cells tagged with drums only.
+    DrumCells,
+    /// Every cell but the drum ones.
+    OtherCells,
+}
+
 /// Which way a metric should move.
 #[derive(Clone, Copy, PartialEq)]
 enum Better {
@@ -58,6 +71,7 @@ struct Gate {
     /// Only on tracks tagged without drums (the phantom-drum rates).
     nodrum_only: bool,
     better: Better,
+    scope: Scope,
     /// A track counts as worse when it moves the wrong way by more than this.
     worse_by: f64,
     delta: f64,
@@ -75,6 +89,7 @@ const GATES: &[Gate] = &[
         field: "beat_f",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: "plan-v4:191-192 (drum cells: beat F not worse by more than 0.01); other cells by analogy",
@@ -84,6 +99,7 @@ const GATES: &[Gate] = &[
         field: "cmlt",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: SCORE_DELTA,
@@ -93,6 +109,7 @@ const GATES: &[Gate] = &[
         field: "amlt",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: SCORE_DELTA,
@@ -102,6 +119,7 @@ const GATES: &[Gate] = &[
         field: "info_gain",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: SCORE_DELTA,
@@ -111,24 +129,27 @@ const GATES: &[Gate] = &[
         field: "tempo_acc1",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::DrumCells,
         worse_by: 0.5,
         delta: 0.01,
-        source: SCORE_DELTA,
+        source: "gated on drum cells only, with the per-track tempo-class rule (plan-v4:191); reported elsewhere: weak-drum songs may take the slower octave on a tie (owner's decision, 2026-12-08); margin by analogy",
     },
     Gate {
         key: "tempo_acc2",
         field: "tempo_acc2",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::OtherCells,
         worse_by: 0.5,
         delta: 0.01,
-        source: "plan-v4:195 (weak-drum cells: tempo Acc2 not worse); margin by analogy",
+        source: "plan-v4:196 (weak-drum cells: tempo Acc2 not worse) and the owner's decision of 2026-12-08; gated on every cell but the drum ones; margin by analogy",
     },
     Gate {
         key: "down_f",
         field: "down_f",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: "plan-v4:196 (downbeat F per cell: not worse); margin by analogy",
@@ -138,6 +159,7 @@ const GATES: &[Gate] = &[
         field: "onset_f_harmonic",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: SCORE_DELTA,
@@ -147,6 +169,7 @@ const GATES: &[Gate] = &[
         field: "onset_f_union",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.05,
         delta: 0.01,
         source: SCORE_DELTA,
@@ -156,6 +179,7 @@ const GATES: &[Gate] = &[
         field: "section_p",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.25,
         delta: 0.01,
         source: "plan-v4:196 (section P/R per cell: not worse); margin by analogy",
@@ -165,6 +189,7 @@ const GATES: &[Gate] = &[
         field: "section_r",
         nodrum_only: false,
         better: Better::Higher,
+        scope: Scope::All,
         worse_by: 0.25,
         delta: 0.01,
         source: "plan-v4:196 (section P/R per cell: not worse); margin by analogy",
@@ -174,6 +199,7 @@ const GATES: &[Gate] = &[
         field: "rate_low",
         nodrum_only: true,
         better: Better::Lower,
+        scope: Scope::All,
         worse_by: 0.5,
         delta: 0.1,
         source: "proposal: events/s; 0.1 is the floor of the baseline tolerance table (plan-v4:262 asks for fewer phantom drums)",
@@ -183,6 +209,7 @@ const GATES: &[Gate] = &[
         field: "rate_mid",
         nodrum_only: true,
         better: Better::Lower,
+        scope: Scope::All,
         worse_by: 0.5,
         delta: 0.1,
         source: "as phantom_low",
@@ -192,6 +219,7 @@ const GATES: &[Gate] = &[
         field: "rate_high",
         nodrum_only: true,
         better: Better::Lower,
+        scope: Scope::All,
         worse_by: 0.5,
         delta: 0.1,
         source: "as phantom_low",
@@ -201,6 +229,7 @@ const GATES: &[Gate] = &[
         field: "low_conf_share",
         nodrum_only: false,
         better: Better::Neither,
+        scope: Scope::All,
         worse_by: 0.1,
         delta: 0.0,
         source: "reported only: neither direction is better (calibration is the ECE)",
@@ -210,6 +239,7 @@ const GATES: &[Gate] = &[
         field: "n_beats",
         nodrum_only: false,
         better: Better::Neither,
+        scope: Scope::All,
         worse_by: f64::INFINITY,
         delta: 0.0,
         source: "reported only",
@@ -219,6 +249,7 @@ const GATES: &[Gate] = &[
         field: "beats_conf_ge_half",
         nodrum_only: false,
         better: Better::Neither,
+        scope: Scope::All,
         worse_by: f64::INFINITY,
         delta: 0.0,
         source: "reported only",
@@ -228,6 +259,7 @@ const GATES: &[Gate] = &[
         field: "lead_switches_per_min",
         nodrum_only: false,
         better: Better::Neither,
+        scope: Scope::All,
         worse_by: f64::INFINITY,
         delta: 0.0,
         source: "reported only",
@@ -237,6 +269,7 @@ const GATES: &[Gate] = &[
         field: "cpu_per_minute",
         nodrum_only: false,
         better: Better::Neither,
+        scope: Scope::All,
         worse_by: f64::INFINITY,
         delta: 0.0,
         source: "reported only: plan-v4:197 asks for <= 1.5x, measured with `eval ab`, not from two runs",
@@ -338,10 +371,16 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     let mut fails: Vec<String> = vec![];
     let (mut missing, mut failed, mut lost_beats): (Vec<String>, Vec<String>, Vec<String>) =
         (vec![], vec![], vec![]);
+    // Tracks that went to 0 beats on cells that are not drum-tagged: listed, no FAIL.
+    let mut lost_other: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut pairs: Vec<Pair> = vec![];
     let mut base_failed = 0usize;
     for b in &rows_b {
-        if o.subset != "all" && str_field(b, "split") != o.subset {
+        // The split is NEW's (the current one); BASE may predate a change of the split.
+        let split = by_audio
+            .get(str_field(b, "audio"))
+            .map_or_else(|| str_field(b, "split"), |n| str_field(n, "split"));
+        if o.subset != "all" && split != o.subset {
             continue;
         }
         if b.get("error").is_some() {
@@ -354,7 +393,14 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
             Some(n) if n.get("error").is_some() => failed.push(audio),
             Some(n) => {
                 if field(b, "n_beats").unwrap_or(0.0) > 0.0 && field(n, "n_beats") == Some(0.0) {
-                    lost_beats.push(audio);
+                    if str_field(b, "drums") == "yes" {
+                        lost_beats.push(audio);
+                    } else {
+                        lost_other
+                            .entry(str_field(b, "cell").to_string())
+                            .or_default()
+                            .push(audio);
+                    }
                 }
                 pairs.push((b, n));
             }
@@ -363,7 +409,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     for (what, list) in [
         ("tracks of BASE missing in NEW", &missing),
         ("tracks that failed in NEW", &failed),
-        ("tracks that went to 0 beats", &lost_beats),
+        ("drum-tagged tracks that went to 0 beats", &lost_beats),
     ] {
         if !list.is_empty() {
             fails.push(format!(
@@ -549,7 +595,12 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
                 " {} |",
                 mean.map_or("–".to_string(), |m| cell_with_ci(m, ci, d.len()))
             ));
-            if mean.is_none() || !gating || g.better == Better::Neither {
+            let in_scope = match g.scope {
+                Scope::All => true,
+                Scope::DrumCells => drum_cell,
+                Scope::OtherCells => !drum_cell,
+            };
+            if mean.is_none() || !gating || g.better == Better::Neither || !in_scope {
                 continue;
             }
             if d.len() < MIN_PAIRS {
@@ -653,7 +704,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
         "\nMargins of the non-inferiority check (lower bound of Δ >= -delta; for lower-is-better \
          metrics, upper bound <= +delta) and the threshold of a worse track. Drum cells: {DRUM_CELL_RULES}. \
          Pooled ECE: upper bound <= +{ECE_DELTA}. A cell with fewer than {MIN_PAIRS} paired tracks has no interval and does not gate.\n\n\
-         | metric | better | delta | worse track | source |\n|---|---|---|---|---|\n",
+         | metric | better | gated on | delta | worse track | source |\n|---|---|---|---|---|---|\n",
     ));
     for g in GATES {
         let dir = match g.better {
@@ -662,8 +713,14 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
             Better::Neither => "–",
         };
         out.push_str(&format!(
-            "| {} | {dir} | {} | {} | {} |\n",
+            "| {} | {dir} | {} | {} | {} | {} |\n",
             g.key,
+            match (g.better, g.scope) {
+                (Better::Neither, _) => "–",
+                (_, Scope::All) => "all cells",
+                (_, Scope::DrumCells) => "drum cells",
+                (_, Scope::OtherCells) => "cells without drums",
+            },
             if g.better == Better::Neither {
                 "–".to_string()
             } else {
@@ -682,6 +739,18 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
             "\nNot gating (fewer than {MIN_PAIRS} paired tracks): {}\n",
             not_gating.join(", ")
         ));
+    }
+    if !lost_other.is_empty() {
+        out.push_str(
+            "\nTracks that went to 0 beats on cells that are not drum-tagged (listed, no FAIL):\n\n",
+        );
+        for (cell, list) in &lost_other {
+            out.push_str(&format!(
+                "- {cell}: {} tracks: {}\n",
+                list.len(),
+                listed(list)
+            ));
+        }
     }
     out.push('\n');
     for f in &fails {
@@ -727,7 +796,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     };
     let subset = flag("--subset")
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "all".into());
+        .unwrap_or_else(|| "test".into());
     if !["dev", "test", "all"].contains(&subset.as_str()) {
         bail!("--subset is dev, test or all");
     }

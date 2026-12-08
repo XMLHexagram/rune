@@ -617,4 +617,17 @@ mod tests {
         let sides: Vec<&str> = tracks.iter().map(|t| t.split).collect();
         assert_eq!(sides, ["dev", "test", "excluded"]);
     }
+
+    #[test]
+    fn rubato_truth_has_sections_and_no_beats() {
+        let path = std::env::temp_dir().join("eval_data_rubato.truth.json");
+        fs::write(
+            &path,
+            r#"{"beats": [], "sections": [{"start": 0.0, "end": 9.0, "label": "a"}, {"start": 9.0, "end": 20.0, "label": "b"}]}"#,
+        )
+        .unwrap();
+        let t = read_corpus_truth(&path).unwrap();
+        assert!(t.beats.is_empty());
+        assert_eq!(t.sections, [0.0, 9.0]);
+    }
 }
