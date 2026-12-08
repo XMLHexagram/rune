@@ -16,6 +16,7 @@ pub mod ndimage;
 pub mod np;
 pub mod onset_diag;
 pub mod params;
+pub mod pulse;
 pub mod sections;
 pub mod streams;
 pub mod tempo;

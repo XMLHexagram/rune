@@ -152,7 +152,7 @@ fn loudness01(loud: &[f64], params: &Params) -> Vec<f64> {
 /// The beats (frame numbers) of the song: found by DP from the onset strength steered by kick
 /// and snare, with the skipped beats put back and the beats moved if the half-beat points carry
 /// more kick and snare.
-fn find_beats(odf: &[f64], km: &[f64], period: &[f64], params: &Params) -> Vec<usize> {
+pub fn find_beats(odf: &[f64], km: &[f64], period: &[f64], params: &Params) -> Vec<usize> {
     let mut b = dp_beats(&period_steered(odf, km), period, params.beat_tightness);
     // Where kick and snare fall on every other beat the path may step two beats at a time: put
     // the missing beats back, never slower than the tempo found above.
@@ -208,7 +208,12 @@ fn bpm_from_beats(beats_t: &[f64], fallback: f64, bpm_span: usize) -> f64 {
 
 /// Meter and downbeat phase from kick strength and harmonic change per beat, and the beats with
 /// their bar, position, strength and confidence.
-fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm, params: &Params) -> (Meter, Vec<Beat>) {
+pub fn meter_and_downbeats(
+    f: &Front,
+    nc: usize,
+    r: &Rhythm,
+    params: &Params,
+) -> (Meter, Vec<Beat>) {
     let none = (
         Meter {
             beats_per_bar: 4,

@@ -600,8 +600,8 @@ fn cmd_run(a: &Args) -> Result<()> {
     Ok(())
 }
 
-/// The synthetic songs `tests/synthetic_genres.rs` dumps with `ONSET_DIAG_DUMP_DIR`: `NAME.f32`
-/// (little-endian samples at 22050 Hz) and `NAME.json` (`beats`, `onsets`).
+/// The synthetic songs `tests/synthetic_genres.rs` dumps with `SYNTH_DUMP_DIR`: `NAME.f32`
+/// (little-endian samples at 22050 Hz) and `NAME.truth.json` (`beats`, `onsets`).
 fn cmd_synth(a: &Args) -> Result<()> {
     let dir = a.songs.clone().context("--songs is needed")?;
     let out = a.out.clone().context("--out is needed")?;
@@ -626,7 +626,8 @@ fn cmd_synth(a: &Args) -> Result<()> {
             .iter()
             .map(|c| f32::from_le_bytes(*c))
             .collect();
-        let meta: Value = serde_json::from_slice(&fs::read(dir.join(format!("{name}.json")))?)?;
+        let meta: Value =
+            serde_json::from_slice(&fs::read(dir.join(format!("{name}.truth.json")))?)?;
         let list = |k: &str| -> Vec<f64> {
             meta[k]
                 .as_array()

@@ -5,7 +5,7 @@ work (plan-v4, TASK-4.39). The code is unchanged in behaviour: `Params::default(
 bit for bit, and the tunable ones can be injected (`analyze_with`, `back_with`, `front_with`).
 
 `tests/ledger.rs` checks that every `const` in `back.rs`, `tempo.rs`, `sections.rs`, `streams.rs`,
-`front.rs`, `ndimage.rs` and `decode.rs` and every field of `Params` has exactly one row here, that no
+`front.rs`, `ndimage.rs`, `decode.rs` and `pulse.rs`, and every field of `Params` has exactly one row here, that no
 row names something that is gone, that the `file:line` of a row is the line that declares it, that the
 value cell is the code's (the right-hand side of a constant, `{:?}` of the default for a field), and
 that the class is one of A, B, C, D, E or none. Rows of the inline table are not checked.
@@ -58,6 +58,10 @@ the tuning history is TASK-4.7 (read only); both are in the outer repository.
 | `BLOCK` | `front.rs:54` | `256` | 256 frames; 2.55 s of fine frames | none | none | How many frames the streaming front end works through at a time. Changes memory use only: `blocks_give_the_whole_array_front_end_exactly` shows the result is the same for any block. |
 | `PUSH` | `front.rs:56` | `8192` | 8192 samples; 0.371 s | none | none | Samples the STFT takes at a time. Changes memory use only. |
 | `TIMBRE_BANDS` | `front.rs:50` | `24` | 24 bands | none | none | Log-spaced bands of the timbre. An array length, so structural. Not matched to a library default. |
+| `BPM_STEP` | `pulse.rs:26` | `1.0` | 1 bpm; 171 tempi from `min_bpm` to `max_bpm` | none | none. Anchor: plan-v4 7.6 asks for a 1-bpm grid | Stage 2.0-P diagnostics only (`pulse::tempogram`): the tempo grid the Fourier tempogram is evaluated on, by direct DFT. Grosche and Mueller 2011 evaluate their tempogram at whole tempi too, but the paper's own values were not opened, so this is not class A. No tuning record. |
+| `HARMONICS` | `pulse.rs:29` | `3` | the tempo, 2x and 3x it | none | none. Anchor: plan-v4 7.6 (`w`, `2w`, `3w`) | Stage 2.0-P diagnostics only: how many multiples of the predominant tempo the pulse counts, when they lie in the band. The plan's choice; no tuning record. |
+| `LOBE_BINS` | `pulse.rs:33` | `1.0` | 1 frequency resolution of the window: 1 / `tempo_win` = 0.125 Hz = 7.5 bpm, taken as 8 bins of the 1-bpm grid | C | derivation: the Rayleigh resolution of an `T`-second window is `1 / T` | Stage 2.0-P diagnostics only: the half width of the neighbourhood `Pulse::pulse_band` sums around each harmonic. A variant added by the diagnostics, not in the plan; the 3 dB width of a Hann main lobe is 1.44 resolutions, its zero-to-zero half width 2. |
+| `TEMPO_TOLERANCE` | `pulse.rs:36` | `0.04` | 4 % of the tempo | A | Gouyon et al. 2006, "An experimental comparison of audio tempo induction algorithms": accuracy 1 allows 4 % (the same value as `TEMPO_TOL` in `examples/support/metrics.rs`) | Stage 2.0-P diagnostics only: the relative width over which `Tempogram::share_at` takes the strongest bin, so that a tempo that is a few percent off still counts. |
 | `TIMBRE_COEFFS` | `front.rs:51` | `12` | 12 coefficients | none | none | DCT coefficients the timbre keeps. An array length, so structural. Not matched to a library default. |
 | `GAUSSIAN_TRUNCATE` | `ndimage.rs:99` | `4.0` | 4.0 sigmas; the kernel of a Gaussian filter reaches 4 sigma | B | scipy 1.18.1 `scipy/ndimage/_filters.py:689`, `gaussian_filter1d(..., truncate=4.0)` (checked in the GitHub source, tag v1.18.1) | The port of `gaussian_filter1d` keeps scipy's default so that its output matches the prototype's. |
 | `MAX_CONSECUTIVE_DECODE_ERRORS` | `decode.rs:41` | `16` | 16 packets | none | none | How many packets in a row may fail to decode before the file is given up on. Robustness limit, not an analysis number. |
@@ -208,4 +212,4 @@ Numbers written inside functions, not named constants. They are not fields of `P
 
 ## Class counts
 
-A / B / C / D / E / none over all rows above (constants, fields and inline literals): **A 8 / B 6 / C 10 / D 4 / E 0 / none 118** (stage 1 adds four class D rows: `drum_a`, `drum_b`, `drum_stream` and `MEASURE_BAND`; stage 2.0-O adds eleven diagnostics-only rows for the candidate onset functions: 8 A, 1 B, 2 C, none of them read by the analysis).
+A / B / C / D / E / none over all rows above (constants, fields and inline literals): **A 9 / B 6 / C 11 / D 4 / E 0 / none 120** (stage 1 adds four class D rows: `drum_a`, `drum_b`, `drum_stream` and `MEASURE_BAND`; stage 2.0 adds fifteen diagnostics-only rows, none of them read by the analysis: eleven for the candidate onset functions (8 A, 1 B, 2 C) and four for the pulse (1 A, 1 C, 2 none)).
