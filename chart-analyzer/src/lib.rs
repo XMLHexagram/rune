@@ -8,6 +8,7 @@ pub mod back;
 pub mod chart;
 pub mod decode;
 pub mod diag;
+pub mod drum;
 pub mod front;
 #[cfg(test)]
 mod front_whole;

@@ -5,10 +5,13 @@
 
 use serde::Serialize;
 
+use crate::back::odf_streams;
 use crate::chart::Chart;
+use crate::drum::{band, event_frame, share, song_measure, window_shares};
 use crate::front::{EPS32, FPS, Front};
 use crate::np::{median, round_to};
 use crate::params::Params;
+use crate::streams::pick;
 use crate::tempo::OctaveEvidence;
 
 /// The bands of the percussive streams, in the order of `Front`'s `share_*`: low, mid, high.
@@ -61,21 +64,10 @@ pub struct Diagnostics {
     pub high: EventShares,
     /// The same at the harmonic stream's events: what a phantom drum would read.
     pub harmonic: EventShares,
-}
-
-/// `(P_b, H_b)` per fine frame for band `b` (0 low, 1 mid, 2 high) of the first `nf` frames.
-fn band(f: &Front, b: usize, nf: usize) -> (&[f64], &[f64]) {
-    match b {
-        0 => (&f.share_low[..nf], &f.h_low[..nf]),
-        1 => (&f.share_mid[..nf], &f.h_mid[..nf]),
-        _ => (&f.share_high[..nf], &f.h_high[..nf]),
-    }
-}
-
-/// The share of a pair of energies, `f32` as the energies are.
-fn share(p: f64, h: f64) -> f64 {
-    let (p, h) = (p as f32, h as f32);
-    f64::from(p / (p + h + EPS32))
+    /// The song's drum measures, on the percussive streams' events as they are picked before the
+    /// drum weight (see `drum`): at the low stream's events (measure (iii)) and at the mid
+    /// stream's (measure (i)). `Params::drum_stream` says which one the weight is made from.
+    pub drum_measures: [f64; 2],
 }
 
 fn song_shares(f: &Front, nf: usize) -> SongShares {
@@ -117,10 +109,9 @@ fn event_shares(f: &Front, nf: usize, events: &[[f64; 2]], gap: f64) -> EventSha
     if nf == 0 {
         return out;
     }
-    let w = 1.max((gap * FPS) as usize);
     let reach = (REGION * FPS) as usize;
     for &[t, strength] in events {
-        let at = ((t * FPS).round() as usize).min(nf - 1);
+        let at = event_frame(t, nf);
         let near: Vec<f64> = mid[at.saturating_sub(reach)..(at + reach + 1).min(nf)]
             .iter()
             .flatten()
@@ -132,12 +123,10 @@ fn event_shares(f: &Front, nf: usize, events: &[[f64; 2]], gap: f64) -> EventSha
     for b in 0..3 {
         let (p, h) = band(f, b, nf);
         for &[t, _] in events {
-            let at = ((t * FPS).round() as usize).min(nf - 1);
+            let at = event_frame(t, nf);
             out.frame[b].push(round_to(share(p[at], h[at]), 4));
-            let (lo, hi) = (at.saturating_sub(w), (at + w + 1).min(nf));
-            let (sp, sh) = (p[lo..hi].iter().sum::<f64>(), h[lo..hi].iter().sum::<f64>());
-            out.window[b].push(round_to(share(sp, sh), 4));
         }
+        out.window[b] = window_shares(f, nf, b, events, gap);
     }
     out
 }
@@ -153,7 +142,10 @@ pub fn diagnostics(
 ) -> Diagnostics {
     let s = &chart.streams;
     let gaps = &params.pick_gaps;
+    let odfs = odf_streams(f, nf, params);
+    let measure = |odf: &[f64], gap: f64| song_measure(f, nf, &pick(odf, gap, params), gap);
     Diagnostics {
+        drum_measures: [measure(&odfs.low, gaps[0]), measure(&odfs.mid, gaps[1])],
         duration: chart.duration,
         octave,
         song: song_shares(f, nf),

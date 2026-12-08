@@ -9,6 +9,7 @@
 
 use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
 use crate::diag::{Diagnostics, diagnostics};
+use crate::drum::{drum_weight, song_measure};
 use crate::front::{CFPS, CHOP, EPS, EPS32, FPS, Front, SR};
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{floor_div, interp, mean, median, modulo, percentile, round_to, searchsorted, std};
@@ -103,6 +104,8 @@ pub fn onset_strength(f: &Front, nf: usize, params: &Params) -> Vec<f64> {
 /// What the rhythm half of `back()` finds, and 1b's sections, lead and curves need.
 pub struct Rhythm {
     pub odfs: Odfs,
+    /// The song's drum weight, 0 to 1 (see `drum`).
+    pub drum_weight: f64,
     /// The onset strength for the beat.
     pub odf: Vec<f64>,
     pub song_feel: f64,
@@ -315,11 +318,25 @@ fn zscore_columns(cols: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// `nf` fine and `nc` coarse frames.
 pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
     let odfs = odf_streams(f, nf, params);
+    // The measure reads the events of one percussive stream as they are picked, before the drum
+    // weight is applied to them.
+    let (measured, gap) = [
+        (&odfs.low, params.pick_gaps[0]),
+        (&odfs.mid, params.pick_gaps[1]),
+    ][params.drum_stream.min(1)];
+    // A prefix without a frame has no measure: its chart is the empty one, with the default weight.
+    let w_song = if nf == 0 {
+        1.0
+    } else {
+        let events = pick(measured, gap, params);
+        drum_weight(song_measure(f, nf, &events, gap), params)
+    };
     let odf = onset_strength(f, nf, params);
     let ctimes: Vec<f64> = (0..nc).map(|i| i as f64 / CFPS).collect();
     let loud01 = loudness01(&f.loud[..nc], params);
     let mut r = Rhythm {
         odfs,
+        drum_weight: w_song,
         odf,
         song_feel: 0.0,
         feels: vec![],
@@ -480,6 +497,7 @@ fn back_impl(
     chart.tempo = r.tempo.clone();
     chart.beats = r.beats.clone();
     chart.meter = r.meter.clone();
+    chart.drum_weight = round_to(r.drum_weight, 3);
 
     let stack = feature_stack(&f.chroma[..nc], &f.timbre[..nc], &r.loud01, params);
     chart.sections = sections(

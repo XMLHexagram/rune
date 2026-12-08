@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Names the Python tools know the analyzer by.
-pub const ANALYZER: &str = "rune-1";
+pub const ANALYZER: &str = "rune-2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Chart {
@@ -116,7 +116,7 @@ impl Chart {
             events: vec![],
         };
         Chart {
-            version: 1,
+            version: 2,
             title: String::new(),
             audio: String::new(),
             duration,

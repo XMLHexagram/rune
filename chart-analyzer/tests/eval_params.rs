@@ -17,7 +17,7 @@ fn field_names() -> Vec<String> {
 #[test]
 fn every_field_of_params_can_be_set_by_name() {
     let names = field_names();
-    assert_eq!(names.len(), 92, "the fields of Params changed: {names:?}");
+    assert_eq!(names.len(), 95, "the fields of Params changed: {names:?}");
     for n in &names {
         assert!(
             params_set::NAMES.contains(&n.as_str()),
