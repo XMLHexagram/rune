@@ -156,11 +156,44 @@ pub struct Tempo {
     pub centers: Vec<f64>,
 }
 
+/// What decided the octave of the song's tempo: the diagnostics' record (see
+/// [`crate::diag`]); nothing reads it to decide anything.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct OctaveEvidence {
+    /// The bpm of every candidate lag and the whole song's score at it (`total`, before the
+    /// prior).
+    pub bpm: Vec<f64>,
+    pub total: Vec<f64>,
+    /// The lag index the prior picks (before `feel_fast`), the one it ends with (today's choice:
+    /// the chart's tempo octave) and the one without the prior (`argmax(total)`).
+    pub j_prior: usize,
+    pub j_final: usize,
+    pub j_flat: usize,
+    /// Whether the `feel_fast` rule moved the choice to the double.
+    pub feel_fast_fired: bool,
+    pub song_feel: f64,
+    /// The lag index nearest to twice and to half the period of `j_final`, their bpm and whether
+    /// each is within `double_tolerance` of the exact octave (a lag at the end of the range may
+    /// not be).
+    pub j_slow: usize,
+    pub j_fast: usize,
+    pub slow_valid: bool,
+    pub fast_valid: bool,
+    /// `total[j_slow] / total[j_final]` and `total[j_fast] / total[j_final]`.
+    pub r_slow: f64,
+    pub r_fast: f64,
+}
+
 /// `tempo(odf, song_feel)`. The beat period of every 8 s window (a second apart), the windows'
 /// centres and their pulse clarity. The periods are the best path through the windows' tempo
 /// scores (Viterbi), so the tempo may change through the song. `song_feel` is how fast the song
 /// sounds.
 pub fn tempo(odf: &[f64], song_feel: f64, p: &Params) -> Tempo {
+    tempo_diag(odf, song_feel, p).0
+}
+
+/// [`tempo`] and the evidence of its octave choice.
+pub fn tempo_diag(odf: &[f64], song_feel: f64, p: &Params) -> (Tempo, OctaveEvidence) {
     let Windows { acfs, centers, act } = window_acfs(odf, p);
     let (lags, scores) = tempo_scores(&acfs, p);
     let bpm: Vec<f64> = lags.iter().map(|&l| 60.0 * FPS / l as f64).collect();
@@ -185,6 +218,8 @@ pub fn tempo(odf: &[f64], song_feel: f64, p: &Params) -> Tempo {
         .collect();
     let weighted: Vec<f64> = total.iter().zip(&prior).map(|(t, p)| t * p).collect();
     let mut j = argmax(&weighted);
+    let (j_prior, j_flat) = (j, argmax(&total));
+    let mut feel_fast_fired = false;
     if song_feel >= p.feel_fast && bpm[j] < p.fast_below {
         let half = lags[j] as f64 / 2.0;
         let double = argmin(
@@ -195,8 +230,18 @@ pub fn tempo(odf: &[f64], song_feel: f64, p: &Params) -> Tempo {
         );
         if (bpm[double] / bpm[j] - 2.0).abs() < p.double_tolerance {
             j = double;
+            feel_fast_fired = true;
         }
     }
+    let octave = octave_evidence(
+        &lags,
+        &bpm,
+        &total,
+        [j_prior, j, j_flat],
+        feel_fast_fired,
+        song_feel,
+        p,
+    );
     let home = bpm[j].log2();
     let anchor: Vec<f64> = bpm
         .iter()
@@ -237,10 +282,53 @@ pub fn tempo(odf: &[f64], song_feel: f64, p: &Params) -> Tempo {
         .zip(&periods)
         .map(|(a, &l)| at(a, l / 2).max(at(a, l)).max(at(a, 2 * l)))
         .collect();
-    Tempo {
-        periods,
-        clarity,
-        centers,
+    (
+        Tempo {
+            periods,
+            clarity,
+            centers,
+        },
+        octave,
+    )
+}
+
+/// The octave record of `tempo_diag`: `js` are the lag indices of the prior's choice, the final
+/// one and the one without the prior.
+fn octave_evidence(
+    lags: &[usize],
+    bpm: &[f64],
+    total: &[f64],
+    js: [usize; 3],
+    feel_fast_fired: bool,
+    song_feel: f64,
+    p: &Params,
+) -> OctaveEvidence {
+    let [j_prior, j_final, j_flat] = js;
+    let near = |target: f64| {
+        argmin(
+            &lags
+                .iter()
+                .map(|&l| (l as f64 - target).abs())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let j_slow = near(2.0 * lags[j_final] as f64);
+    let j_fast = near(lags[j_final] as f64 / 2.0);
+    let ratio = |j: usize| total[j] / (total[j_final] + EPS);
+    OctaveEvidence {
+        bpm: bpm.to_vec(),
+        total: total.to_vec(),
+        j_prior,
+        j_final,
+        j_flat,
+        feel_fast_fired,
+        song_feel,
+        j_slow,
+        j_fast,
+        slow_valid: (bpm[j_final] / bpm[j_slow] - 2.0).abs() < p.double_tolerance,
+        fast_valid: (bpm[j_fast] / bpm[j_final] - 2.0).abs() < p.double_tolerance,
+        r_slow: ratio(j_slow),
+        r_fast: ratio(j_fast),
     }
 }
 

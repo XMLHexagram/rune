@@ -7,6 +7,7 @@
 pub mod back;
 pub mod chart;
 pub mod decode;
+pub mod diag;
 pub mod front;
 #[cfg(test)]
 mod front_whole;
@@ -73,6 +74,31 @@ pub fn analyze_file_with(
     // As given: on Android it can be a content URI, which is no real path.
     chart.audio = path.display().to_string();
     Ok(chart)
+}
+
+/// [`analyze_file_with`] and the [`diag::Diagnostics`] of the analysis. The chart is the one
+/// [`analyze_file_with`] gives, to the byte (but for `analysis_seconds`).
+pub fn analyze_file_diag(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<(Chart, diag::Diagnostics)> {
+    params.validate()?;
+    let start = Instant::now();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
+    decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(decode::Cancelled.into());
+    }
+    let (mut chart, diag) = back::back_with_diag(&front.finish(), None, params);
+    chart.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
+    chart.title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    chart.audio = path.display().to_string();
+    Ok((chart, diag))
 }
 
 /// The chart of audio that is no file at a path, such as the whole of a streamed track (see

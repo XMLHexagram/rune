@@ -8,13 +8,14 @@
 //! arithmetic that matters for the numbers it writes is done in `f32`, see each function.
 
 use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
+use crate::diag::{Diagnostics, diagnostics};
 use crate::front::{CFPS, CHOP, EPS, EPS32, FPS, Front, SR};
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{floor_div, interp, mean, median, modulo, percentile, round_to, searchsorted, std};
 use crate::params::Params;
 use crate::sections::{SectionInput, feature_stack, phrase_starts, sections};
 use crate::streams::{lead_stream, pick};
-use crate::tempo::{dp_beats, feel, near_max, tempo, tempo_window};
+use crate::tempo::{OctaveEvidence, dp_beats, feel, near_max, tempo_diag, tempo_window};
 use std::cmp::Ordering;
 
 /// A prefix shorter than this is too short for the tempo windows (8 s, see `window_acfs`).
@@ -123,6 +124,8 @@ pub struct Rhythm {
     pub ctimes: Vec<f64>,
     pub meter: Meter,
     pub beats: Vec<Beat>,
+    /// What decided the tempo's octave; `None` for a song too short for a tempo.
+    pub octave: Option<OctaveEvidence>,
 }
 
 /// The loudness curve of the first `nc` coarse frames, 0 to 1 against the song's own range. A
@@ -338,6 +341,7 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
             confidence: 0.0,
         },
         beats: vec![],
+        octave: None,
     };
     // How fast it sounds is a curve of its own, so it is there for a song too short for a tempo.
     let fl = feel(&f.flux[..nf], params);
@@ -356,7 +360,8 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
         / (act_sum + EPS);
     r.feels = fl.values;
     r.fcenters = fl.centers;
-    let t = tempo(&r.odf, r.song_feel, params);
+    let (t, octave) = tempo_diag(&r.odf, r.song_feel, params);
+    r.octave = Some(octave);
     let periods: Vec<f64> = t.periods.iter().map(|&p| p as f64).collect();
     // The beat period at every frame, following the tempo through the song.
     r.period = (0..nf)
@@ -450,6 +455,22 @@ pub fn back(f: &Front, samples: Option<usize>) -> Chart {
 
 /// [`back`] with `params` in place of the defaults.
 pub fn back_with(f: &Front, samples: Option<usize>, params: &Params) -> Chart {
+    back_impl(f, samples, params).0
+}
+
+/// [`back_with`] and the [`Diagnostics`] of the analysis; the chart is the same one, to the byte.
+pub fn back_with_diag(f: &Front, samples: Option<usize>, params: &Params) -> (Chart, Diagnostics) {
+    let (chart, nf, octave) = back_impl(f, samples, params);
+    let diag = diagnostics(f, nf, &chart, octave, params);
+    (chart, diag)
+}
+
+/// The chart, the fine frames it covers and the octave evidence.
+fn back_impl(
+    f: &Front,
+    samples: Option<usize>,
+    params: &Params,
+) -> (Chart, usize, Option<OctaveEvidence>) {
     let (samples, nf, nc) = cut(f, samples);
     let duration = samples as f64 / SR as f64;
     let r = rhythm(f, nf, nc, params);
@@ -518,5 +539,5 @@ pub fn back_with(f: &Front, samples: Option<usize>, params: &Params) -> Chart {
         beat_conf: r3(&bconf),
         feel: r3(&feel_curve),
     };
-    chart
+    (chart, nf, r.octave)
 }

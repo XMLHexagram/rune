@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! eval --out DIR [--manifest FILE] [--corpus DIR] [--dataset D]... [--cell C]...
-//!      [--subset dev|test|all] [--workers N] [--limit N] [--resume]
+//!      [--subset dev|test|all] [--workers N] [--limit N] [--resume] [--dump-charts DIR]
+//!      [--dump-diagnostics DIR]
 //! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
@@ -14,6 +15,11 @@
 //! metrics are in `support/metrics.rs` (ports of `mir_eval`, with `trim_beats` off). The cells,
 //! the drum tags and the dev/test split are defined here, in code, so that all can be
 //! regenerated. The analysis is the public API as it is: `analyze_file`.
+//!
+//! `--dump-diagnostics DIR` writes `DIR/<hash>.json` per track (the same hash), the analyzer's
+//! diagnostics (`chart_analyzer::diag`: the octave evidence and the band shares at the stream
+//! events). It analyses a second time with `analyze_file_diag`, and a chart that is not
+//! byte-identical to the normal one is an error of that track. `diag_report` reads them.
 //!
 //! `--dump-charts DIR` also writes each chart as `DIR/<hash>.json` (the hash is that of
 //! `library_diff`: FNV-1a 64 of the audio path, in hex) with `analysis_seconds` set to 0, so that
@@ -57,7 +63,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use chart_analyzer::chart::Chart;
-use chart_analyzer::{Params, analyze_file_with};
+use chart_analyzer::{Params, analyze_file_diag, analyze_file_with};
 use fsio::FsIo;
 use metrics::{Bin, ECE_BINS, TempoClass};
 use serde_json::{Value, json};
@@ -217,7 +223,7 @@ fn hash_of(path: &str) -> String {
     format!("{:016x}", metrics::fnv1a(path.as_bytes()))
 }
 
-fn run_track(fsio: &FsIo, t: &Track, dump: Option<&Path>, params: &Params) -> Value {
+fn run_track(fsio: &FsIo, t: &Track, dump: Dumps, params: &Params) -> Value {
     let mut row = serde_json::Map::new();
     row.insert("dataset".into(), json!(t.dataset));
     row.insert("cell".into(), json!(t.cell));
@@ -248,9 +254,19 @@ fn run_track(fsio: &FsIo, t: &Track, dump: Option<&Path>, params: &Params) -> Va
             "chart_fnv".into(),
             json!(format!("{:016x}", metrics::fnv1a(&bytes))),
         );
-        if let Some(dir) = dump {
-            let name = hash_of(&t.audio.display().to_string());
+        let name = hash_of(&t.audio.display().to_string());
+        if let Some(dir) = dump.charts {
             fs::write(dir.join(format!("{name}.json")), &bytes)?;
+        }
+        if let Some(dir) = dump.diagnostics {
+            // The diagnostics' own analysis: its chart must be the normal one, byte for byte.
+            let (mut again, diag) =
+                analyze_file_diag(fsio, &t.audio, &AtomicBool::new(false), params)?;
+            again.analysis_seconds = 0.0;
+            if serde_json::to_vec(&again)? != bytes {
+                bail!("the chart of the diagnostics' analysis differs from the normal one");
+            }
+            fs::write(dir.join(format!("{name}.json")), serde_json::to_vec(&diag)?)?;
         }
         score(t, &chart, &mut row)
     }));
@@ -267,6 +283,13 @@ fn run_track(fsio: &FsIo, t: &Track, dump: Option<&Path>, params: &Params) -> Va
         }
     }
     Value::Object(row)
+}
+
+/// Where `run_track` writes the charts and the diagnostics, when asked to.
+#[derive(Clone, Copy)]
+struct Dumps<'a> {
+    charts: Option<&'a Path>,
+    diagnostics: Option<&'a Path>,
 }
 
 // ---- the summary ----------------------------------------------------------------------------
@@ -630,6 +653,7 @@ struct Args {
     from_jsonl: Option<PathBuf>,
     make_split: Option<PathBuf>,
     dump_charts: Option<PathBuf>,
+    dump_diagnostics: Option<PathBuf>,
     /// `--set name=value`, repeatable.
     sets: Vec<String>,
     /// `--sweep name=v1,v2,...`: one run, in its own folder, per value.
@@ -657,6 +681,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--resume" => a.resume = true,
             "--from-jsonl" => a.from_jsonl = Some(val("a file")?.into()),
             "--dump-charts" => a.dump_charts = Some(val("a directory")?.into()),
+            "--dump-diagnostics" => a.dump_diagnostics = Some(val("a directory")?.into()),
             "--make-split" => a.make_split = Some(val("a file")?.into()),
             "--set" => a.sets.push(val("name=value")?),
             "--sweep" => a.sweep = Some(val("name=v1,v2,...")?),
@@ -699,11 +724,11 @@ fn run_once(
     params: &Params,
     sets: &[String],
     out: &Path,
-    dump: Option<&Path>,
+    dump: Dumps,
 ) -> Result<()> {
     let t_start = Instant::now();
     fs::create_dir_all(out)?;
-    if let Some(d) = dump {
+    for d in [dump.charts, dump.diagnostics].into_iter().flatten() {
         fs::create_dir_all(d)?;
     }
     let mut tracks: Vec<Track> = tracks
@@ -849,7 +874,17 @@ fn main() -> Result<()> {
     }
     let out = a.out.clone().context("--out is needed")?;
     match sweep {
-        None => run_once(&a, &tracks, &base, &a.sets, &out, a.dump_charts.as_deref()),
+        None => run_once(
+            &a,
+            &tracks,
+            &base,
+            &a.sets,
+            &out,
+            Dumps {
+                charts: a.dump_charts.as_deref(),
+                diagnostics: a.dump_diagnostics.as_deref(),
+            },
+        ),
         Some((name, values)) => {
             for v in values {
                 let mut params = base.clone();
@@ -857,14 +892,18 @@ fn main() -> Result<()> {
                 let folder = params_set::folder_name(&name, &v);
                 let mut sets = a.sets.clone();
                 sets.push(format!("{name}={v}"));
-                let dump = a.dump_charts.as_ref().map(|d| d.join(&folder));
+                let charts = a.dump_charts.as_ref().map(|d| d.join(&folder));
+                let diagnostics = a.dump_diagnostics.as_ref().map(|d| d.join(&folder));
                 run_once(
                     &a,
                     &tracks,
                     &params,
                     &sets,
                     &out.join(&folder),
-                    dump.as_deref(),
+                    Dumps {
+                        charts: charts.as_deref(),
+                        diagnostics: diagnostics.as_deref(),
+                    },
                 )?;
             }
             Ok(())

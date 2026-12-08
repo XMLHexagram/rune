@@ -82,6 +82,11 @@ pub struct Front {
     pub share_low: Vec<f64>,
     pub share_mid: Vec<f64>,
     pub share_high: Vec<f64>,
+    /// The harmonic part's energy in the same three bands (same band edges): with `share_*` they
+    /// give the within-band percussive share `share_b / (share_b + h_b)`.
+    pub h_low: Vec<f64>,
+    pub h_mid: Vec<f64>,
+    pub h_high: Vec<f64>,
 }
 
 /// A windowed spectrum made as the samples come: `Stft` is `stft(x, n, hop)` of the Python, one
@@ -200,9 +205,10 @@ pub(crate) fn energy_bins(params: &Params) -> [usize; 3] {
 }
 
 /// The sums `hpss` takes of a frame's percussive and harmonic energies per bin (`np.sum` of a
-/// `float32` row, pairwise in `f32`): the percussive and harmonic ones in all, and the
-/// percussive one in the low, mid and high parts (`bins`, see `energy_bins`).
-pub(crate) fn energy_sums(p: &[f32], h: &[f32], bins: [usize; 3]) -> [f64; 5] {
+/// `float32` row, pairwise in `f32`): the percussive and harmonic ones in all, the
+/// percussive one in the low, mid and high parts (`bins`, see `energy_bins`), and the harmonic
+/// one in the same three parts.
+pub(crate) fn energy_sums(p: &[f32], h: &[f32], bins: [usize; 3]) -> [f64; 8] {
     let [low_end, mid_end, high_start] = bins;
     [
         pairwise_sum(p),
@@ -210,6 +216,9 @@ pub(crate) fn energy_sums(p: &[f32], h: &[f32], bins: [usize; 3]) -> [f64; 5] {
         pairwise_sum(&p[..low_end]),
         pairwise_sum(&p[low_end..mid_end]),
         pairwise_sum(&p[high_start..]),
+        pairwise_sum(&h[..low_end]),
+        pairwise_sum(&h[low_end..mid_end]),
+        pairwise_sum(&h[high_start..]),
     ]
     .map(f64::from)
 }
@@ -334,6 +343,9 @@ struct Energies {
     low: Vec<f64>,
     mid: Vec<f64>,
     high: Vec<f64>,
+    h_low: Vec<f64>,
+    h_mid: Vec<f64>,
+    h_high: Vec<f64>,
 }
 
 /// The median of each bin over `size` frames of `rows` (the harmonic part stands out).
@@ -495,12 +507,16 @@ impl Hpss {
                 self.lp.data.push((self.compression * p).ln_1p());
                 self.lh.data.push((self.compression * h).ln_1p());
             }
-            let [p, h, low, mid, high] = energy_sums(&energy_p, &energy_h, self.energy_bins);
+            let [p, h, low, mid, high, h_low, h_mid, h_high] =
+                energy_sums(&energy_p, &energy_h, self.energy_bins);
             self.e.p.push(p);
             self.e.h.push(h);
             self.e.low.push(low);
             self.e.mid.push(mid);
             self.e.high.push(high);
+            self.e.h_low.push(h_low);
+            self.e.h_mid.push(h_mid);
+            self.e.h_high.push(h_high);
         }
         let s = &mut self.scratch;
         self.raw_low.push(&self.lp, from, to, s);
@@ -724,6 +740,9 @@ impl FrontBuilder {
             share_low: h.e.low,
             share_mid: h.e.mid,
             share_high: h.e.high,
+            h_low: h.e.h_low,
+            h_mid: h.e.h_mid,
+            h_high: h.e.h_high,
         }
     }
 }
@@ -783,6 +802,9 @@ mod tests {
                 &f.share_low,
                 &f.share_mid,
                 &f.share_high,
+                &f.h_low,
+                &f.h_mid,
+                &f.h_high,
             ]
         }
         for (i, (x, y)) in curves(a).into_iter().zip(curves(b)).enumerate() {

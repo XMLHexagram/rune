@@ -108,6 +108,9 @@ struct Energies {
     low: Vec<f64>,
     mid: Vec<f64>,
     high: Vec<f64>,
+    h_low: Vec<f64>,
+    h_mid: Vec<f64>,
+    h_high: Vec<f64>,
 }
 
 /// The median of each bin over `MEDIAN_SIZE` frames (the harmonic part stands out).
@@ -165,6 +168,9 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
         low: vec![0.0; s.frames],
         mid: vec![0.0; s.frames],
         high: vec![0.0; s.frames],
+        h_low: vec![0.0; s.frames],
+        h_mid: vec![0.0; s.frames],
+        h_high: vec![0.0; s.frames],
     };
     for t in 0..s.frames {
         let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
@@ -178,7 +184,16 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
             hm.data[i] = (COMPRESSION * h).ln_1p();
             pm.data[i] = (COMPRESSION * p).ln_1p();
         }
-        [e.p[t], e.h[t], e.low[t], e.mid[t], e.high[t]] = energy_sums(
+        [
+            e.p[t],
+            e.h[t],
+            e.low[t],
+            e.mid[t],
+            e.high[t],
+            e.h_low[t],
+            e.h_mid[t],
+            e.h_high[t],
+        ] = energy_sums(
             &energy_p,
             &energy_h,
             [hz_bin(160.0, N), hz_bin(4000.0, N), hz_bin(5000.0, N)],
@@ -273,5 +288,8 @@ pub fn front_whole(x: &[f32]) -> Front {
         share_low: e.low,
         share_mid: e.mid,
         share_high: e.high,
+        h_low: e.h_low,
+        h_mid: e.h_mid,
+        h_high: e.h_high,
     }
 }

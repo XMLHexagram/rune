@@ -69,7 +69,7 @@ the tuning history is TASK-4.7 (read only); both are in the outer repository.
 | `FEATURES` | `sections.rs:23` | `25` | 25 | C | derivation: 12 chroma + 12 timbre + 1 loudness | Length of a section feature. Structural. |
 | `LABELS` | `sections.rs:27` | `26` | 26 | C | derivation: the letters A to Z | Section labels cycle through the alphabet. |
 | `LEAD_NAMES` | `streams.rs:35` | `["low", "mid", "high", "harmonic"]` | 4 names | C | derivation: the four streams of `Front` | The streams the lead chooses between, in the order of `Front`'s four. |
-| `MIN_SECONDS` | `back.rs:21` | `6.0` | 6.0 s; 6 s = 601 frames | none | none | Not used anywhere in the code. Its comment says a prefix shorter than this is too short for the tempo windows, which are 8 s (`tempo_win`): the two disagree. Kept as it is. |
+| `MIN_SECONDS` | `back.rs:22` | `6.0` | 6.0 s; 6 s = 601 frames | none | none | Not used anywhere in the code. Its comment says a prefix shorter than this is too short for the tempo windows, which are 8 s (`tempo_win`): the two disagree. Kept as it is. |
 
 ## `Params` fields (tunable)
 
