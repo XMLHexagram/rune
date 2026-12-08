@@ -1292,3 +1292,32 @@ fn every_new_value_is_finite_with_digital_silence_around_the_sound() {
     // Digital silence has no tonal centroid, so no harmonic change at all.
     assert!(silent.curves.harmonic_change.iter().all(|&v| v == 0.0));
 }
+
+#[test]
+fn a_chart_with_a_tempo_has_a_tempo_confidence_of_at_least_the_minimum_pulse() {
+    // The invariant after C3: `bpm > 0` implies `tempo.confidence >= min_pulse`, whichever grid
+    // (the fast one or the slow one) the chart ships.
+    let min_pulse = Params::default().min_pulse;
+    let mut with_a_tempo = 0;
+    for r in [
+        metered_piano(60.0),
+        metered_piano(72.0),
+        metered_piano(96.0),
+        waltz_piano(72.0),
+        drums_only(),
+        drums_and_piano(),
+        mixed(),
+    ] {
+        let t = &r.chart.tempo;
+        if t.bpm > 0.0 {
+            with_a_tempo += 1;
+            assert!(
+                t.confidence >= min_pulse,
+                "bpm {} confidence {}",
+                t.bpm,
+                t.confidence
+            );
+        }
+    }
+    assert!(with_a_tempo >= 3, "only {with_a_tempo} songs have a tempo");
+}

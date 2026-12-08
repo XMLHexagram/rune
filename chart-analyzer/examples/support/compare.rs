@@ -47,8 +47,8 @@ use serde_json::Value;
 
 use super::metrics;
 use super::{
-    BOOTSTRAP_REPS, Bin, ECE_BINS, field, group_keys, hash_of, read_rows, row_bins, str_field,
-    sum_bins,
+    BOOTSTRAP_REPS, Bin, ECE_BINS, drums_of, field, group_keys, hash_of, read_rows, row_bins,
+    str_field, sum_bins,
 };
 
 /// Where a metric gates (it is reported everywhere).
@@ -334,7 +334,7 @@ type Pair<'a> = (&'a Value, &'a Value);
 /// The paired differences (new minus base) of a metric over the pairs that have it in both.
 fn diffs(ps: &[Pair], g: &Gate) -> Vec<f64> {
     ps.iter()
-        .filter(|(b, _)| !g.nodrum_only || str_field(b, "drums") == "no")
+        .filter(|(b, _)| !g.nodrum_only || drums_of(b) == "no")
         .filter_map(|(b, n)| Some(field(n, g.field)? - field(b, g.field)?))
         .collect()
 }
@@ -457,7 +457,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
             Some(n) if n.get("error").is_some() => failed.push(audio),
             Some(n) => {
                 if field(b, "n_beats").unwrap_or(0.0) > 0.0 && field(n, "n_beats") == Some(0.0) {
-                    if str_field(b, "drums") == "yes" {
+                    if drums_of(b) == "yes" {
                         lost_beats.push(audio);
                     } else {
                         lost_other
@@ -466,7 +466,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
                             .push(audio);
                     }
                 }
-                match (str_field(b, "drums"), EventLoss::of(b, n)) {
+                match (drums_of(b), EventLoss::of(b, n)) {
                     ("yes", Some(l)) => lost_drum.push(l),
                     ("unknown", Some(l)) => lost_unknown.push(l),
                     _ => {}
@@ -544,10 +544,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
                 have.len()
             )
         };
-        let drum: Vec<&Pair> = ps
-            .iter()
-            .filter(|(b, _)| str_field(b, "drums") == "yes")
-            .collect();
+        let drum: Vec<&Pair> = ps.iter().filter(|(b, _)| drums_of(b) == "yes").collect();
         let class_changed: Vec<String> = drum
             .iter()
             .filter(|(b, n)| str_field(b, "tempo_class") != str_field(n, "tempo_class"))
@@ -663,7 +660,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     let mut not_gating: Vec<String> = vec![];
     for (key, ps) in &groups {
         let gating = is_gating(key);
-        let drum_cell = ps.iter().any(|(b, _)| str_field(b, "drums") == "yes");
+        let drum_cell = ps.iter().any(|(b, _)| drums_of(b) == "yes");
         out.push_str(&format!("| {key} |"));
         for g in GATES {
             let d = diffs(ps, g);
@@ -950,6 +947,24 @@ mod tests {
             .expect("compare runs");
         let _ = fs::remove_dir_all(&dir);
         out
+    }
+
+    #[test]
+    fn a_track_the_owner_ruled_drumless_may_lose_its_events_and_stays_in_its_cell() {
+        // `disco.00047` is tagged `yes` in the rows of the earlier run, but the owner ruled by
+        // listening (2026-12-08) that it has no drums: losing 60 % of its events is no drum FAIL.
+        // The same loss on another disco track still fails.
+        let owner = "/Volumes/SSD2T2/rune-eval-data/gtzan/genres/disco/disco.00047.wav";
+        let other = "/Volumes/SSD2T2/rune-eval-data/gtzan/genres/disco/disco.00001.wav";
+        for (name, audio, fails) in [("owner", owner, false), ("other", other, true)] {
+            let (text, pass) = run(
+                name,
+                row(audio, "gtzan/disco", "yes", [4.0, 4.0, 2.0]),
+                row(audio, "gtzan/disco", "yes", [1.6, 1.6, 0.8]),
+            );
+            assert_eq!(!pass, fails, "{name}: {text}");
+            assert_eq!(text.contains("FAIL (drum cells)"), fails, "{name}: {text}");
+        }
     }
 
     #[test]

@@ -64,6 +64,51 @@ const DRUM_TAGS: &[(&str, Drums)] = &[
     ("corpus/real", Drums::Unknown),
 ];
 
+/// Tracks the owner ruled to have no drums, by listening, though their cell tags them as drum
+/// tracks: the path's end under the eval data, the date and the source of each. The manifest is
+/// not edited. A later gate reads them as drum = no (`owner_drums`), and they stay in their cells
+/// for every other metric.
+pub const OWNER_NO_DRUMS: [(&str, &str, &str); 6] = [
+    (
+        "ballroom/BallroomData/Rumba-Misc/Media-103615.wav",
+        "2026-12-08",
+        "owner listening",
+    ),
+    (
+        "gtzan/genres/disco/disco.00047.wav",
+        "2026-12-08",
+        "owner listening",
+    ),
+    (
+        "gtzan/genres/pop/pop.00007.wav",
+        "2026-12-08",
+        "owner listening",
+    ),
+    (
+        "gtzan/genres/pop/pop.00011.wav",
+        "2026-12-08",
+        "owner listening",
+    ),
+    (
+        "ballroom/BallroomData/Rumba-Misc/Media-103809.wav",
+        "2026-12-08",
+        "owner listening",
+    ),
+    (
+        "ballroom/BallroomData/Tango/Media-104808.wav",
+        "2026-12-08",
+        "owner listening",
+    ),
+];
+
+/// The owner's ruling on a track's drums (`OWNER_NO_DRUMS`), by the end of its audio path.
+pub fn owner_drums(audio: &str) -> Option<Drums> {
+    OWNER_NO_DRUMS
+        .iter()
+        .any(|(end, _, _)| audio.ends_with(end))
+        .then_some(Drums::No)
+}
+
 pub fn drum_tag(cell: &str, tags: &[String]) -> Drums {
     // A tag in the manifest wins over the table.
     if tags.iter().any(|t| t == "no-drums") {
@@ -207,7 +252,7 @@ pub fn load_manifest(path: &Path) -> Result<Vec<Track>> {
             _ => Truth::None,
         };
         let (cell, sub) = cell_of(&dataset, &audio);
-        let drums = drum_tag(&cell, &tags);
+        let drums = owner_drums(&audio.to_string_lossy()).unwrap_or_else(|| drum_tag(&cell, &tags));
         let group = group_of(&dataset, &cell, &audio);
         out.push(Track {
             dataset,
@@ -591,6 +636,39 @@ mod tests {
         assert_eq!(tag("gtzan/classical"), Drums::No);
         assert_eq!(tag("gtzan/rock"), Drums::Yes);
         assert_eq!(tag("asap/piano-classical"), Drums::No);
+    }
+
+    #[test]
+    fn the_owners_ruling_makes_six_tracks_drum_no_and_leaves_the_rest() {
+        let root = "/Volumes/SSD2T2/rune-eval-data/";
+        for end in [
+            "ballroom/BallroomData/Rumba-Misc/Media-103615.wav",
+            "gtzan/genres/disco/disco.00047.wav",
+            "gtzan/genres/pop/pop.00007.wav",
+            "gtzan/genres/pop/pop.00011.wav",
+            "ballroom/BallroomData/Rumba-Misc/Media-103809.wav",
+            "ballroom/BallroomData/Tango/Media-104808.wav",
+        ] {
+            assert_eq!(
+                owner_drums(&format!("{root}{end}")),
+                Some(Drums::No),
+                "{end}"
+            );
+        }
+        // Another track of the same cell, and a name that only ends alike, are not touched.
+        assert_eq!(
+            owner_drums(&format!("{root}gtzan/genres/pop/pop.00008.wav")),
+            None
+        );
+        assert_eq!(
+            owner_drums(&format!("{root}gtzan/genres/pop/xpop.00007.wav.bak")),
+            None
+        );
+        assert!(
+            OWNER_NO_DRUMS
+                .iter()
+                .all(|(_, date, source)| *date == "2026-12-08" && *source == "owner listening")
+        );
     }
 
     #[test]

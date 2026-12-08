@@ -461,16 +461,22 @@ pub fn rhythm_with_beat_odf(
             std::mem::replace(&mut r.beats_t, b.iter().map(|&i| i as f64 / FPS).collect());
         // The confidence describes the grid that ships: the same functions, on the slow path.
         let slow_conf = pulse_confidence(slow_clarity.as_deref().unwrap_or_default(), params);
+        let slow_pulse = percentile(&slow_conf, params.pulse_percentile);
         let fast_conf = std::mem::replace(&mut r.conf_w, slow_conf);
         let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
-        if keeps_slow_grid(meter.confidence, r.meter.confidence) {
+        if keeps_slow_grid(
+            meter.confidence,
+            r.meter.confidence,
+            slow_pulse,
+            params.min_pulse,
+        ) {
             r.period = period;
             r.tempo.bpm = round_to(
                 bpm_from_beats(&r.beats_t, 60.0 * FPS / median(&slow_f), params.bpm_span),
                 2,
             );
             r.tempo.motion_octave = 1;
-            r.song_pulse = percentile(&r.conf_w, params.pulse_percentile);
+            r.song_pulse = slow_pulse;
             r.tempo.confidence = round_to(r.song_pulse, 2);
             r.meter = meter;
             r.beats = beats;
@@ -493,10 +499,17 @@ fn pulse_confidence(clarity: &[f64], params: &Params) -> Vec<f64> {
         .collect()
 }
 
-/// Whether the slow grid replaces the fast one: its meter is at least as sure as the fast grid's.
-/// (The other conditions are the fast grid's pulse, `min_pulse`, and `tempo::slow_candidate`.)
-fn keeps_slow_grid(slow_meter_confidence: f64, fast_meter_confidence: f64) -> bool {
-    slow_meter_confidence >= fast_meter_confidence
+/// Whether the slow grid replaces the fast one: its meter is at least as sure as the fast grid's,
+/// and the slow path's own song pulse is at least `min_pulse`, so that a chart with a beat never
+/// has a tempo confidence under `min_pulse`. (The other conditions are the fast grid's pulse and
+/// `tempo::slow_candidate`.)
+fn keeps_slow_grid(
+    slow_meter_confidence: f64,
+    fast_meter_confidence: f64,
+    slow_pulse: f64,
+    min_pulse: f64,
+) -> bool {
+    slow_meter_confidence >= fast_meter_confidence && slow_pulse >= min_pulse
 }
 
 /// The share of the sound that is percussive, smoothed (the energies are `float32`, so are the
@@ -692,9 +705,17 @@ mod tests {
 
     #[test]
     fn the_slow_grid_is_kept_only_when_its_meter_is_as_sure() {
-        assert!(keeps_slow_grid(1.0, 0.35));
-        assert!(keeps_slow_grid(0.5, 0.5));
-        assert!(!keeps_slow_grid(0.34, 0.35));
+        assert!(keeps_slow_grid(1.0, 0.35, 1.0, 0.3));
+        assert!(keeps_slow_grid(0.5, 0.5, 1.0, 0.3));
+        assert!(!keeps_slow_grid(0.34, 0.35, 1.0, 0.3));
+    }
+
+    #[test]
+    fn the_slow_grid_is_not_kept_when_its_pulse_is_under_the_minimum() {
+        // The invariant: a chart with a tempo has a tempo confidence of at least `min_pulse`. A
+        // slow path whose song pulse is under it cannot replace a fast grid that had one.
+        assert!(!keeps_slow_grid(1.0, 0.0, 0.29, 0.3));
+        assert!(keeps_slow_grid(1.0, 0.0, 0.3, 0.3));
     }
 
     #[test]

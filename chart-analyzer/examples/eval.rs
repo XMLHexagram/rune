@@ -328,6 +328,16 @@ fn field(row: &Value, k: &str) -> Option<f64> {
     row.get(k).and_then(Value::as_f64)
 }
 
+/// The drum tag of a row: the tag recorded in it, unless the owner ruled on the track by listening
+/// (`data::owner_drums`), so that rows of earlier runs read as the ruling says.
+fn drums_of(row: &Value) -> &str {
+    if data::owner_drums(str_field(row, "audio")).is_some() {
+        "no"
+    } else {
+        str_field(row, "drums")
+    }
+}
+
 fn str_field<'a>(row: &'a Value, k: &str) -> &'a str {
     row.get(k).and_then(Value::as_str).unwrap_or("")
 }
@@ -371,7 +381,7 @@ fn summarise(key: &str, rows: &[&Value]) -> Value {
     for &(name, f, nodrum_only) in METRICS {
         let vals: Vec<f64> = ok
             .iter()
-            .filter(|r| !nodrum_only || str_field(r, "drums") == "no")
+            .filter(|r| !nodrum_only || drums_of(r) == "no")
             .filter_map(|r| field(r, f))
             .collect();
         let Some(mean) = metrics::mean(&vals) else {
