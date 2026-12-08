@@ -14,6 +14,7 @@ pub mod front;
 mod front_whole;
 pub mod ndimage;
 pub mod np;
+pub mod onset_diag;
 pub mod params;
 pub mod sections;
 pub mod streams;

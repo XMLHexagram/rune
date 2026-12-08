@@ -261,6 +261,22 @@ fn read(name: &str, x: &[f64], peak: f64, beats: &[f64], onsets: &[f64]) -> Read
         )
         .unwrap();
     }
+    // For the onset-committee diagnostics (`examples/diag_onset.rs synth`): with
+    // `ONSET_DIAG_DUMP_DIR` set, the song's samples (little-endian `f32`) and its true beats and
+    // onsets are written there. Nothing else changes.
+    if let Ok(dir) = std::env::var("ONSET_DIAG_DUMP_DIR") {
+        let samples: Vec<u8> = finish(x, peak)
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        std::fs::write(format!("{dir}/{name}.f32"), samples).unwrap();
+        let meta = serde_json::json!({"name": name, "beats": beats, "onsets": onsets});
+        std::fs::write(
+            format!("{dir}/{name}.json"),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+    }
     let est: Vec<f64> = chart.beats.iter().map(|b| b.t).collect();
     let double: Vec<f64> = beats
         .windows(2)

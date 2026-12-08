@@ -156,12 +156,18 @@ impl Stft {
     /// Takes the next samples of the song, and calls `emit` with the row of each frame they
     /// completed.
     pub fn push(&mut self, x: &[f32], emit: &mut impl FnMut(&[f32])) {
+        self.push_complex(x, &mut |row, _| emit(row));
+    }
+
+    /// As `push`, and `emit` also gets the frame's spectrum before the magnitudes are scaled and
+    /// narrowed (the diagnostics' complex-domain curves need the phase).
+    pub fn push_complex(&mut self, x: &[f32], emit: &mut impl FnMut(&[f32], &[Complex<f64>])) {
         for part in x.chunks(PUSH) {
             self.buf.extend_from_slice(part);
             self.len += part.len();
             while self.next * self.hop + self.n / 2 <= self.len {
                 self.frame(self.next);
-                emit(&self.row);
+                emit(&self.row, &self.output);
                 self.next += 1;
             }
             let needed = (self.next * self.hop).saturating_sub(self.n / 2);
@@ -175,10 +181,15 @@ impl Stft {
     /// The song is over: calls `emit` with the rest of the frames, the last ones over the zeros
     /// past its end. There are `ceil((samples + 1) / hop)` in all.
     pub fn finish(&mut self, emit: &mut impl FnMut(&[f32])) {
+        self.finish_complex(&mut |row, _| emit(row));
+    }
+
+    /// As `finish`, with the spectra as `push_complex` gives them.
+    pub fn finish_complex(&mut self, emit: &mut impl FnMut(&[f32], &[Complex<f64>])) {
         let frames = (self.len + 1).div_ceil(self.hop);
         while self.next < frames {
             self.frame(self.next);
-            emit(&self.row);
+            emit(&self.row, &self.output);
             self.next += 1;
         }
     }
@@ -678,6 +689,9 @@ pub struct FrontBuilder {
     hpss: Hpss,
     timbre: ChromaTimbreStage,
     samples: usize,
+    /// The diagnostics' candidate onset curves, made beside the front end; `None` on the normal
+    /// path, which then runs nothing of them.
+    candidates: Option<crate::onset_diag::CandidateStage>,
 }
 
 impl Default for FrontBuilder {
@@ -705,23 +719,59 @@ impl FrontBuilder {
             hpss: Hpss::new(block.max(1), params),
             timbre: ChromaTimbreStage::new(params),
             samples: 0,
+            candidates: None,
         }
+    }
+
+    /// A builder that works as `with_params` does and also makes the candidate onset curves of
+    /// `onset_diag` from each fine frame's spectrum as it comes (`finish_with_candidates` gives
+    /// them). The `Front` it makes is the same one.
+    pub fn with_candidates(block: usize, params: &Params) -> FrontBuilder {
+        let mut b = FrontBuilder::with_params(block, params);
+        b.candidates = Some(crate::onset_diag::CandidateStage::new(
+            N,
+            HOP,
+            SR,
+            N as f64 / 4.0,
+        ));
+        b
     }
 
     /// The next samples of the song: mono, 22050 Hz.
     pub fn push(&mut self, x: &[f32]) {
         self.samples += x.len();
-        self.fine.push(x, &mut |row| self.hpss.push(row));
+        match &mut self.candidates {
+            None => self.fine.push(x, &mut |row| self.hpss.push(row)),
+            Some(c) => self.fine.push_complex(x, &mut |row, spectrum| {
+                self.hpss.push(row);
+                c.push(spectrum);
+            }),
+        }
         self.coarse.push(x, &mut |row| self.timbre.push(row));
     }
 
     /// The song is over: its `Front`.
-    pub fn finish(mut self) -> Front {
-        self.fine.finish(&mut |row| self.hpss.push(row));
+    pub fn finish(self) -> Front {
+        self.finish_with_candidates().0
+    }
+
+    /// The song is over: its `Front` and, for a builder made by `with_candidates`, the candidate
+    /// curves.
+    pub fn finish_with_candidates(mut self) -> (Front, Option<crate::onset_diag::CandidateCurves>) {
+        match &mut self.candidates {
+            None => self.fine.finish(&mut |row| self.hpss.push(row)),
+            Some(c) => self.fine.finish_complex(&mut |row, spectrum| {
+                self.hpss.push(row);
+                c.push(spectrum);
+            }),
+        }
         self.coarse.finish(&mut |row| self.timbre.push(row));
         self.hpss.run(true);
+        let curves = self
+            .candidates
+            .map(crate::onset_diag::CandidateStage::finish);
         let (h, c) = (self.hpss, self.timbre.out);
-        Front {
+        let front = Front {
             samples: self.samples,
             raw_low: h.raw_low.out,
             raw_mid: h.raw_mid.out,
@@ -743,7 +793,8 @@ impl FrontBuilder {
             h_low: h.e.h_low,
             h_mid: h.e.h_mid,
             h_high: h.e.h_high,
-        }
+        };
+        (front, curves)
     }
 }
 

@@ -65,22 +65,25 @@ pub struct Odfs {
 /// The onset streams of the first `nf` frames: low, mid, high percussive and harmonic note
 /// onsets, smoothed (a `float32` result), scaled to the song and capped.
 pub fn odf_streams(f: &Front, nf: usize, params: &Params) -> Odfs {
-    let one = |raw: &[f64]| -> Vec<f64> {
-        let smooth: Vec<f64> = gaussian_filter1d(&raw[..nf], params.odf_sigma)
-            .iter()
-            .map(|&v| f64::from(v as f32))
-            .collect();
-        scale01(&smooth, params.scale_percentile)
-            .into_iter()
-            .map(|v| v.min(params.odf_ceiling))
-            .collect()
-    };
     Odfs {
-        low: one(&f.raw_low),
-        mid: one(&f.raw_mid),
-        high: one(&f.raw_high),
-        harmonic: one(&f.raw_harmonic),
+        low: stream_odf(&f.raw_low[..nf], params),
+        mid: stream_odf(&f.raw_mid[..nf], params),
+        high: stream_odf(&f.raw_high[..nf], params),
+        harmonic: stream_odf(&f.raw_harmonic[..nf], params),
     }
+}
+
+/// One onset stream's curve from a raw onset curve: smoothed (a `float32` result), scaled to the
+/// song and capped. The diagnostics make the candidate onset functions' events through it too.
+pub fn stream_odf(raw: &[f64], params: &Params) -> Vec<f64> {
+    let smooth: Vec<f64> = gaussian_filter1d(raw, params.odf_sigma)
+        .iter()
+        .map(|&v| f64::from(v as f32))
+        .collect();
+    scale01(&smooth, params.scale_percentile)
+        .into_iter()
+        .map(|v| v.min(params.odf_ceiling))
+        .collect()
 }
 
 /// The onset strength for the beat: the whole-spectrum bands, each against its local level,
@@ -320,6 +323,19 @@ fn zscore_columns(cols: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// The rhythm half of `back()`: onset strengths, tempo, beats, meter and downbeats of the first
 /// `nf` fine and `nc` coarse frames.
 pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
+    rhythm_with_beat_odf(f, nf, nc, params, None)
+}
+
+/// [`rhythm`], with `beat_odf` (when given) in place of the onset strength for finding the
+/// beats only: the tempo, its octave and the period the beats follow are still those of the onset
+/// strength. For the diagnostics' simulation of a committee's choice; `None` is `rhythm`.
+pub fn rhythm_with_beat_odf(
+    f: &Front,
+    nf: usize,
+    nc: usize,
+    params: &Params,
+    beat_odf: Option<&[f64]>,
+) -> Rhythm {
     let odfs = odf_streams(f, nf, params);
     // The measure reads the events of one percussive stream as they are picked, before the drum
     // weight is applied to them.
@@ -415,7 +431,7 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
             .zip(&r.odfs.mid)
             .map(|(a, b)| a + b)
             .collect();
-        let b = find_beats(&r.odf, &km, &r.period, params);
+        let b = find_beats(beat_odf.unwrap_or(&r.odf), &km, &r.period, params);
         r.beats_t = b.iter().map(|&i| i as f64 / FPS).collect();
         r.tempo.bpm = round_to(bpm_from_beats(&r.beats_t, bpm0, params.bpm_span), 2);
     }
