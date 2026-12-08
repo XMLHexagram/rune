@@ -1,34 +1,61 @@
-//! Keeps `PARAMS.md` in step with the code: every `const` of the analysis and every `Params`
-//! field has exactly one row there, no row names something that is gone, and every row's
-//! `file:line` points at the line that declares it.
+//! Keeps `PARAMS.md` in step with the code. Every `const` of the analysis and every `Params` field
+//! has exactly one row there, no row names something that is gone, and for each row:
 //!
-//! The sources are scanned line by line, which is enough for the plain declarations they have.
-//! A row is a table line whose first cell is a name in backticks: a constant by its name, a
-//! `Params` field as `Params::name`. Other table lines (the inline literals) are not checked.
+//! - the `file:line` is the line that declares it;
+//! - the value cell is the code's own: the right-hand side of the declaration for a constant (or
+//!   `(long)` when it is over 80 characters), `{:?}` of `Params::default()`'s field for a field;
+//! - the class is one of A, B, C, D, E or none (E may be followed by a note in brackets).
+//!
+//! The sources are scanned line by line, which is enough for the plain declarations they have. A
+//! row is a table line whose first cell is a name in backticks: a constant by its name (with the
+//! file in front, `file.rs::NAME`, where two files have one), a `Params` field as `Params::name`.
+//! Other table lines (the inline literals) are not checked.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use chart_analyzer::Params;
+
 /// The files whose constants the ledger covers.
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 7] = [
     "back.rs",
     "tempo.rs",
     "sections.rs",
     "streams.rs",
     "front.rs",
+    "ndimage.rs",
+    "decode.rs",
 ];
+
+/// The longest value a row spells out.
+const LONG: usize = 80;
 
 fn read(path: &str) -> String {
     let full = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
     fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()))
 }
 
-/// The names of the `const` items outside the test module of `src`, with their line numbers
-/// (from 1).
-fn consts(src: &str) -> Vec<(String, usize)> {
+/// What a row says of a value: the text itself, whitespace collapsed, or `(long)`.
+fn shown(value: &str) -> String {
+    let one: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.len() > LONG {
+        "(long)".to_string()
+    } else {
+        one
+    }
+}
+
+struct Declared {
+    place: String,
+    value: String,
+}
+
+/// The `const` items outside the test module of `src`: name, line (from 1) and value as written.
+fn consts(src: &str) -> Vec<(String, usize, String)> {
+    let lines: Vec<&str> = src.lines().collect();
     let mut found = vec![];
-    for (i, line) in src.lines().enumerate() {
+    for (i, line) in lines.iter().enumerate() {
         let line = line.trim_start();
         if line.starts_with("#[cfg(test)]") {
             break;
@@ -37,13 +64,35 @@ fn consts(src: &str) -> Vec<(String, usize)> {
             .strip_prefix("pub(crate) ")
             .or_else(|| line.strip_prefix("pub "))
             .unwrap_or(line);
-        if let Some(rest) = rest.strip_prefix("const ") {
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            found.push((name, i + 1));
+        let Some(rest) = rest.strip_prefix("const ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        // `const fn` and the like are not constants.
+        if name.is_empty() || name.chars().any(|c| c.is_ascii_lowercase()) {
+            continue;
         }
+        // The value: after the first `=`, up to the `;` outside any brackets.
+        let mut text = lines[i..].join("\n");
+        let eq = text.find('=').expect("a const has a value");
+        text = text[eq + 1..].to_string();
+        let (mut depth, mut quoted, mut end) = (0i32, false, text.len());
+        for (at, c) in text.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                '[' | '(' | '{' if !quoted => depth += 1,
+                ']' | ')' | '}' if !quoted => depth -= 1,
+                ';' if !quoted && depth == 0 => {
+                    end = at;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        found.push((name, i + 1, shown(&text[..end])));
     }
     found
 }
@@ -68,35 +117,109 @@ fn fields(src: &str) -> Vec<(String, usize)> {
     found
 }
 
-/// The rows of the ledger: the name in backticks, and the `file:line` of the second cell.
-fn rows(md: &str) -> Vec<(String, String)> {
-    md.lines()
-        .filter(|l| l.starts_with("| `"))
-        .map(|l| {
-            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
-            (
-                cells[1].trim_matches('`').to_string(),
-                cells[2].trim_matches('`').to_string(),
-            )
+/// `{:?}` of the default `Params`, field by field: the text of each value.
+fn default_values() -> BTreeMap<String, String> {
+    let text = format!("{:?}", Params::default());
+    let inner = text
+        .strip_prefix("Params { ")
+        .and_then(|t| t.strip_suffix(" }"))
+        .expect("the shape of Debug");
+    let (mut depth, mut piece, mut pieces) = (0, String::new(), vec![]);
+    for c in inner.chars() {
+        match c {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            pieces.push(std::mem::take(&mut piece));
+        } else {
+            piece.push(c);
+        }
+    }
+    pieces.push(piece);
+    pieces
+        .iter()
+        .map(|p| {
+            let (name, value) = p.split_once(':').expect("name: value");
+            (name.trim().to_string(), shown(value))
         })
         .collect()
 }
 
+/// The cells of a ledger row: the name, `file:line`, value, class (the others are for people).
+struct Row {
+    name: String,
+    place: String,
+    value: String,
+    class: String,
+}
+
+fn rows(md: &str) -> Vec<Row> {
+    md.lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            assert!(cells.len() >= 9, "a row has 7 cells: {l}");
+            Row {
+                name: cells[1].trim_matches('`').to_string(),
+                place: cells[2].trim_matches('`').to_string(),
+                value: cells[3].trim_matches('`').to_string(),
+                class: cells[5].to_string(),
+            }
+        })
+        .collect()
+}
+
+/// Whether `class` is A, B, C, D, E or none, with a note in brackets after it.
+fn is_class(class: &str) -> bool {
+    let word = class.split(" (").next().unwrap_or("");
+    let note_ok =
+        class == word || (class.starts_with(&format!("{word} (")) && class.ends_with(')'));
+    ["A", "B", "C", "D", "E", "none"].contains(&word) && note_ok
+}
+
 #[test]
-fn every_constant_and_field_has_one_row_and_every_row_a_constant_or_field() {
-    // What the code declares: the key of its row, and where.
-    let mut declared: BTreeMap<String, (String, usize)> = BTreeMap::new();
+fn every_constant_and_field_has_one_right_row_and_every_row_a_constant_or_field() {
+    // What the code declares: the key of its row, and where, and its value.
+    let mut per_file: Vec<(String, String, usize, String)> = vec![];
     for file in SOURCES {
-        let path = format!("src/{file}");
-        for (name, line) in consts(&read(&path)) {
-            let old = declared.insert(name.clone(), (path.clone(), line));
-            assert!(old.is_none(), "const {name} is declared twice");
+        for (name, line, value) in consts(&read(&format!("src/{file}"))) {
+            per_file.push((file.to_string(), name, line, value));
         }
     }
-    for (name, line) in fields(&read("src/params.rs")) {
+    let mut declared: BTreeMap<String, Declared> = BTreeMap::new();
+    for (file, name, line, value) in &per_file {
+        let shared = per_file.iter().filter(|(_, n, _, _)| n == name).count() > 1;
+        let key = if shared {
+            format!("{file}::{name}")
+        } else {
+            name.clone()
+        };
+        let place = format!("{file}:{line}");
+        let old = declared.insert(
+            key.clone(),
+            Declared {
+                place,
+                value: value.clone(),
+            },
+        );
+        assert!(old.is_none(), "{key} is declared twice");
+    }
+    let defaults = default_values();
+    let field_names = fields(&read("src/params.rs"));
+    assert_eq!(field_names.len(), defaults.len(), "every field is in Debug");
+    for (name, line) in field_names {
+        let value = defaults
+            .get(&name)
+            .unwrap_or_else(|| panic!("{name} is not in the Debug of Params"))
+            .clone();
         declared.insert(
             format!("Params::{name}"),
-            ("src/params.rs".to_string(), line),
+            Declared {
+                place: format!("params.rs:{line}"),
+                value,
+            },
         );
     }
     assert!(
@@ -106,16 +229,21 @@ fn every_constant_and_field_has_one_row_and_every_row_a_constant_or_field() {
     );
 
     let mut count: BTreeMap<String, usize> = BTreeMap::new();
-    let ledger = read("PARAMS.md");
-    for (name, place) in rows(&ledger) {
-        *count.entry(name.clone()).or_default() += 1;
-        let Some((path, line)) = declared.get(&name) else {
-            panic!("PARAMS.md has a row for {name}, which the code does not declare");
+    for row in rows(&read("PARAMS.md")) {
+        *count.entry(row.name.clone()).or_default() += 1;
+        let Some(want) = declared.get(&row.name) else {
+            panic!(
+                "PARAMS.md has a row for {}, which the code does not declare",
+                row.name
+            );
         };
-        assert_eq!(
-            place,
-            format!("{path}:{line}").replace("src/", ""),
-            "the place of {name}"
+        assert_eq!(row.place, want.place, "the place of {}", row.name);
+        assert_eq!(row.value, want.value, "the value of {}", row.name);
+        assert!(
+            is_class(&row.class),
+            "the class of {} is {:?}",
+            row.name,
+            row.class
         );
     }
     for name in declared.keys() {
@@ -125,4 +253,15 @@ fn every_constant_and_field_has_one_row_and_every_row_a_constant_or_field() {
             "{name} needs exactly one row in PARAMS.md"
         );
     }
+}
+
+#[test]
+fn the_scan_reads_values_as_written() {
+    let src = "const A: f64 = 1.5;\nconst B: [(f64, f64); 2] = [(0.5, 0.5),\n    (1.0, 1.0)];\npub const fn f() {}\n";
+    let found = consts(src);
+    let names: Vec<_> = found.iter().map(|(n, ..)| n.as_str()).collect();
+    assert_eq!(names, ["A", "B"]);
+    assert_eq!(found[0].2, "1.5");
+    assert_eq!(found[1].2, "[(0.5, 0.5), (1.0, 1.0)]");
+    assert!(is_class("E (pending hand test)") && is_class("none") && !is_class("B?"));
 }

@@ -2,8 +2,15 @@
 //! `Params::default()` is what the analysis has always used, bit for bit. Every field has a row
 //! in `PARAMS.md` that says where its value comes from; a test keeps the two in step.
 //!
+//! [`Params::validate`] says whether a set can be used; the `*_with` entry points of the crate
+//! call it.
+//!
 //! What is not here stays a `const` where it is used: the sample rate, the FFT sizes and hops
 //! (see `front`), lengths of arrays, and everything else the shape of the data depends on.
+
+use std::fmt;
+
+use crate::front::{CFPS, FPS, N, SR};
 
 /// A band of the spectrum an onset curve is made from: its edges (Hz) and the number of frames
 /// the spectrum is compared back over.
@@ -294,5 +301,363 @@ impl Default for Params {
             takeover_steps: 4,
             lead_sound: 0.1,
         }
+    }
+}
+
+/// Why a set of [`Params`] cannot be used: the field and what is wrong with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamError {
+    pub field: &'static str,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for ParamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "params.{}: {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for ParamError {}
+
+type Check = Result<(), ParamError>;
+
+fn ensure(ok: bool, field: &'static str, reason: &'static str) -> Check {
+    if ok {
+        Ok(())
+    } else {
+        Err(ParamError { field, reason })
+    }
+}
+
+fn positive(v: f64, field: &'static str) -> Check {
+    ensure(
+        v.is_finite() && v > 0.0,
+        field,
+        "must be finite and above 0",
+    )
+}
+
+fn non_negative(v: f64, field: &'static str) -> Check {
+    ensure(
+        v.is_finite() && v >= 0.0,
+        field,
+        "must be finite and at least 0",
+    )
+}
+
+fn fraction(v: f64, field: &'static str) -> Check {
+    ensure(
+        v.is_finite() && (0.0..=1.0).contains(&v),
+        field,
+        "must be between 0 and 1",
+    )
+}
+
+fn percentile(v: f64, field: &'static str) -> Check {
+    ensure(
+        v.is_finite() && (0.0..=100.0).contains(&v),
+        field,
+        "must be between 0 and 100",
+    )
+}
+
+fn at_least_one(v: usize, field: &'static str) -> Check {
+    ensure(v >= 1, field, "must be at least 1")
+}
+
+fn ordered(range: (f64, f64), field: &'static str) -> Check {
+    ensure(
+        range.0.is_finite() && range.1.is_finite() && 0.0 < range.0 && range.0 < range.1,
+        field,
+        "must be two finite frequencies, 0 < low < high",
+    )
+}
+
+/// The bin of `hz` in an `N`-point spectrum is inside it (rounded, as `front::hz_bin` does).
+fn in_spectrum(hz: f64, field: &'static str) -> Check {
+    ensure(
+        hz.is_finite() && hz >= 0.0 && hz <= (SR / 2) as f64,
+        field,
+        "must be a frequency from 0 Hz to the Nyquist frequency",
+    )
+}
+
+impl FluxBand {
+    fn validate(&self, field: &'static str) -> Check {
+        in_spectrum(self.lo, field)?;
+        in_spectrum(self.hi, field)?;
+        // The band must hold at least one bin once its edges are rounded.
+        let bin = |hz: f64| (hz * N as f64 / SR as f64).round();
+        ensure(
+            bin(self.lo) < bin(self.hi),
+            field,
+            "must hold at least one bin",
+        )?;
+        at_least_one(self.lag, field)
+    }
+}
+
+impl Params {
+    /// Whether these numbers can be analysed with: sizes of at least 1, an odd median, ordered
+    /// ranges, fractions between 0 and 1, steps of at least one frame. `Params::default()` passes.
+    /// It does not judge whether a set is a good one, only whether the analysis can run with it
+    /// without panicking or reading outside its arrays.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        let p = self;
+        // front.rs
+        ensure(
+            p.median_size >= 1 && p.median_size % 2 == 1,
+            "median_size",
+            "must be odd and at least 1",
+        )?;
+        positive(f64::from(p.compression), "compression")?;
+        ordered(p.chroma_range, "chroma_range")?;
+        positive(f64::from(p.chroma_compression), "chroma_compression")?;
+        ordered(p.timbre_range, "timbre_range")?;
+        positive(f64::from(p.timbre_floor), "timbre_floor")?;
+        positive(f64::from(p.loud_floor), "loud_floor")?;
+        for (band, name) in [
+            (&p.raw_low, "raw_low"),
+            (&p.raw_mid, "raw_mid"),
+            (&p.raw_high, "raw_high"),
+            (&p.raw_harmonic, "raw_harmonic"),
+            (&p.band_low, "band_low"),
+            (&p.band_mid, "band_mid"),
+            (&p.band_high, "band_high"),
+        ] {
+            band.validate(name)?;
+        }
+        at_least_one(p.flux_max_size, "flux_max_size")?;
+        in_spectrum(p.energy_low_end, "energy_low_end")?;
+        in_spectrum(p.energy_mid_end, "energy_mid_end")?;
+        in_spectrum(p.energy_high_start, "energy_high_start")?;
+        ensure(
+            p.energy_low_end <= p.energy_mid_end && p.energy_mid_end <= p.energy_high_start,
+            "energy_low_end",
+            "the energy edges must be in order: low end, mid end, high start",
+        )?;
+        // back.rs
+        positive(p.odf_sigma, "odf_sigma")?;
+        percentile(p.scale_percentile, "scale_percentile")?;
+        positive(p.odf_ceiling, "odf_ceiling")?;
+        ensure(
+            p.local_seconds.is_finite() && p.local_seconds * FPS >= 1.0,
+            "local_seconds",
+            "must be at least one frame",
+        )?;
+        fraction(p.local_floor, "local_floor")?;
+        ensure(p.clarity_from.is_finite(), "clarity_from", "must be finite")?;
+        positive(p.clarity_range, "clarity_range")?;
+        fraction(p.min_pulse, "min_pulse")?;
+        percentile(p.pulse_percentile, "pulse_percentile")?;
+        positive(p.skipped_beat, "skipped_beat")?;
+        at_least_one(p.half_beat_span, "half_beat_span")?;
+        at_least_one(p.bpm_span, "bpm_span")?;
+        ensure(
+            !p.meters.is_empty(),
+            "meters",
+            "must list at least one meter",
+        )?;
+        for &(beats, prior) in &p.meters {
+            at_least_one(beats, "meters")?;
+            positive(prior, "meters")?;
+        }
+        ensure(
+            p.downbeat_weights.iter().all(|w| w.is_finite()),
+            "downbeat_weights",
+            "must be finite",
+        )?;
+        positive(p.meter_margin, "meter_margin")?;
+        positive(p.strength_full, "strength_full")?;
+        positive(p.percussive_sigma, "percussive_sigma")?;
+        percentile(p.bright_low_percentile, "bright_low_percentile")?;
+        percentile(p.bright_high_percentile, "bright_high_percentile")?;
+        ensure(
+            p.bright_low_percentile < p.bright_high_percentile,
+            "bright_low_percentile",
+            "must be below bright_high_percentile",
+        )?;
+        fraction(f64::from(p.bright_sound), "bright_sound")?;
+        percentile(p.loud_top_percentile, "loud_top_percentile")?;
+        percentile(p.loud_floor_percentile, "loud_floor_percentile")?;
+        positive(p.loud_range_db, "loud_range_db")?;
+        // tempo.rs
+        ensure(
+            !p.multiples.is_empty(),
+            "multiples",
+            "must list at least one multiple",
+        )?;
+        for &(multiple, weight) in &p.multiples {
+            positive(multiple, "multiples")?;
+            non_negative(weight, "multiples")?;
+        }
+        positive(p.min_bpm, "min_bpm")?;
+        positive(p.max_bpm, "max_bpm")?;
+        ensure(p.min_bpm < p.max_bpm, "min_bpm", "must be below max_bpm")?;
+        // The tempo lags are whole frames: there must be at least one, and one beat of the
+        // fastest tempo must be at least a frame.
+        ensure(
+            p.max_bpm <= 60.0 * FPS,
+            "max_bpm",
+            "must be at most one beat per frame",
+        )?;
+        positive(p.prior_bpm, "prior_bpm")?;
+        ensure(
+            p.tempo_win.is_finite() && p.tempo_win * FPS >= 1.0,
+            "tempo_win",
+            "must be at least one frame",
+        )?;
+        ensure(
+            p.tempo_step.is_finite() && p.tempo_step * FPS >= 1.0,
+            "tempo_step",
+            "must be at least one frame",
+        )?;
+        ensure(
+            p.feel_win.is_finite() && p.feel_win * FPS >= 2.0,
+            "feel_win",
+            "must be at least two frames",
+        )?;
+        ensure(
+            p.feel_step.is_finite() && p.feel_step * FPS >= 1.0,
+            "feel_step",
+            "must be at least one frame",
+        )?;
+        ordered(p.feel_band, "feel_band")?;
+        non_negative(p.feel_fast, "feel_fast")?;
+        positive(p.fast_below, "fast_below")?;
+        non_negative(p.double_tolerance, "double_tolerance")?;
+        non_negative(p.tempo_change, "tempo_change")?;
+        positive(p.anchor_width, "anchor_width")?;
+        ensure(
+            p.evidence_floor.is_finite() && 0.0 < p.evidence_floor && p.evidence_floor <= 1.0,
+            "evidence_floor",
+            "must be above 0 and at most 1",
+        )?;
+        non_negative(p.beat_tightness, "beat_tightness")?;
+        // sections.rs
+        non_negative(p.loud_weight, "loud_weight")?;
+        positive(p.compare_seconds, "compare_seconds")?;
+        at_least_one(p.min_kernel, "min_kernel")?;
+        positive(p.section_seconds, "section_seconds")?;
+        at_least_one(p.min_section_units, "min_section_units")?;
+        fraction(p.section_threshold, "section_threshold")?;
+        positive(p.seconds_per_section, "seconds_per_section")?;
+        fraction(p.snap_confidence, "snap_confidence")?;
+        ensure(
+            p.half_second.is_finite() && p.half_second * CFPS >= 1.0,
+            "half_second",
+            "must be at least one coarse frame",
+        )?;
+        ensure(
+            p.same_section.is_finite() && (-1.0..=1.0).contains(&p.same_section),
+            "same_section",
+            "must be a cosine similarity, between -1 and 1",
+        )?;
+        ensure(
+            p.phrase_unit.is_finite() && p.phrase_unit * CFPS >= 1.0,
+            "phrase_unit",
+            "must be at least one coarse frame",
+        )?;
+        at_least_one(p.phrase_kernel, "phrase_kernel")?;
+        fraction(p.phrase_threshold, "phrase_threshold")?;
+        fraction(p.phrase_min_loudness, "phrase_min_loudness")?;
+        // streams.rs
+        for &gap in &p.pick_gaps {
+            non_negative(gap, "pick_gaps")?;
+        }
+        non_negative(f64::from(p.pick_delta), "pick_delta")?;
+        ensure(
+            p.pick_average.is_finite() && p.pick_average * FPS >= 1.0,
+            "pick_average",
+            "must be at least one frame",
+        )?;
+        non_negative(f64::from(p.pick_floor), "pick_floor")?;
+        non_negative(p.min_lead, "min_lead")?;
+        ensure(
+            p.lead_step.is_finite() && p.lead_step * FPS >= 1.0,
+            "lead_step",
+            "must be at least one frame",
+        )?;
+        positive(p.busy_sigma, "busy_sigma")?;
+        percentile(p.busy_percentile, "busy_percentile")?;
+        positive(p.busy_ceiling, "busy_ceiling")?;
+        positive(p.share_sigma, "share_sigma")?;
+        non_negative(f64::from(p.share_power), "share_power")?;
+        non_negative(f64::from(p.share_base), "share_base")?;
+        fraction(p.silence, "silence")?;
+        non_negative(p.min_salience, "min_salience")?;
+        positive(p.takeover_ratio, "takeover_ratio")?;
+        at_least_one(p.takeover_steps, "takeover_steps")?;
+        fraction(p.lead_sound, "lead_sound")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    /// A sweep's mistake: the field it should be refused for, and how to make it.
+    type Mistake = (&'static str, fn(&mut Params));
+
+    #[test]
+    fn the_defaults_are_valid() {
+        assert_eq!(Params::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn what_a_sweep_could_get_wrong_is_refused() {
+        let bad: [Mistake; 14] = [
+            ("median_size", |p| p.median_size = 16),
+            ("median_size", |p| p.median_size = 0),
+            ("min_bpm", |p| p.min_bpm = p.max_bpm),
+            ("max_bpm", |p| p.max_bpm = 7000.0),
+            ("chroma_range", |p| p.chroma_range = (5000.0, 80.0)),
+            ("feel_band", |p| p.feel_band = (0.0, 12.0)),
+            ("raw_mid", |p| p.raw_mid.lag = 0),
+            ("raw_low", |p| {
+                p.raw_low = FluxBand {
+                    lo: 100.0,
+                    hi: 100.0,
+                    lag: 2,
+                }
+            }),
+            ("min_pulse", |p| p.min_pulse = 1.5),
+            ("half_second", |p| p.half_second = 0.01),
+            ("phrase_kernel", |p| p.phrase_kernel = 0),
+            ("meters", |p| p.meters.clear()),
+            ("scale_percentile", |p| p.scale_percentile = f64::NAN),
+            ("energy_low_end", |p| p.energy_low_end = 5000.0),
+        ];
+        for (field, change) in bad {
+            let mut p = Params::default();
+            change(&mut p);
+            let err = p.validate().expect_err(field);
+            assert_eq!(err.field, field, "{err}");
+        }
+    }
+
+    #[test]
+    fn the_entry_points_refuse_invalid_params() {
+        let p = Params {
+            median_size: 16,
+            ..Params::default()
+        };
+        let err = crate::analyze_with(&[0.0; 4096], &p).expect_err("an even median");
+        assert!(err.to_string().contains("median_size"), "{err}");
+        let source: Box<dyn crate::MediaSource> = Box::new(std::io::Cursor::new(Vec::<u8>::new()));
+        let cancel = AtomicBool::new(false);
+        let err = crate::analyze_source_with(source, None, "x", &cancel, &p).expect_err("refused");
+        assert!(err.to_string().contains("median_size"), "{err}");
+        let err = crate::analyze_file_with(
+            &fsio::FsIo::new(),
+            std::path::Path::new("/nonexistent.wav"),
+            &cancel,
+            &p,
+        )
+        .expect_err("refused");
+        assert!(err.to_string().contains("median_size"), "{err}");
     }
 }

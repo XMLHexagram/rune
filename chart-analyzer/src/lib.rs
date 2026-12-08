@@ -31,12 +31,18 @@ pub use params::Params;
 
 /// The chart of mono samples at 22050 Hz.
 pub fn analyze(samples: &[f32]) -> Chart {
-    analyze_with(samples, &Params::default())
+    let params = Params::default();
+    back::back_with(&front::front_with(samples, &params), None, &params)
 }
 
-/// [`analyze`] with `params` in place of the defaults.
-pub fn analyze_with(samples: &[f32], params: &Params) -> Chart {
-    back::back_with(&front::front_with(samples, params), None, params)
+/// [`analyze`] with `params` in place of the defaults. Fails when [`Params::validate`] does.
+pub fn analyze_with(samples: &[f32], params: &Params) -> Result<Chart> {
+    params.validate()?;
+    Ok(back::back_with(
+        &front::front_with(samples, params),
+        None,
+        params,
+    ))
 }
 
 /// The chart of the audio file at `path`: its title is the file's stem, its `audio` the path
@@ -47,13 +53,15 @@ pub fn analyze_file(fsio: &FsIo, path: &Path, cancel: &AtomicBool) -> Result<Cha
     analyze_file_with(fsio, path, cancel, &Params::default())
 }
 
-/// [`analyze_file`] with `params` in place of the defaults.
+/// [`analyze_file`] with `params` in place of the defaults. Fails when [`Params::validate`] does,
+/// before anything is read.
 pub fn analyze_file_with(
     fsio: &FsIo,
     path: &Path,
     cancel: &AtomicBool,
     params: &Params,
 ) -> Result<Chart> {
+    params.validate()?;
     let start = Instant::now();
     let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
@@ -79,7 +87,8 @@ pub fn analyze_source(
     analyze_source_with(source, extension, name, cancel, &Params::default())
 }
 
-/// [`analyze_source`] with `params` in place of the defaults.
+/// [`analyze_source`] with `params` in place of the defaults. Fails when [`Params::validate`]
+/// does, before anything is read.
 pub fn analyze_source_with(
     source: Box<dyn MediaSource>,
     extension: Option<&str>,
@@ -87,6 +96,7 @@ pub fn analyze_source_with(
     cancel: &AtomicBool,
     params: &Params,
 ) -> Result<Chart> {
+    params.validate()?;
     let start = Instant::now();
     let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_source_with(source, extension, cancel, &mut |samples| {
