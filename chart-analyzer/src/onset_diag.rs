@@ -52,6 +52,9 @@ pub struct CandidateCurves {
     pub complex_domain: Vec<f64>,
     pub hfc: Vec<f64>,
     pub flux: Vec<f64>,
+    /// SuperFlux over the HPSS harmonic part's magnitudes (made in `front`'s blocks, see
+    /// [`crate::front::FrontBuilder::with_candidates`]); empty from a stage on its own.
+    pub superflux_harmonic: Vec<f64>,
 }
 
 impl CandidateCurves {
@@ -166,30 +169,23 @@ fn phasor(z: Complex<f64>) -> Complex<f64> {
     }
 }
 
-/// The candidate curves, made as the fine frames' spectra come.
-pub struct CandidateStage {
-    scale: f64,
+/// SuperFlux over a stream of magnitude spectra: each frame's filtered, logged spectrum against
+/// the widest of its neighbouring bands `lag` frames before. It is the candidate stage's
+/// SuperFlux, and the stage `front` runs over the HPSS harmonic magnitudes.
+pub struct SuperfluxStage {
     filterbank: LogFilterbank,
-    /// The SuperFlux lag (frames) and the last `lag` frames' filtered, logged spectra.
+    /// The lag (frames) and the last `lag` frames' filtered, logged spectra.
     lag: usize,
     history: std::collections::VecDeque<Vec<f64>>,
     bands: Vec<f64>,
-    mags: Vec<f64>,
-    /// The scaled magnitudes of the last frame, and the spectra (scaled) of the last two.
-    last_mag: Vec<f64>,
-    spectra: [Vec<Complex<f64>>; 2],
-    frames: usize,
-    out: CandidateCurves,
+    out: Vec<f64>,
 }
 
-impl CandidateStage {
+impl SuperfluxStage {
     /// A stage for spectra of an `n`-point window (Hann) with hop `hop` samples at `sr` Hz.
-    /// `scale` divides the magnitudes the flux, the HFC and the complex domain read (the
-    /// SuperFlux filterbank reads the raw ones, as the reference does).
-    pub fn new(n: usize, hop: usize, sr: usize, scale: f64) -> CandidateStage {
+    pub fn new(n: usize, hop: usize, sr: usize) -> SuperfluxStage {
         let window = crate::np::hanning(n);
-        CandidateStage {
-            scale,
+        SuperfluxStage {
             filterbank: LogFilterbank::new(
                 n / 2,
                 sr as f64,
@@ -200,26 +196,18 @@ impl CandidateStage {
             lag: diff_frames(&window, hop, DIFF_RATIO),
             history: Default::default(),
             bands: vec![],
-            mags: vec![],
-            last_mag: vec![],
-            spectra: [vec![], vec![]],
-            frames: 0,
-            out: CandidateCurves::default(),
+            out: vec![],
         }
     }
 
-    /// The SuperFlux lag in frames.
+    /// The lag in frames.
     pub fn lag(&self) -> usize {
         self.lag
     }
 
-    /// Takes the next frame's spectrum (the FFT of the windowed frame, not scaled).
-    pub fn push(&mut self, spectrum: &[Complex<f64>]) {
-        self.mags.clear();
-        self.mags.extend(spectrum.iter().map(|c| c.norm()));
-        // SuperFlux: the filtered, logged spectrum against the widest of its neighbours `lag` frames
-        // before.
-        self.filterbank.apply(&self.mags, &mut self.bands);
+    /// Takes the next frame's magnitudes (the raw ones, as the FFT gives them).
+    pub fn push(&mut self, mags: &[f64]) {
+        self.filterbank.apply(mags, &mut self.bands);
         for v in &mut self.bands {
             *v = (LOG_MUL * *v + LOG_ADD).log10();
         }
@@ -238,7 +226,7 @@ impl CandidateStage {
         } else {
             0.0
         };
-        self.out.superflux.push(superflux);
+        self.out.push(superflux);
         let spent = if self.history.len() == self.lag {
             self.history.pop_front()
         } else {
@@ -247,6 +235,52 @@ impl CandidateStage {
         let mut kept = spent.unwrap_or_default();
         kept.clone_from(&self.bands);
         self.history.push_back(kept);
+    }
+
+    /// The curve so far, one value per frame pushed.
+    pub fn finish(self) -> Vec<f64> {
+        self.out
+    }
+}
+
+/// The candidate curves, made as the fine frames' spectra come.
+pub struct CandidateStage {
+    scale: f64,
+    superflux: SuperfluxStage,
+    mags: Vec<f64>,
+    /// The scaled magnitudes of the last frame, and the spectra (scaled) of the last two.
+    last_mag: Vec<f64>,
+    spectra: [Vec<Complex<f64>>; 2],
+    frames: usize,
+    out: CandidateCurves,
+}
+
+impl CandidateStage {
+    /// A stage for spectra of an `n`-point window (Hann) with hop `hop` samples at `sr` Hz.
+    /// `scale` divides the magnitudes the flux, the HFC and the complex domain read (the
+    /// SuperFlux filterbank reads the raw ones, as the reference does).
+    pub fn new(n: usize, hop: usize, sr: usize, scale: f64) -> CandidateStage {
+        CandidateStage {
+            scale,
+            superflux: SuperfluxStage::new(n, hop, sr),
+            mags: vec![],
+            last_mag: vec![],
+            spectra: [vec![], vec![]],
+            frames: 0,
+            out: CandidateCurves::default(),
+        }
+    }
+
+    /// The SuperFlux lag in frames.
+    pub fn lag(&self) -> usize {
+        self.superflux.lag()
+    }
+
+    /// Takes the next frame's spectrum (the FFT of the windowed frame, not scaled).
+    pub fn push(&mut self, spectrum: &[Complex<f64>]) {
+        self.mags.clear();
+        self.mags.extend(spectrum.iter().map(|c| c.norm()));
+        self.superflux.push(&self.mags);
 
         // Flux and HFC read the magnitudes in the units of sample amplitude.
         let s: Vec<f64> = self.mags.iter().map(|m| m / self.scale).collect();
@@ -286,7 +320,8 @@ impl CandidateStage {
     }
 
     /// The song is over: its curves.
-    pub fn finish(self) -> CandidateCurves {
+    pub fn finish(mut self) -> CandidateCurves {
+        self.out.superflux = self.superflux.finish();
         self.out
     }
 }

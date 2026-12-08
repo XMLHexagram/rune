@@ -420,6 +420,8 @@ struct Hpss {
     band_high: Superflux,
     flux: Vec<f64>,
     scratch: FluxScratch,
+    /// The diagnostics' SuperFlux over the harmonic magnitudes; `None` on the normal path.
+    harmonic_superflux: Option<crate::onset_diag::SuperfluxStage>,
 }
 
 impl Hpss {
@@ -459,6 +461,7 @@ impl Hpss {
             band_high: new_flux(&params.band_high),
             flux: Vec::new(),
             scratch: FluxScratch::default(),
+            harmonic_superflux: None,
         }
     }
 
@@ -503,7 +506,9 @@ impl Hpss {
             self.median_size,
         );
         let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
+        let mut harmonic = Vec::new();
         for t in from..to {
+            harmonic.clear();
             for b in 0..bins {
                 let i = (t - lo) * bins + b;
                 let (v, h2, p2) = (
@@ -517,6 +522,13 @@ impl Hpss {
                 self.l.data.push((self.compression * v).ln_1p());
                 self.lp.data.push((self.compression * p).ln_1p());
                 self.lh.data.push((self.compression * h).ln_1p());
+                if self.harmonic_superflux.is_some() {
+                    // The raw magnitude, as the full-mix SuperFlux reads it.
+                    harmonic.push(f64::from(h) * (N / 4) as f64);
+                }
+            }
+            if let Some(stage) = &mut self.harmonic_superflux {
+                stage.push(&harmonic);
             }
             let [p, h, low, mid, high, h_low, h_mid, h_high] =
                 energy_sums(&energy_p, &energy_h, self.energy_bins);
@@ -734,6 +746,7 @@ impl FrontBuilder {
             SR,
             N as f64 / 4.0,
         ));
+        b.hpss.harmonic_superflux = Some(crate::onset_diag::SuperfluxStage::new(N, HOP, SR));
         b
     }
 
@@ -767,9 +780,12 @@ impl FrontBuilder {
         }
         self.coarse.finish(&mut |row| self.timbre.push(row));
         self.hpss.run(true);
-        let curves = self
+        let mut curves = self
             .candidates
             .map(crate::onset_diag::CandidateStage::finish);
+        if let (Some(curves), Some(stage)) = (&mut curves, self.hpss.harmonic_superflux.take()) {
+            curves.superflux_harmonic = stage.finish();
+        }
         let (h, c) = (self.hpss, self.timbre.out);
         let front = Front {
             samples: self.samples,
@@ -891,5 +907,38 @@ mod tests {
                 assert_same(&b.finish(), &whole);
             }
         }
+    }
+
+    #[test]
+    fn the_harmonic_superflux_is_the_whole_array_one_for_any_block_and_push_size() {
+        use crate::front_whole::harmonic_magnitudes;
+        use crate::onset_diag::SuperfluxStage;
+        let x = signal(3.0);
+        let h = harmonic_magnitudes(&x);
+        let mut stage = SuperfluxStage::new(N, HOP, SR);
+        for t in 0..h.frames {
+            let row: Vec<f64> = h
+                .row(t)
+                .iter()
+                .map(|&v| f64::from(v) * (N / 4) as f64)
+                .collect();
+            stage.push(&row);
+        }
+        let want = stage.finish();
+        assert!(want.iter().any(|&v| v > 0.0));
+        let params = Params::default();
+        for block in [1, 7, 17, 256, 5000] {
+            for chunk in [137, 4099] {
+                let mut b = FrontBuilder::with_candidates(block, &params);
+                x.chunks(chunk).for_each(|p| b.push(p));
+                let (_, curves) = b.finish_with_candidates();
+                let got = curves.expect("made with candidates").superflux_harmonic;
+                assert_eq!(got, want, "block {block}, chunk {chunk}");
+            }
+        }
+        // The normal builder runs none of it, and makes the same front.
+        let mut plain = FrontBuilder::with_block(256);
+        plain.push(&x);
+        assert!(plain.finish_with_candidates().1.is_none());
     }
 }

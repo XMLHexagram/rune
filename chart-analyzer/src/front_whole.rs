@@ -293,3 +293,23 @@ pub fn front_whole(x: &[f32]) -> Front {
         h_high: e.h_high,
     }
 }
+
+/// The harmonic part's magnitudes `h = v * mask` of every frame (the spectrogram's own scale,
+/// magnitudes divided by `n / 4`), as `hpss` forms them before the log: what the diagnostics'
+/// SuperFlux over the harmonic part reads.
+pub fn harmonic_magnitudes(x: &[f32]) -> Spectrogram {
+    let s = stft(x, N, HOP);
+    let hm = median_over_time(&s);
+    let pm = median_over_bins(&s);
+    let data = s
+        .data
+        .iter()
+        .zip(hm.data.iter().zip(&pm.data))
+        .map(|(&v, (&h, &p))| v * (h * h / (h * h + p * p + EPS32)))
+        .collect();
+    Spectrogram {
+        frames: s.frames,
+        bins: s.bins,
+        data,
+    }
+}
