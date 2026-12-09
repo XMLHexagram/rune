@@ -443,7 +443,9 @@ pub fn rhythm_with_beat_odf(
     r.beats = beats;
     // The slow grid (C3): where the fast grid has a pulse (it found beats) and the slow octave is
     // a candidate, the grid, its beats and its meter are made again at the slow octave; it is kept
-    // only when its meter is at least as sure as the fast grid's. The motion keeps the fast speed.
+    // only when its meter is at least as sure as the fast grid's. The motion follows the slow grid
+    // (owner decision 2026-12-09), so `motion_octave` stays 0 and the scene's `tempo` is the slow
+    // grid's bpm.
     if let (Some(slow), true) = (&slow_periods, r.tempo.bpm > 0.0) {
         let slow_f: Vec<f64> = slow.iter().map(|&p| p as f64).collect();
         let period: Vec<f64> = (0..nf)
@@ -475,7 +477,7 @@ pub fn rhythm_with_beat_odf(
                 bpm_from_beats(&r.beats_t, 60.0 * FPS / median(&slow_f), params.bpm_span),
                 2,
             );
-            r.tempo.motion_octave = 1;
+            r.tempo.motion_octave = 0;
             r.song_pulse = slow_pulse;
             r.tempo.confidence = round_to(r.song_pulse, 2);
             r.meter = meter;

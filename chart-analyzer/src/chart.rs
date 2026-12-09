@@ -46,8 +46,9 @@ pub struct Tempo {
     /// How fast the whole song sounds, Hz.
     pub feel: f64,
     /// The octave of the motion against the beat grid: the scene moves at `bpm * 2^motion_octave`.
-    /// 1 where the grid took the slower of two octaves that fit about as well, so that the
-    /// motion keeps the faster one; 0 otherwise, and in a chart made before it was measured.
+    /// 0 in every chart the analyzer writes now: the motion follows the grid, also where the grid
+    /// took the slower of two octaves (owner decision 2026-12-09). A chart made earlier may carry 1
+    /// there (the motion kept the faster octave), and the visualizer still reads it.
     #[serde(default)]
     pub motion_octave: i32,
 }
