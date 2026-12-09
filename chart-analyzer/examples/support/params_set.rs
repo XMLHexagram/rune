@@ -128,6 +128,7 @@ macro_rules! fields {
 
 fields! {
     median_size: usize,
+    median_bins: usize,
     compression: f32,
     chroma_range: (f64, f64),
     chroma_compression: f32,

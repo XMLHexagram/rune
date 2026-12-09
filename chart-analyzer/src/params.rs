@@ -24,9 +24,11 @@ pub struct FluxBand {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Params {
     // ---- front.rs
-    /// Frames the harmonic median covers over time, and bins the percussive median covers over
-    /// frequency. Odd.
+    /// Frames the harmonic median covers over time. Odd. The spans it and `median_bins` cover are in
+    /// `PARAMS.md`.
     pub median_size: usize,
+    /// Bins the percussive median covers over frequency. Odd.
+    pub median_bins: usize,
     /// `log1p(compression * amplitude)` of the spectra.
     pub compression: f32,
     /// The lowest and highest frequency (Hz) whose bins vote for a pitch class in the chroma.
@@ -219,6 +221,7 @@ impl Default for Params {
         let flux = |lo, hi, lag| FluxBand { lo, hi, lag };
         Params {
             median_size: 17,
+            median_bins: 17,
             compression: 1000.0,
             chroma_range: (80.0, 5000.0),
             chroma_compression: 100.0,
@@ -429,6 +432,11 @@ impl Params {
             "median_size",
             "must be odd and at least 1",
         )?;
+        ensure(
+            p.median_bins >= 1 && p.median_bins % 2 == 1,
+            "median_bins",
+            "must be odd and at least 1",
+        )?;
         positive(f64::from(p.compression), "compression")?;
         ordered(p.chroma_range, "chroma_range")?;
         positive(f64::from(p.chroma_compression), "chroma_compression")?;
@@ -637,9 +645,11 @@ mod tests {
 
     #[test]
     fn what_a_sweep_could_get_wrong_is_refused() {
-        let bad: [Mistake; 19] = [
+        let bad: [Mistake; 21] = [
             ("median_size", |p| p.median_size = 16),
             ("median_size", |p| p.median_size = 0),
+            ("median_bins", |p| p.median_bins = 16),
+            ("median_bins", |p| p.median_bins = 0),
             ("min_bpm", |p| p.min_bpm = p.max_bpm),
             ("max_bpm", |p| p.max_bpm = 7000.0),
             ("chroma_range", |p| p.chroma_range = (5000.0, 80.0)),

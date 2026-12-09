@@ -33,6 +33,7 @@ use super::metrics::fnv1a;
 /// only.
 pub const FRONT_FIELDS: &[&str] = &[
     "median_size",
+    "median_bins",
     "compression",
     "flux_max_size",
     "raw_low",
@@ -70,11 +71,12 @@ pub fn refuse_front_fields<'a>(names: impl IntoIterator<Item = &'a str>) -> Resu
 /// `Params`).
 pub fn front_values(p: &Params) -> String {
     format!(
-        "median_size={:?} compression={:?} flux_max_size={:?} raw_low={:?} raw_mid={:?} raw_high={:?} \
+        "median_size={:?} median_bins={:?} compression={:?} flux_max_size={:?} raw_low={:?} raw_mid={:?} raw_high={:?} \
          raw_harmonic={:?} band_low={:?} band_mid={:?} band_high={:?} energy_low_end={:?} \
          energy_mid_end={:?} energy_high_start={:?} chroma_range={:?} chroma_compression={:?} \
          timbre_range={:?} timbre_floor={:?} loud_floor={:?}",
         p.median_size,
+        p.median_bins,
         p.compression,
         p.flux_max_size,
         p.raw_low,

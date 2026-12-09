@@ -399,6 +399,7 @@ struct Hpss {
     /// The frames either side of a block the harmonic median reaches (half its window).
     margin: usize,
     median_size: usize,
+    median_bins: usize,
     compression: f32,
     /// How many frames of the log spectra are kept from one block to the next: the longest lag
     /// of the onset curves.
@@ -446,6 +447,7 @@ impl Hpss {
             block,
             margin: params.median_size / 2,
             median_size: params.median_size,
+            median_bins: params.median_bins,
             compression: params.compression,
             max_lag,
             energy_bins: energy_bins(params),
@@ -506,7 +508,7 @@ impl Hpss {
         let pm = median_over_bins(
             &chunk[(from - lo) * bins..(to - lo) * bins],
             bins,
-            self.median_size,
+            self.median_bins,
         );
         let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
         let mut harmonic = Vec::new();
@@ -949,5 +951,33 @@ mod tests {
         let mut plain = FrontBuilder::with_block(256);
         plain.push(&x);
         assert!(plain.finish_with_candidates().1.is_none());
+    }
+
+    #[test]
+    fn the_two_medians_have_their_own_sizes() {
+        let x = signal(3.0);
+        let base = front_with(&x, &Params::default());
+        // The default is 17 for both, as the one size was.
+        assert_eq!(Params::default().median_size, Params::default().median_bins);
+        let bins = Params {
+            median_bins: 9,
+            ..Params::default()
+        };
+        let time = Params {
+            median_size: 9,
+            ..Params::default()
+        };
+        let (b, t) = (front_with(&x, &bins), front_with(&x, &time));
+        // Each size moves the front, and not as the other does.
+        assert_ne!(b.raw_mid, base.raw_mid);
+        assert_ne!(t.raw_mid, base.raw_mid);
+        assert_ne!(b.raw_mid, t.raw_mid);
+        // Both at 9 is neither of them alone; both back at 17 is the default again.
+        let both = Params {
+            median_size: 9,
+            ..bins.clone()
+        };
+        assert_ne!(front_with(&x, &both).raw_mid, b.raw_mid);
+        assert_eq!(front_with(&x, &Params::default()).raw_mid, base.raw_mid);
     }
 }
