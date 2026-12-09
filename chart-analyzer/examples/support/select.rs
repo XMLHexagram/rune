@@ -22,7 +22,11 @@
 //!    listed and does not fail.
 //! 3. **`plan_eval compare`** CUR → RUN and BASE → RUN, when the chart beats of the RUN differ from
 //!    CUR's (`--plan-when beats`, the default) or always.
-//! 4. **Hard constraints**: `same_beat_presence`.
+//! 4. **Hard constraints** (`--constraint`, repeatable): `same_beat_presence`; `drum_auc` (the AUC of
+//!    the song's drum measure, drum cells against drumless ones, owner override applied, falls by no
+//!    more than 0.01 from CUR's: needs `drum_measure` in the rows, `eval --drum-measure`);
+//!    `stage3_synthetic` (the stage 3 synthetic tests ran at the candidate's `Params` and passed:
+//!    `RUN/synth-tests.status` is `0`, written by the driver of the sweep).
 //! 5. **The rung rule**: rung 1 (a value of the same quantity from a source): the point estimate of
 //!    the gain is at least 0; rung 3 (a dev sweep): the lower bound of the interval is above
 //!    `--min-gain` (0.002, the smallest gain worth a change). Either needs both gates (and the plan
@@ -586,6 +590,125 @@ pub fn same_beat_presence(
             detail
         } else {
             problems.join("; ")
+        },
+    }
+}
+
+/// The names `--constraint` takes.
+pub const CONSTRAINTS: [&str; 3] = ["same_beat_presence", "drum_auc", "stage3_synthetic"];
+
+/// The largest fall of the drum AUC from CUR's that a candidate may have.
+pub const DRUM_AUC_FALL: f64 = 0.01;
+
+/// The ROC AUC of `measure` as a drum / no-drum classifier (the Mann-Whitney statistic: the chance
+/// that a drum track reads above a drumless one, ties half), or `None` without both kinds.
+fn auc(drum: &[f64], nodrum: &[f64]) -> Option<f64> {
+    if drum.is_empty() || nodrum.is_empty() {
+        return None;
+    }
+    let mut all: Vec<(f64, bool)> = drum
+        .iter()
+        .map(|&v| (v, true))
+        .chain(nodrum.iter().map(|&v| (v, false)))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Average ranks over ties; the rank sum of the drum tracks gives U.
+    let (mut rank_sum, mut i) = (0.0, 0);
+    while i < all.len() {
+        let mut j = i;
+        while j < all.len() && all[j].0 == all[i].0 {
+            j += 1;
+        }
+        let avg = (i + 1 + j) as f64 / 2.0;
+        rank_sum += all[i..j].iter().filter(|x| x.1).count() as f64 * avg;
+        i = j;
+    }
+    let (n, m) = (drum.len() as f64, nodrum.len() as f64);
+    Some((rank_sum - n * (n + 1.0) / 2.0) / (n * m))
+}
+
+/// `drum_auc`: the M5 separation. The AUC of `drum_measure` (the song's drum measure) between dev
+/// tracks tagged with drums and tracks tagged without, the tag being `drums_of` (the owner's
+/// ruling applied), in CUR and in RUN; the constraint holds when RUN's AUC is at most
+/// [`DRUM_AUC_FALL`] below CUR's. The detail has both AUCs and the paired bootstrap interval of the
+/// difference (tracks resampled, 1000 draws).
+pub fn drum_auc(cur: &[Value], run: &[Value], subset: &str) -> Constraint {
+    let name = "drum_auc".to_string();
+    let by_audio: BTreeMap<&str, &Value> = run.iter().map(|r| (str_field(r, "audio"), r)).collect();
+    // (drum tag is yes, measure in CUR, measure in RUN)
+    let mut items: Vec<(bool, f64, f64)> = vec![];
+    for c in cur {
+        let Some(r) = by_audio.get(str_field(c, "audio")) else {
+            continue;
+        };
+        if c.get("error").is_some()
+            || r.get("error").is_some()
+            || (subset != "all" && str_field(r, "split") != subset)
+        {
+            continue;
+        }
+        let tag = super::drums_of(c);
+        if tag != "yes" && tag != "no" {
+            continue;
+        }
+        if let (Some(a), Some(b)) = (field(c, "drum_measure"), field(r, "drum_measure")) {
+            items.push((tag == "yes", a, b));
+        }
+    }
+    let both = |items: &[&(bool, f64, f64)]| -> Option<(f64, f64)> {
+        let side = |pick: fn(&(bool, f64, f64)) -> f64| {
+            let d: Vec<f64> = items.iter().filter(|i| i.0).map(|i| pick(i)).collect();
+            let n: Vec<f64> = items.iter().filter(|i| !i.0).map(|i| pick(i)).collect();
+            auc(&d, &n)
+        };
+        Some((side(|i| i.1)?, side(|i| i.2)?))
+    };
+    let all: Vec<&(bool, f64, f64)> = items.iter().collect();
+    let Some((a_cur, a_run)) = both(&all) else {
+        return Constraint {
+            name,
+            ok: false,
+            detail: "no drum_measure in the rows of CUR and RUN (run eval with --drum-measure), or no drum and drumless tracks".into(),
+        };
+    };
+    let ci = metrics::bootstrap_ci(
+        &items,
+        BOOTSTRAP_REPS,
+        metrics::fnv1a(b"select/drum_auc"),
+        |s| both(s).map(|(c, r)| r - c),
+    );
+    let fall = a_cur - a_run;
+    Constraint {
+        name,
+        ok: fall <= DRUM_AUC_FALL + 1e-12,
+        detail: format!(
+            "AUC {a_cur:.4} -> {a_run:.4}, difference {} {} (RUN may be at most {DRUM_AUC_FALL} below CUR); {} tracks",
+            signed(a_run - a_cur),
+            ci.map_or(String::new(), |(lo, hi)| format!(
+                "[{}, {}]",
+                signed(lo),
+                signed(hi)
+            )),
+            items.len()
+        ),
+    }
+}
+
+/// `stage3_synthetic`: the stage 3 synthetic tests (`chord_changes`, `chords_with_drums`,
+/// `note_rate_steps`) were run at the candidate's `Params` (`SYNTH_SET`) and passed.
+pub fn stage3_synthetic(run: &Path) -> Constraint {
+    let status = fs::read_to_string(run.join("synth-tests.status")).ok();
+    Constraint {
+        name: "stage3_synthetic".into(),
+        ok: status.as_deref().map(str::trim) == Some("0"),
+        detail: match status {
+            None => "no synth-tests.status in RUN (the sweep driver runs the tests with SYNTH_SET)"
+                .into(),
+            Some(s) => format!(
+                "exit status {} (log: {}/synth-tests.log)",
+                s.trim(),
+                run.display()
+            ),
         },
     }
 }
@@ -1181,8 +1304,11 @@ pub fn run(args: &[String]) -> Result<bool> {
     let a = parse(args)?;
     let objective = objective_named(&a.objective)?;
     for k in &a.constraints {
-        if k != "same_beat_presence" {
-            bail!("unknown constraint {k:?}; only same_beat_presence");
+        if !CONSTRAINTS.contains(&k.as_str()) {
+            bail!(
+                "unknown constraint {k:?}; one of {}",
+                CONSTRAINTS.join(", ")
+            );
         }
     }
     let (base, cur, runs) = (&a.dirs[0], &a.dirs[1], &a.dirs[2..]);
@@ -1252,16 +1378,20 @@ pub fn run(args: &[String]) -> Result<bool> {
         let constraints = a
             .constraints
             .iter()
-            .map(|_| {
-                let synthetic = read_synthetic(cur).zip(read_synthetic(dir));
-                same_beat_presence(
-                    &cur_rows,
-                    rr,
-                    &a.subset,
-                    synthetic
-                        .as_ref()
-                        .map(|(c, r)| (c.as_slice(), r.as_slice())),
-                )
+            .map(|k| match k.as_str() {
+                "drum_auc" => drum_auc(&cur_rows, rr, &a.subset),
+                "stage3_synthetic" => stage3_synthetic(dir),
+                _ => {
+                    let synthetic = read_synthetic(cur).zip(read_synthetic(dir));
+                    same_beat_presence(
+                        &cur_rows,
+                        rr,
+                        &a.subset,
+                        synthetic
+                            .as_ref()
+                            .map(|(c, r)| (c.as_slice(), r.as_slice())),
+                    )
+                }
             })
             .collect();
         cands.push(Candidate {
@@ -1908,6 +2038,77 @@ mod tests {
             vec!["clarity_from".to_string(), "clarity_range".to_string()]
         );
         assert_eq!(label, "clarity_from=0.1, clarity_range=0.3");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_drum_auc_is_the_ranking_chance_and_falls_are_caught() {
+        assert_eq!(auc(&[3.0, 4.0], &[1.0, 2.0]), Some(1.0));
+        assert_eq!(auc(&[1.0, 2.0], &[3.0, 4.0]), Some(0.0));
+        assert_eq!(auc(&[1.0, 2.0], &[1.0, 2.0]), Some(0.5));
+        assert_eq!(auc(&[], &[1.0]), None);
+        let mk = |audio: &str, drums: &str, m: f64| {
+            let mut r = row(audio, "gtzan/rock", &[("drum_measure", m)]);
+            r["drums"] = json!(drums);
+            r
+        };
+        // CUR separates perfectly. RUN swaps one drum track under a drumless one: AUC 0.75.
+        let cur = vec![
+            mk("d1", "yes", 0.9),
+            mk("d2", "yes", 0.8),
+            mk("n1", "no", 0.2),
+            mk("n2", "no", 0.1),
+        ];
+        let run = vec![
+            mk("d1", "yes", 0.9),
+            mk("d2", "yes", 0.15),
+            mk("n1", "no", 0.2),
+            mk("n2", "no", 0.1),
+        ];
+        assert!(drum_auc(&cur, &cur, "dev").ok);
+        let k = drum_auc(&cur, &run, "dev");
+        assert!(
+            !k.ok && k.detail.contains("1.0000 -> 0.7500"),
+            "{}",
+            k.detail
+        );
+        // No measure in the rows is a failure with a reason, not a pass.
+        let bare = vec![row("d1", "gtzan/rock", &[])];
+        assert!(!drum_auc(&bare, &bare, "dev").ok);
+    }
+
+    #[test]
+    fn the_owners_drumless_track_counts_as_drumless_in_the_auc() {
+        let owner = "/Volumes/SSD2T2/rune-eval-data/gtzan/genres/pop/pop.00007.wav";
+        let mk = |audio: &str, drums: &str, m: f64| {
+            let mut r = row(audio, "gtzan/pop", &[("drum_measure", m)]);
+            r["drums"] = json!(drums);
+            r
+        };
+        // Tagged `yes` in the rows, but ruled drumless: its low measure is then right, not a miss.
+        let rows = vec![
+            mk(owner, "yes", 0.1),
+            mk("d", "yes", 0.9),
+            mk("n", "no", 0.3),
+        ];
+        let k = drum_auc(&rows, &rows, "dev");
+        assert!(
+            k.ok && k.detail.contains("AUC 1.0000 -> 1.0000"),
+            "{}",
+            k.detail
+        );
+    }
+
+    #[test]
+    fn the_synthetic_tests_constraint_reads_the_status_file() {
+        let dir = std::env::temp_dir().join(format!("select-test-synth-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!stage3_synthetic(&dir).ok);
+        fs::write(dir.join("synth-tests.status"), "101\n").unwrap();
+        assert!(!stage3_synthetic(&dir).ok);
+        fs::write(dir.join("synth-tests.status"), "0\n").unwrap();
+        assert!(stage3_synthetic(&dir).ok);
         let _ = fs::remove_dir_all(&dir);
     }
 }

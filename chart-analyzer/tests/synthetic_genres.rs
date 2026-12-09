@@ -14,12 +14,30 @@
 
 #[path = "../examples/support/metrics.rs"]
 mod metrics;
+#[path = "../examples/support/params_set.rs"]
+mod params_set;
 
+use chart_analyzer::back::back_with_diag;
 use chart_analyzer::chart::Chart;
-use chart_analyzer::{Params, analyze_diag, analyze_with};
+use chart_analyzer::front::front_with;
+use chart_analyzer::{Params, analyze_with};
 use std::f64::consts::TAU;
 
 const SR: f64 = 22050.0;
+
+/// The `Params` the songs of `read` are analysed with: the defaults, or with `SYNTH_SET`
+/// (`name=value;name=value`) applied, so that the stage 3 tests can be run at a candidate of the
+/// stage P sweeps (`cargo test --test synthetic_genres -- chord_changes ...`). The assertions
+/// record today's values at the defaults; at other values a failure is the finding.
+fn analysis_params() -> Params {
+    let sets: Vec<String> = std::env::var("SYNTH_SET")
+        .unwrap_or_default()
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    params_set::with_sets(&sets).expect("SYNTH_SET names a field and a value")
+}
 
 /// A small linear congruential generator in `-0.5..0.5`, so that the songs are the same every run.
 struct Lcg(u32);
@@ -249,7 +267,8 @@ struct Read {
 }
 
 fn read(name: &str, x: &[f64], peak: f64, beats: &[f64], onsets: &[f64]) -> Read {
-    let (chart, diag) = analyze_diag(&finish(x, peak));
+    let (samples, params) = (finish(x, peak), analysis_params());
+    let (chart, diag) = back_with_diag(&front_with(&samples, &params), None, &params);
     // For the stage-1 simulation (`examples/diag_sim.rs`): with `DIAG_DUMP_DIR` set, the song's
     // diagnostics and its true tempo are written there. Nothing else changes.
     if let Ok(dir) = std::env::var("DIAG_DUMP_DIR") {

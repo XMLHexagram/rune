@@ -19,7 +19,8 @@
 //! into `OUT/<point>/charts`, where `eval select` looks for them. `--synthetic DIR` also analyses
 //! the synthetic songs dumped by `SYNTH_DUMP_DIR=DIR cargo test --test synthetic_genres` and writes
 //! `synthetic.jsonl` (the beats of each against its truth's), which the `same_beat_presence`
-//! constraint reads.
+//! constraint reads. `--drum-measure` adds `drum_measure` to each row (one analysis that also makes
+//! the diagnostics; the chart is the same to the byte), which the `drum_auc` constraint reads.
 //!
 //! It writes `DIR/tracks.jsonl` (one row per track, as each finishes), `DIR/summary.json` and
 //! `DIR/summary.md` (per cell and per dev/test subset: means with bootstrap intervals). The
@@ -259,6 +260,7 @@ fn chart_through_cache(
     cache: &FrontCache,
     params: &Params,
     row: &mut serde_json::Map<String, Value>,
+    measure: bool,
 ) -> Result<Chart> {
     let name = hash_of(&t.audio.display().to_string());
     let front = match cache.load(&name)? {
@@ -273,7 +275,13 @@ fn chart_through_cache(
             f
         }
     };
-    let mut chart = back::back_with(&front, None, params);
+    let mut chart = if measure {
+        let (chart, diag) = back::back_with_diag(&front, None, params);
+        record_measure(row, &diag, params);
+        chart
+    } else {
+        back::back_with(&front, None, params)
+    };
     chart.title = t
         .audio
         .file_stem()
@@ -283,12 +291,26 @@ fn chart_through_cache(
     Ok(chart)
 }
 
+/// `drum_measure` of the row: the song's drum measure the drum weight is made from (the diagnostics'
+/// `drum_measures` entry of `Params::drum_stream`), for the AUC of drum against drumless cells.
+fn record_measure(
+    row: &mut serde_json::Map<String, Value>,
+    diag: &chart_analyzer::diag::Diagnostics,
+    params: &Params,
+) {
+    row.insert(
+        "drum_measure".into(),
+        json!(diag.drum_measures[params.drum_stream.min(1)]),
+    );
+}
+
 fn run_track(
     fsio: &FsIo,
     t: &Track,
     dump: Dumps,
     params: &Params,
     cache: Option<&FrontCache>,
+    measure: bool,
 ) -> Value {
     let mut row = serde_json::Map::new();
     row.insert("dataset".into(), json!(t.dataset));
@@ -301,9 +323,16 @@ fn run_track(
     // The analysis and the scoring both run under `catch_unwind`: a panic in either is one failed
     // track (an `error` in its row), never the end of the run.
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let chart = match cache {
-            None => analyze_file_with(fsio, &t.audio, &AtomicBool::new(false), params)?,
-            Some(c) => chart_through_cache(fsio, t, c, params, &mut row)?,
+        let chart = match (cache, measure) {
+            (None, false) => analyze_file_with(fsio, &t.audio, &AtomicBool::new(false), params)?,
+            // One analysis that also gives the diagnostics: its chart is the normal one to the byte.
+            (None, true) => {
+                let (chart, diag) =
+                    analyze_file_diag(fsio, &t.audio, &AtomicBool::new(false), params)?;
+                record_measure(&mut row, &diag, params);
+                chart
+            }
+            (Some(c), _) => chart_through_cache(fsio, t, c, params, &mut row, measure)?,
         };
         let (cpu, wall) = (
             runtime::thread_cpu_seconds() - cpu0,
@@ -741,6 +770,8 @@ struct Args {
     synthetic: Option<PathBuf>,
     /// `--charts-in-run`: dump the charts into `OUT/<point>/charts`.
     charts_in_run: bool,
+    /// `--drum-measure`: put the song's drum measure in each row (`drum_measure`), for the AUC.
+    drum_measure: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -772,6 +803,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--front-cache" => a.front_cache = Some(val("a directory")?.into()),
             "--synthetic" => a.synthetic = Some(val("a directory")?.into()),
             "--charts-in-run" => a.charts_in_run = true,
+            "--drum-measure" => a.drum_measure = true,
             other => bail!("unknown argument {other}; see the top of eval.rs"),
         }
     }
@@ -916,7 +948,10 @@ fn run_once(
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(t) = tracks.get(i) else { break };
-                    if tx.send(run_track(&fsio, t, dump, params, cache)).is_err() {
+                    if tx
+                        .send(run_track(&fsio, t, dump, params, cache, a.drum_measure))
+                        .is_err()
+                    {
                         break;
                     }
                 }
