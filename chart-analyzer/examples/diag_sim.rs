@@ -12,6 +12,9 @@
 //! remove events at the margin; at `w = 1` the simulation is exact (the events are the chart's).
 //! It chooses no rule; the tables are measurements.
 
+#[allow(dead_code)]
+#[path = "support/data.rs"]
+mod data;
 #[path = "support/metrics.rs"]
 mod metrics;
 
@@ -136,7 +139,8 @@ fn load(diag: &Path, tracks: &Path) -> Result<Vec<Track>> {
             &d,
             audio.rsplit('/').next().unwrap_or(audio),
             str_of(&row, "cell"),
-            str_of(&row, "drums"),
+            // The owner's ruling by listening (2026-12-08) over the tag the run recorded.
+            data::recorded_drums(audio, str_of(&row, "drums")),
             row.get("bpm").and_then(Value::as_f64).unwrap_or(0.0),
             row.get("truth_bpm").and_then(Value::as_f64),
             str_of(&row, "tempo_class"),

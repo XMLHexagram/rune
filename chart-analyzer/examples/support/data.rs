@@ -101,6 +101,18 @@ pub const OWNER_NO_DRUMS: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// The drum tag to read from a tag recorded in an earlier run's row or dump: `no` for a track the
+/// owner ruled drumless by listening (`OWNER_NO_DRUMS`), the recorded tag for every other. Every
+/// reader of a recorded tag goes through it, so that no report counts those six tracks as drum
+/// tracks (the loader applies the ruling when a run makes the tag itself).
+pub fn recorded_drums<'a>(audio: &str, recorded: &'a str) -> &'a str {
+    if owner_drums(audio).is_some() {
+        "no"
+    } else {
+        recorded
+    }
+}
+
 /// The owner's ruling on a track's drums (`OWNER_NO_DRUMS`), by the end of its audio path.
 pub fn owner_drums(audio: &str) -> Option<Drums> {
     OWNER_NO_DRUMS
@@ -212,7 +224,7 @@ fn asap_piece(stem: &str) -> String {
 ///   and `_84` share their loops);
 /// - everything else: the file. (GTZAN is split by artist from the fault-filtered lists instead,
 ///   see [`assign_splits`].)
-fn group_of(dataset: &str, cell: &str, audio: &Path) -> String {
+pub fn group_of(dataset: &str, cell: &str, audio: &Path) -> String {
     let stem = file_stem(audio);
     let digits_end = |s: &str| -> String {
         let t = s.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -636,6 +648,50 @@ mod tests {
         assert_eq!(tag("gtzan/classical"), Drums::No);
         assert_eq!(tag("gtzan/rock"), Drums::Yes);
         assert_eq!(tag("asap/piano-classical"), Drums::No);
+    }
+
+    #[test]
+    fn a_recorded_tag_reads_as_the_owner_ruled_and_every_reader_of_one_goes_through_it() {
+        let owner = "/Volumes/SSD2T2/rune-eval-data/gtzan/genres/pop/pop.00007.wav";
+        let other = "/Volumes/SSD2T2/rune-eval-data/gtzan/genres/pop/pop.00008.wav";
+        assert_eq!(recorded_drums(owner, "yes"), "no");
+        assert_eq!(recorded_drums(owner, "unknown"), "no");
+        assert_eq!(recorded_drums(other, "yes"), "yes");
+        assert_eq!(recorded_drums("piano_then_drums", "yes"), "yes");
+        // The readers of a tag that an earlier run recorded: `eval` and `compare` (`drums_of`),
+        // `diag_report`, `diag_sim`, `diag_pulse_report` and the measure report of `diag_measure`.
+        // Each read of the `drums` key of a row goes through `recorded_drums`.
+        for (file, src) in [
+            ("eval.rs", include_str!("../eval.rs")),
+            ("diag_report.rs", include_str!("../diag_report.rs")),
+            ("diag_sim.rs", include_str!("../diag_sim.rs")),
+            (
+                "support/measure_report.rs",
+                include_str!("measure_report.rs"),
+            ),
+        ] {
+            let mut reads = 0;
+            for (i, _) in src.match_indices("\"drums\")") {
+                let before = &src[i.saturating_sub(120)..i];
+                // A `row.insert("drums".into(), ...)` writes the tag, it does not read one.
+                if before.contains("recorded_drums(") {
+                    reads += 1;
+                } else {
+                    assert!(
+                        !(before.contains("str_of(") || before.contains("str_field(")),
+                        "{file} reads a recorded drum tag without `recorded_drums`"
+                    );
+                }
+            }
+            assert!(
+                reads >= 1,
+                "{file} does not read the tag through recorded_drums"
+            );
+        }
+        assert!(
+            include_str!("../diag_pulse_report.rs").contains("data::recorded_drums(&d.audio"),
+            "diag_pulse_report reads the dumps' tag without `recorded_drums`"
+        );
     }
 
     #[test]

@@ -4,8 +4,11 @@
 //!
 //! ```text
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
-//!                       [--out FILE] [--no-charts]
+//!                       [--out FILE] [--no-charts] [--pool]
 //! ```
+//!
+//! `--pool` gates the small cells together with the cell they join ([`POOLED_CELLS`]: the stage P
+//! design R2-5); they are reported on their own and do not gate on their own.
 //!
 //! What it checks (a FAIL line each, per cell where it applies; cells are the gating cells: a
 //! sub-cell such as an ASAP composer, and the `*dataset` / `*all` roll-ups, are reported only):
@@ -351,8 +354,28 @@ fn ece_stat(s: &[&BinPair]) -> Option<f64> {
     Some(side(|p| &p.1)? - side(|p| &p.0)?)
 }
 
-fn is_gating(key: &str) -> bool {
-    !key.starts_with('*') && key.matches('/').count() < 2
+/// Small cells that gate as part of another one (stage P design R2-5): `(cell, the cell it joins)`.
+/// Reported on their own, gated pooled: too few tracks for an interval of their own.
+pub const POOLED_CELLS: [(&str, &str); 2] = [
+    ("ballroom/Rumba-American", "ballroom/Rumba-Misc"),
+    ("corpus/rubato", "corpus/built"),
+];
+
+/// The cell that `cell` is pooled into, if it is one of [`POOLED_CELLS`].
+pub fn pooled_into(cell: &str) -> Option<&'static str> {
+    POOLED_CELLS
+        .iter()
+        .find(|(from, _)| *from == cell)
+        .map(|(_, to)| *to)
+}
+
+/// The cell a track gates in: its own, or the one it is pooled into.
+pub fn gating_cell(cell: &str) -> &str {
+    pooled_into(cell).unwrap_or(cell)
+}
+
+fn is_gating(key: &str, pool: bool) -> bool {
+    !key.starts_with('*') && key.matches('/').count() < 2 && !(pool && pooled_into(key).is_some())
 }
 
 /// A short list of paths for a FAIL line.
@@ -424,10 +447,31 @@ pub struct Options {
     pub charts: (Option<PathBuf>, Option<PathBuf>),
     pub subset: String,
     pub waive_charts: bool,
+    /// Gate the cells of [`POOLED_CELLS`] as part of the cell they join (and report them alone).
+    pub pool: bool,
+}
+
+/// The Markdown report of [`compare`], and the FAIL lines it ends with.
+pub struct Report {
+    pub text: String,
+    pub fails: Vec<String>,
+}
+
+impl Report {
+    pub fn pass(&self) -> bool {
+        self.fails.is_empty()
+    }
 }
 
 /// The Markdown report, and whether it passes.
 pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
+    let r = report(base, new, o)?;
+    let pass = r.pass();
+    Ok((r.text, pass))
+}
+
+/// [`compare`] with the FAIL lines kept apart (a caller may waive some by name).
+pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
     let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
     let by_audio: BTreeMap<&str, &Value> =
         rows_n.iter().map(|r| (str_field(r, "audio"), r)).collect();
@@ -500,6 +544,9 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     let mut groups: BTreeMap<String, Vec<Pair>> = BTreeMap::new();
     for &(b, n) in &pairs {
         for k in group_keys(b) {
+            if let Some(to) = pooled_into(&k).filter(|_| o.pool) {
+                groups.entry(to.to_string()).or_default().push((b, n));
+            }
             groups.entry(k).or_default().push((b, n));
         }
     }
@@ -528,7 +575,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     );
     let (cb, cn) = (o.charts.0.as_deref(), o.charts.1.as_deref());
     for (key, ps) in &groups {
-        let gating = is_gating(key);
+        let gating = is_gating(key, o.pool);
         let have: Vec<(&str, &str)> = ps
             .iter()
             .filter_map(|(b, n)| {
@@ -659,7 +706,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     out.push('\n');
     let mut not_gating: Vec<String> = vec![];
     for (key, ps) in &groups {
-        let gating = is_gating(key);
+        let gating = is_gating(key, o.pool);
         let drum_cell = ps.iter().any(|(b, _)| drums_of(b) == "yes");
         out.push_str(&format!("| {key} |"));
         for g in GATES {
@@ -869,7 +916,7 @@ pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
             format!(" ({} failures)", fails.len())
         }
     ));
-    Ok((out, pass))
+    Ok(Report { text: out, fails })
 }
 
 /// `eval compare ...` (the arguments after `compare`).
@@ -885,7 +932,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     for a in args {
         if skip {
             skip = false;
-        } else if a == "--no-charts" {
+        } else if a == "--no-charts" || a == "--pool" {
         } else if a.starts_with("--") {
             skip = true;
         } else {
@@ -894,7 +941,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     }
     let [base, new] = files.as_slice() else {
         bail!(
-            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all] [--out FILE] [--no-charts]"
+            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all] [--out FILE] [--no-charts] [--pool]"
         );
     };
     let subset = flag("--subset")
@@ -907,6 +954,7 @@ pub fn run(args: &[String]) -> Result<bool> {
         charts: (flag("--base-charts"), flag("--new-charts")),
         subset,
         waive_charts: args.iter().any(|a| a == "--no-charts"),
+        pool: args.iter().any(|a| a == "--pool"),
     };
     let (text, pass) = compare(base, new, &options)?;
     if let Some(o) = flag("--out") {
@@ -942,6 +990,7 @@ mod tests {
             charts: (None, None),
             subset: "all".into(),
             waive_charts: true,
+            pool: false,
         };
         let out = compare(&write("b.jsonl", &base), &write("n.jsonl", &new), &options)
             .expect("compare runs");

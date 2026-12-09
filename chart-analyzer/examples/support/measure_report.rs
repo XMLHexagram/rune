@@ -142,7 +142,8 @@ fn load_tr(r: &Value) -> Option<Tr> {
         .collect();
     Some(Tr {
         cell,
-        drums: str_field(r, "drums").to_string(),
+        // The owner's ruling by listening (2026-12-08) over the tag the run recorded.
+        drums: data::recorded_drums(str_field(r, "audio"), str_field(r, "drums")).to_string(),
         group: str_field(r, "group").to_string(),
         audio: str_field(r, "audio").to_string(),
         synthetic,

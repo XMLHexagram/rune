@@ -7,8 +7,19 @@
 //! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
-//!                       [--out FILE] [--no-charts]
+//!                       [--out FILE] [--no-charts] [--pool]
+//! eval select BASE CUR RUN... --objective NAME [...]    # the stage P decision rule, see support/select.rs
 //! ```
+//!
+//! Sweeps (stage P): `--sweep name=v1,v2` runs one value at a time, `--grid a=v1,v2 --grid b=w1,w2`
+//! the product of the lists (a joint grid: one decision), each point in its own folder
+//! `OUT/a=v1,b=w1`. `--front-cache DIR` keeps each track's `Front` (decode and the front end) in
+//! DIR the first time and runs only `back()` after that; a sweep of a field `front.rs` reads is
+//! refused with an error naming it (`support/front_cache.rs`). `--charts-in-run` dumps the charts
+//! into `OUT/<point>/charts`, where `eval select` looks for them. `--synthetic DIR` also analyses
+//! the synthetic songs dumped by `SYNTH_DUMP_DIR=DIR cargo test --test synthetic_genres` and writes
+//! `synthetic.jsonl` (the beats of each against its truth's), which the `same_beat_presence`
+//! constraint reads.
 //!
 //! It writes `DIR/tracks.jsonl` (one row per track, as each finishes), `DIR/summary.json` and
 //! `DIR/summary.md` (per cell and per dev/test subset: means with bootstrap intervals). The
@@ -39,12 +50,16 @@
 mod compare;
 #[path = "support/data.rs"]
 mod data;
+#[path = "support/front_cache.rs"]
+mod front_cache;
 #[path = "support/metrics.rs"]
 mod metrics;
 #[path = "support/params_set.rs"]
 mod params_set;
 #[path = "support/runtime.rs"]
 mod runtime;
+#[path = "support/select.rs"]
+mod select;
 
 use data::{
     GtzanFilter, Track, Truth, assign_splits, load_corpus, load_manifest, read_beats_file,
@@ -63,7 +78,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use chart_analyzer::chart::Chart;
-use chart_analyzer::{Params, analyze_file_diag, analyze_file_with};
+use chart_analyzer::front::{BLOCK, Front, FrontBuilder};
+use chart_analyzer::{Params, analyze_file_diag, analyze_file_with, analyze_with, back, decode};
+use front_cache::FrontCache;
 use fsio::FsIo;
 use metrics::{Bin, ECE_BINS, TempoClass};
 use serde_json::{Value, json};
@@ -224,7 +241,55 @@ fn hash_of(path: &str) -> String {
     format!("{:016x}", metrics::fnv1a(path.as_bytes()))
 }
 
-fn run_track(fsio: &FsIo, t: &Track, dump: Dumps, params: &Params) -> Value {
+/// The `Front` of the audio file at `path`, as `analyze_file_with` makes it before its back end.
+fn front_of_file(fsio: &FsIo, path: &Path, params: &Params) -> Result<Front> {
+    let mut builder = FrontBuilder::with_params(BLOCK, params);
+    decode::decode_with(fsio, path, &AtomicBool::new(false), &mut |s| {
+        builder.push(s)
+    })?;
+    Ok(builder.finish())
+}
+
+/// The chart of a track through the `Front` cache: the cached `Front` if it is there (made and kept
+/// if not), then `back()`. The chart is `analyze_file_with`'s, to the byte but for `analysis_seconds`
+/// (`tests` in `support/front_cache.rs` and the identity run of stage P).
+fn chart_through_cache(
+    fsio: &FsIo,
+    t: &Track,
+    cache: &FrontCache,
+    params: &Params,
+    row: &mut serde_json::Map<String, Value>,
+) -> Result<Chart> {
+    let name = hash_of(&t.audio.display().to_string());
+    let front = match cache.load(&name)? {
+        Some(f) => {
+            row.insert("front_cache".into(), json!("hit"));
+            f
+        }
+        None => {
+            let f = front_of_file(fsio, &t.audio, params)?;
+            cache.store(&name, &f)?;
+            row.insert("front_cache".into(), json!("built"));
+            f
+        }
+    };
+    let mut chart = back::back_with(&front, None, params);
+    chart.title = t
+        .audio
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    chart.audio = t.audio.display().to_string();
+    Ok(chart)
+}
+
+fn run_track(
+    fsio: &FsIo,
+    t: &Track,
+    dump: Dumps,
+    params: &Params,
+    cache: Option<&FrontCache>,
+) -> Value {
     let mut row = serde_json::Map::new();
     row.insert("dataset".into(), json!(t.dataset));
     row.insert("cell".into(), json!(t.cell));
@@ -236,7 +301,10 @@ fn run_track(fsio: &FsIo, t: &Track, dump: Dumps, params: &Params) -> Value {
     // The analysis and the scoring both run under `catch_unwind`: a panic in either is one failed
     // track (an `error` in its row), never the end of the run.
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let chart = analyze_file_with(fsio, &t.audio, &AtomicBool::new(false), params)?;
+        let chart = match cache {
+            None => analyze_file_with(fsio, &t.audio, &AtomicBool::new(false), params)?,
+            Some(c) => chart_through_cache(fsio, t, c, params, &mut row)?,
+        };
         let (cpu, wall) = (
             runtime::thread_cpu_seconds() - cpu0,
             wall0.elapsed().as_secs_f64(),
@@ -331,11 +399,7 @@ fn field(row: &Value, k: &str) -> Option<f64> {
 /// The drum tag of a row: the tag recorded in it, unless the owner ruled on the track by listening
 /// (`data::owner_drums`), so that rows of earlier runs read as the ruling says.
 fn drums_of(row: &Value) -> &str {
-    if data::owner_drums(str_field(row, "audio")).is_some() {
-        "no"
-    } else {
-        str_field(row, "drums")
-    }
+    data::recorded_drums(str_field(row, "audio"), str_field(row, "drums"))
 }
 
 fn str_field<'a>(row: &'a Value, k: &str) -> &'a str {
@@ -669,6 +733,14 @@ struct Args {
     sets: Vec<String>,
     /// `--sweep name=v1,v2,...`: one run, in its own folder, per value.
     sweep: Option<String>,
+    /// `--grid name=v1,v2,...`, repeatable: one run per point of the product, in its own folder.
+    grid: Vec<String>,
+    /// `--front-cache DIR`: keep each track's `Front` in DIR and run `back()` from it.
+    front_cache: Option<PathBuf>,
+    /// `--synthetic DIR`: also analyse the synthetic songs in DIR.
+    synthetic: Option<PathBuf>,
+    /// `--charts-in-run`: dump the charts into `OUT/<point>/charts`.
+    charts_in_run: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -696,6 +768,10 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--make-split" => a.make_split = Some(val("a file")?.into()),
             "--set" => a.sets.push(val("name=value")?),
             "--sweep" => a.sweep = Some(val("name=v1,v2,...")?),
+            "--grid" => a.grid.push(val("name=v1,v2,...")?),
+            "--front-cache" => a.front_cache = Some(val("a directory")?.into()),
+            "--synthetic" => a.synthetic = Some(val("a directory")?.into()),
+            "--charts-in-run" => a.charts_in_run = true,
             other => bail!("unknown argument {other}; see the top of eval.rs"),
         }
     }
@@ -728,6 +804,42 @@ fn load_tracks(a: &Args) -> Result<(Vec<Track>, bool)> {
     Ok((tracks, filter.is_some()))
 }
 
+/// The synthetic songs of `dir` (`NAME.f32`, little-endian samples at 22050 Hz, with `NAME.truth.json`
+/// as the tests of `synthetic_genres` write them) analysed with `params`: `out/synthetic.jsonl` has a
+/// row `{name, truth_beats, n_beats, bpm}` per song.
+fn run_synthetic(dir: &Path, params: &Params, out: &Path) -> Result<()> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .with_context(|| dir.display().to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "f32"))
+        .collect();
+    files.sort();
+    let mut text = String::new();
+    for f in files {
+        let bytes = fs::read(&f)?;
+        let samples: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        let truth: Value = serde_json::from_slice(&fs::read(f.with_extension("truth.json"))?)?;
+        let chart = analyze_with(&samples, params)?;
+        let name = f
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let row = json!({
+            "name": name,
+            "truth_beats": truth["beats"].as_array().map_or(0, Vec::len),
+            "n_beats": chart.beats.len(),
+            "bpm": chart.tempo.bpm,
+        });
+        text.push_str(&format!("{row}\n"));
+    }
+    fs::write(out.join("synthetic.jsonl"), text)?;
+    Ok(())
+}
+
 /// One run over `tracks` with `params`, into `out`.
 fn run_once(
     a: &Args,
@@ -736,9 +848,19 @@ fn run_once(
     sets: &[String],
     out: &Path,
     dump: Dumps,
+    cache: Option<&FrontCache>,
 ) -> Result<()> {
     let t_start = Instant::now();
     fs::create_dir_all(out)?;
+    let in_run = out.join("charts");
+    let dump = if a.charts_in_run && dump.charts.is_none() {
+        Dumps {
+            charts: Some(&in_run),
+            ..dump
+        }
+    } else {
+        dump
+    };
     for d in [dump.charts, dump.diagnostics].into_iter().flatten() {
         fs::create_dir_all(d)?;
     }
@@ -794,7 +916,7 @@ fn run_once(
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(t) = tracks.get(i) else { break };
-                    if tx.send(run_track(&fsio, t, dump, params)).is_err() {
+                    if tx.send(run_track(&fsio, t, dump, params, cache)).is_err() {
                         break;
                     }
                 }
@@ -825,11 +947,15 @@ fn run_once(
         "cells": cells.len(),
         "workers": workers,
         "set": sets,
+        "front_cache": cache.is_some(),
         "wall_seconds": t_start.elapsed().as_secs_f64(),
         "peak_rss_mib": runtime::peak_rss_mib(),
         "analysis_cpu_seconds": rows.iter().filter_map(|r| field(r, "analysis_seconds")).sum::<f64>(),
     });
     write_summary(out, &rows, run)?;
+    if let Some(dir) = &a.synthetic {
+        run_synthetic(dir, params, out)?;
+    }
     eprintln!("done: {} rows in {}", rows.len(), out.display());
     Ok(())
 }
@@ -845,6 +971,12 @@ fn main() -> Result<()> {
         }
         Some("one") => return runtime::one(&argv[1..]),
         Some("ab") => return runtime::ab(&argv[1..]),
+        Some("select") => {
+            if !select::run(&argv[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         _ => {}
     }
     let a = parse_args(&argv)?;
@@ -858,19 +990,24 @@ fn main() -> Result<()> {
     // Names are checked before anything runs: an unknown one is an error, not a silent default.
     let base = params_set::with_sets(&a.sets)?;
     base.validate().context("--set gives an invalid Params")?;
-    let sweep: Option<(String, Vec<String>)> = match &a.sweep {
+    let points = sweep_points(a.sweep.as_deref(), &a.grid)?;
+    for point in &points {
+        let mut params = base.clone();
+        for (name, v) in point {
+            params_set::set(&mut params, name, v)?;
+        }
+        params
+            .validate()
+            .with_context(|| format!("{} gives an invalid Params", point_name(point)))?;
+    }
+    // A cached Front cannot serve a sweep of a field the front end reads: refused before anything runs.
+    let cache = match &a.front_cache {
         None => None,
-        Some(s) => {
-            let (name, values) = params_set::split_assignment(s)?;
-            let values: Vec<String> = values.split(',').map(str::to_string).collect();
-            for v in &values {
-                let mut point = base.clone();
-                params_set::set(&mut point, name, v)?;
-                point
-                    .validate()
-                    .with_context(|| format!("--sweep {name}={v} gives an invalid Params"))?;
-            }
-            Some((name.to_string(), values))
+        Some(dir) => {
+            front_cache::refuse_front_fields(
+                points.iter().flatten().map(|(name, _)| name.as_str()),
+            )?;
+            Some(FrontCache::open(dir, &base)?)
         }
     };
     let (tracks, gtzan_lists) = load_tracks(&a)?;
@@ -884,8 +1021,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let out = a.out.clone().context("--out is needed")?;
-    match sweep {
-        None => run_once(
+    if points.is_empty() {
+        return run_once(
             &a,
             &tracks,
             &base,
@@ -895,29 +1032,116 @@ fn main() -> Result<()> {
                 charts: a.dump_charts.as_deref(),
                 diagnostics: a.dump_diagnostics.as_deref(),
             },
-        ),
-        Some((name, values)) => {
-            for v in values {
-                let mut params = base.clone();
-                params_set::set(&mut params, &name, &v)?;
-                let folder = params_set::folder_name(&name, &v);
-                let mut sets = a.sets.clone();
-                sets.push(format!("{name}={v}"));
-                let charts = a.dump_charts.as_ref().map(|d| d.join(&folder));
-                let diagnostics = a.dump_diagnostics.as_ref().map(|d| d.join(&folder));
-                run_once(
-                    &a,
-                    &tracks,
-                    &params,
-                    &sets,
-                    &out.join(&folder),
-                    Dumps {
-                        charts: charts.as_deref(),
-                        diagnostics: diagnostics.as_deref(),
-                    },
-                )?;
-            }
-            Ok(())
+            cache.as_ref(),
+        );
+    }
+    for point in points {
+        let mut params = base.clone();
+        let mut sets = a.sets.clone();
+        for (name, v) in &point {
+            params_set::set(&mut params, name, v)?;
+            sets.push(format!("{name}={v}"));
         }
+        let folder = point_name(&point);
+        let charts = a.dump_charts.as_ref().map(|d| d.join(&folder));
+        let diagnostics = a.dump_diagnostics.as_ref().map(|d| d.join(&folder));
+        run_once(
+            &a,
+            &tracks,
+            &params,
+            &sets,
+            &out.join(&folder),
+            Dumps {
+                charts: charts.as_deref(),
+                diagnostics: diagnostics.as_deref(),
+            },
+            cache.as_ref(),
+        )?;
+    }
+    Ok(())
+}
+
+/// One point of a sweep or a grid: the `(name, value)` of each parameter it sets.
+type Point = Vec<(String, String)>;
+
+/// The folder name of a point: `a=v1,b=w1` (a `:` in a value is a `_`).
+fn point_name(point: &Point) -> String {
+    point
+        .iter()
+        .map(|(n, v)| params_set::folder_name(n, v))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The points of `--sweep name=v1,v2` (one per value) or of the `--grid name=v1,v2` lists (their
+/// product, the first list varying slowest); none when neither is given. A grid is one decision,
+/// so its points belong in one folder. Both flags together, or a name twice, is an error.
+fn sweep_points(sweep: Option<&str>, grid: &[String]) -> Result<Vec<Point>> {
+    if sweep.is_some() && !grid.is_empty() {
+        bail!("give --sweep or --grid, not both (a grid of one list is a sweep)");
+    }
+    let lists: Vec<(String, Vec<String>)> = sweep
+        .into_iter()
+        .chain(grid.iter().map(String::as_str))
+        .map(|s| {
+            let (name, values) = params_set::split_assignment(s)?;
+            let values: Vec<String> = values.split(',').map(str::to_string).collect();
+            if values.iter().any(String::is_empty) {
+                bail!("{s:?} has an empty value");
+            }
+            Ok((name.to_string(), values))
+        })
+        .collect::<Result<_>>()?;
+    let mut seen = BTreeSet::new();
+    for (name, _) in &lists {
+        if !seen.insert(name.as_str()) {
+            bail!("--grid names {name} twice");
+        }
+    }
+    let mut points: Vec<Point> = vec![];
+    for (i, (name, values)) in lists.iter().enumerate() {
+        points = if i == 0 {
+            values
+                .iter()
+                .map(|v| vec![(name.clone(), v.clone())])
+                .collect()
+        } else {
+            points
+                .iter()
+                .flat_map(|p| {
+                    values.iter().map(move |v| {
+                        let mut q = p.clone();
+                        q.push((name.clone(), v.clone()));
+                        q
+                    })
+                })
+                .collect()
+        };
+    }
+    Ok(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_is_the_product_of_its_lists_and_a_sweep_is_one_list() {
+        let g = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let pts = sweep_points(None, &g(&["a=1,2", "b=x,y,z"])).unwrap();
+        assert_eq!(pts.len(), 6);
+        assert_eq!(point_name(&pts[0]), "a=1,b=x");
+        assert_eq!(point_name(&pts[1]), "a=1,b=y");
+        assert_eq!(point_name(&pts[5]), "a=2,b=z");
+        let one = sweep_points(Some("median_size=21,41"), &[]).unwrap();
+        assert_eq!(one.len(), 2);
+        assert_eq!(point_name(&one[1]), "median_size=41");
+        assert!(sweep_points(None, &[]).unwrap().is_empty());
+        assert!(sweep_points(Some("a=1"), &g(&["b=2"])).is_err());
+        assert!(sweep_points(None, &g(&["a=1", "a=2"])).is_err());
+        assert!(sweep_points(None, &g(&["a=1,"])).is_err());
+        // A pair-valued parameter keeps its colons in the value and gets a safe folder name.
+        let pts = sweep_points(None, &g(&["meters=3:1:4:1,3:1:4:2"])).unwrap();
+        assert_eq!(point_name(&pts[1]), "meters=3_1_4_2");
     }
 }

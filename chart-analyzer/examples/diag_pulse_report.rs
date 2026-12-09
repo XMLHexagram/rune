@@ -12,6 +12,9 @@
 //! `regions-by-cell.md` and `regions-pulse-point.md` (the region sweep by cell, and on the literal
 //! `pulse`) and `plots/*.svg`.
 
+#[allow(dead_code)]
+#[path = "support/data.rs"]
+mod data;
 #[path = "support/metrics.rs"]
 mod metrics;
 #[path = "support/pulse_dump.rs"]
@@ -133,8 +136,10 @@ fn load(dumps: &Path, tracks: &Path) -> Result<Vec<Tr>> {
         if path.extension().is_none_or(|x| x != "json") {
             continue;
         }
-        let d: Dump = serde_json::from_slice(&fs::read(&path)?)
+        let mut d: Dump = serde_json::from_slice(&fs::read(&path)?)
             .with_context(|| path.display().to_string())?;
+        // The owner's ruling by listening (2026-12-08) over the tag the dump recorded.
+        d.drums = data::recorded_drums(&d.audio, &d.drums).to_string();
         let synthetic = d.audio.starts_with("synthetic/");
         let row = if synthetic {
             None

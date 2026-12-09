@@ -26,3 +26,8 @@ serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true
+
+# `eval` has tests of its own (the gate, the decision rule, the Front cache): `cargo test` runs them.
+[[example]]
+name = "eval"
+test = true

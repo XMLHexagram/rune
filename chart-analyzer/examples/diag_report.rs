@@ -19,6 +19,9 @@
 //!
 //! It chooses nothing: the numbers are tables, and the reading is for the report's reader.
 
+#[allow(dead_code)]
+#[path = "support/data.rs"]
+mod data;
 #[path = "support/metrics.rs"]
 mod metrics;
 
@@ -148,7 +151,8 @@ fn load(diag_dir: &Path, tracks: &Path) -> Result<(Vec<Track>, usize, usize)> {
         };
         out.push(Track {
             cell: str_of(&row, "cell").to_string(),
-            drums: str_of(&row, "drums").to_string(),
+            // The owner's ruling by listening (2026-12-08) over the tag the run recorded.
+            drums: data::recorded_drums(audio, str_of(&row, "drums")).to_string(),
             bpm: row.get("bpm").and_then(Value::as_f64).unwrap_or(0.0),
             truth_bpm: row.get("truth_bpm").and_then(Value::as_f64),
             class: str_of(&row, "tempo_class").to_string(),
