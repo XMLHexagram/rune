@@ -9,8 +9,9 @@
 
 use crate::chart::LeadSpan;
 use crate::front::{EPS, EPS32, FPS, Front};
-use crate::ndimage::{gaussian_filter1d, maximum_filter1d, uniform_filter1d};
+use crate::ndimage::gaussian_filter1d;
 use crate::np::{interp, percentile, round_to};
+use crate::operators::peak_pick;
 use crate::params::Params;
 use std::array;
 
@@ -21,20 +22,9 @@ use std::array;
 /// `peak_pick` `wait`), so a plateau of equal values gives one event, at its first frame.
 pub fn pick(odf: &[f64], gap: f64, p: &Params) -> Vec<[f64; 2]> {
     let w = 1.max((gap * FPS) as usize);
-    let (mut buf, mut mx) = (Vec::new(), vec![0.0; odf.len()]);
-    maximum_filter1d(odf, 2 * w + 1, &mut buf, &mut mx);
-    let mean = uniform_filter1d(odf, 3.max((p.pick_average * 2.0 * FPS) as usize));
-    let mut last: Option<usize> = None;
-    (0..odf.len())
-        .filter(|&i| {
-            let v = odf[i] as f32;
-            let peak = odf[i] == mx[i] && v >= mean[i] as f32 + p.pick_delta && v >= p.pick_floor;
-            let waited = last.is_none_or(|l| i - l > w);
-            if peak && waited {
-                last = Some(i);
-            }
-            peak && waited
-        })
+    let average = 3.max((p.pick_average * 2.0 * FPS) as usize);
+    peak_pick(odf, w, average, p.pick_delta, p.pick_floor)
+        .into_iter()
         .map(|i| [round_to(i as f64 / FPS, 3), round_to(odf[i].min(1.0), 2)])
         .collect()
 }

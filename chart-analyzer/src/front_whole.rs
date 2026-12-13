@@ -3,11 +3,12 @@
 //! it lives only in the tests, which compare the two with several block sizes.
 
 use crate::front::{
-    CHOP, CN, ChromaTimbre, EPS32, Front, HOP, N, SR, TIMBRE_BANDS, TIMBRE_COEFFS, band_ranges,
-    energy_sums, hz_bin, mean_f32, power_sums,
+    CHOP, CN, ChromaTimbre, EPS32, Front, HOP, N, PitchStage, SR, TIMBRE_BANDS, TIMBRE_COEFFS,
+    band_ranges, energy_sums, hz_bin, mean_f32, merged_bands, power_sums,
 };
 use crate::ndimage::{maximum_filter1d, median_filter1d};
 use crate::np::{geomspace, hanning, pairwise_sum, round_half_even};
+use crate::params::Params;
 use realfft::RealFftPlanner;
 use std::array;
 use std::f64::consts::PI;
@@ -232,7 +233,12 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
         timbre: Vec::with_capacity(c.frames),
         loud: Vec::with_capacity(c.frames),
         cent: Vec::with_capacity(c.frames),
+        dominant_pitch: Vec::with_capacity(c.frames),
+        dominant_octave: Vec::with_capacity(c.frames),
+        band6: Vec::with_capacity(c.frames),
+        band12: Vec::with_capacity(c.frames),
     };
+    let pitch_stage = PitchStage::new(&pitch_class, &f, &Params::default());
     for t in 0..c.frames {
         let mut chroma = [0.0f64; 12];
         for (b, &v) in c.row(t).iter().enumerate() {
@@ -240,7 +246,7 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
                 chroma[pc] += f64::from((CHROMA_COMPRESSION * (v * v)).ln_1p());
             }
         }
-        let (total, weighted, bands) = power_sums(c.row(t), &f, &bands);
+        let (total, weighted, bands_t) = power_sums(c.row(t), &f, &bands);
         let chroma = chroma.map(|v| v as f32);
         let norm = chroma
             .iter()
@@ -248,8 +254,17 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
             .sum::<f64>()
             .sqrt();
         let norm = (norm as f32 + EPS32) as f64;
-        out.chroma.push(chroma.map(|v| (v / norm as f32) as f64));
-        let log_bands = bands.map(|v| (v + TIMBRE_FLOOR).ln());
+        let chroma = chroma.map(|v| (v / norm as f32) as f64);
+        // The whole-array way: the powers of the row are made again here, not kept from the sums.
+        let pw: Vec<f32> = c.row(t).iter().map(|&v| v * v).collect();
+        let (pitch, octave) = pitch_stage.frame(&pw, total, &chroma);
+        out.dominant_pitch.push(pitch);
+        out.dominant_octave.push(octave);
+        let (band6, band12) = merged_bands(&bands_t);
+        out.band6.push(band6);
+        out.band12.push(band12);
+        out.chroma.push(chroma);
+        let log_bands = bands_t.map(|v| (v + TIMBRE_FLOOR).ln());
         out.timbre.push(array::from_fn(|j| {
             log_bands
                 .iter()
@@ -315,6 +330,10 @@ pub fn front_whole(x: &[f32]) -> Front {
         h_low: e.h_low,
         h_mid: e.h_mid,
         h_high: e.h_high,
+        dominant_pitch: coarse.dominant_pitch,
+        dominant_octave: coarse.dominant_octave,
+        band6: coarse.band6,
+        band12: coarse.band12,
     }
 }
 

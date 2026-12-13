@@ -1,0 +1,1010 @@
+//! Layer 3 of the analysis: the `AnalysisBundle`, the analysis as five blocks that carry their
+//! own `schema_version`, so that one block can change its layout without the others: the tempo,
+//! the motion (beats, meter, streams, lead), the structure (sections and what each is like), the
+//! curves, and the basic features of the song as a whole.
+//!
+//! The `Chart` is the bundle's older, flatter shape and its wire format does not change:
+//! [`AnalysisBundle::to_chart`] gives the chart `back` makes, to the byte. A bundle holds the
+//! chart's own (rounded) values, so the two never disagree.
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::operators::KeyEstimate;
+
+use crate::chart::{
+    ANALYZER, Beat, Chart, Curves, LeadSpan, Meter, Section, Streams, Tempo as ChartTempo,
+};
+use crate::front::{CFPS, EPS, Front};
+use crate::loudness::short_term;
+use crate::np::round_to;
+use crate::operators::{
+    ebu_lra_and_percentiles, interval_diversity, ks_key_estimate, pitch_concentration,
+};
+use crate::params::Params;
+use crate::tempo::OctaveEvidence;
+
+/// The bundle container's version: bumped when the blocks' own list or the container's fields
+/// change. A block's layout is its own `schema_version`.
+pub const CONTAINER_VERSION: u16 = 1;
+/// The `schema_version` every block starts at.
+pub const SCHEMA_VERSION: u16 = 1;
+/// What a bundle says made it. The chart it makes says `chart::ANALYZER`, as it always did.
+pub const BUNDLE_ANALYZER: &str = "rune-3";
+/// The note value under a beat of a meter that does not say: quarter notes.
+pub const DEFAULT_DENOMINATOR: u32 = 4;
+
+fn container_version() -> u16 {
+    CONTAINER_VERSION
+}
+
+fn schema_version() -> u16 {
+    SCHEMA_VERSION
+}
+
+fn default_denominator() -> u32 {
+    DEFAULT_DENOMINATOR
+}
+
+/// What the tempo's octave choice did (see `tempo::OctaveEvidence`); `scaled_3_over_2` and
+/// `prior_shifted` are for the stages that come later and are false until then.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TempoAdjustments {
+    pub halved_weak_drum: bool,
+    pub scaled_3_over_2: bool,
+    pub doubled_fast_feel: bool,
+    pub prior_shifted: bool,
+}
+
+/// The tempo of the song (the global tempo block).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TempoBlock {
+    #[serde(default = "schema_version")]
+    pub schema_version: u16,
+    /// 0 when the music has no clear pulse.
+    pub bpm: f64,
+    pub confidence: f64,
+    /// How fast the whole song sounds, Hz.
+    pub feel_hz: f64,
+    pub motion_octave: i32,
+    /// How much the song sounds like it has drums, 0 to 1.
+    pub song_drum_weight: f64,
+    #[serde(default)]
+    pub adjustments: TempoAdjustments,
+    /// Whether a semantic prior took part in the choice (never, in this version).
+    #[serde(default)]
+    pub prior_used: bool,
+}
+
+/// The meter of the song: beats per bar over the note value of a beat.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BundleMeter {
+    pub beats_per_bar: u32,
+    #[serde(default = "default_denominator")]
+    pub denominator: u32,
+    pub confidence: f64,
+}
+
+/// A stretch of the song in one meter. Segments are half open, `[start, end)` (the last closed
+/// at the end of the song), and cover the song with no gap.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MeterSegment {
+    pub start: f64,
+    pub end: f64,
+    pub numerator: u32,
+    pub denominator: u32,
+    pub beats_per_bar: u32,
+    /// The length of one beat in quarter notes, as a ratio: 1/1 for a beat of a quarter note.
+    pub beat_quarter_num: u16,
+    pub beat_quarter_den: u16,
+    pub confidence: f64,
+}
+
+/// The song's motion: beats and meter, the event streams and the lead.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionBlock {
+    #[serde(default = "schema_version")]
+    pub schema_version: u16,
+    pub beats: Vec<Beat>,
+    pub meter: BundleMeter,
+    pub meter_segments: Vec<MeterSegment>,
+    pub streams: Streams,
+    pub lead: Vec<LeadSpan>,
+}
+
+/// What a section is like, from the coarse curves over `[start, end)`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct SectionStats {
+    pub avg_drum_weight: f64,
+    pub avg_feel: f64,
+    pub avg_note_density: f64,
+    pub avg_brightness: f64,
+    pub avg_loudness: f64,
+}
+
+/// The song's structure: its sections, and one `SectionStats` for each.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StructureBlock {
+    #[serde(default = "schema_version")]
+    pub schema_version: u16,
+    pub sections: Vec<Section>,
+    pub section_stats: Vec<SectionStats>,
+}
+
+/// The curves, every `hop` seconds; all are as long as the loudness.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CurvesBlock {
+    #[serde(default = "schema_version")]
+    pub schema_version: u16,
+    pub hop: f64,
+    pub loudness: Vec<f64>,
+    pub brightness: Vec<f64>,
+    pub percussive: Vec<f64>,
+    pub beat_conf: Vec<f64>,
+    pub feel: Vec<f64>,
+    pub harmonic_change: Vec<f64>,
+    pub note_density: Vec<f64>,
+    pub swell: Vec<f64>,
+    pub drum_weight: Vec<f64>,
+    /// 0 to 1: how much the next section's start is being announced (see [`anticipation`]).
+    pub anticipation: Vec<f64>,
+}
+
+/// Features of the whole song that need no beat and no model.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BasicFeaturesBlock {
+    #[serde(default = "schema_version")]
+    pub schema_version: u16,
+    /// The loudness range in LU (EBU Tech 3342).
+    pub lra_lu: f64,
+    pub key: KeyEstimate,
+    pub pitch_concentration: f64,
+    pub interval_diversity: f64,
+    /// The song's mean linear power in 6 and in 12 bands of 60 Hz to 10 kHz, as shares of the
+    /// power in all of them: they sum to 1, or are all 0 for a song with no power there.
+    pub band_energy_6: [f64; 6],
+    pub band_energy_12: [f64; 12],
+    /// The 10th, 50th and 95th percentile of the short-term loudness (LUFS) in the range's gates.
+    pub loudness_percentiles_lu: [f64; 3],
+}
+
+/// The analysis of one song.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AnalysisBundle {
+    #[serde(default = "container_version")]
+    pub container_version: u16,
+    pub analyzer: String,
+    pub title: String,
+    pub audio: String,
+    pub duration: f64,
+    pub analysis_seconds: f64,
+    pub tempo: TempoBlock,
+    pub motion: MotionBlock,
+    pub structure: StructureBlock,
+    pub curves: CurvesBlock,
+    pub basic: BasicFeaturesBlock,
+}
+
+/// The anticipation curve of `nc` coarse frames of the song with these `sections`: before the
+/// start of a section that comes in hard (its energy is `anticipation_min_rise` above the
+/// section before it, or it repeats an earlier one at `anticipation_high_energy` or more) the
+/// curve rises linearly from 0, `anticipation_window_s` before the start (not before the start
+/// of the section before it), to the new section's confidence at its start. 0 elsewhere, and
+/// everywhere for a song of fewer than two sections.
+pub fn anticipation(sections: &[Section], nc: usize, params: &Params) -> Vec<f64> {
+    let mut out = vec![0.0_f64; nc];
+    for pair in sections.windows(2) {
+        let (cur, next) = (&pair[0], &pair[1]);
+        let hard = next.energy - cur.energy >= params.anticipation_min_rise
+            || (next.repeat >= 1 && next.energy >= params.anticipation_high_energy);
+        if !hard {
+            continue;
+        }
+        let b = next.start;
+        let ramp_start = (b - params.anticipation_window_s).max(cur.start);
+        let peak = next.confidence.clamp(0.0, 1.0);
+        if b - ramp_start <= 0.0 || !b.is_finite() || !ramp_start.is_finite() {
+            continue;
+        }
+        for (i, v) in out.iter_mut().enumerate() {
+            let t = i as f64 / CFPS;
+            if t >= ramp_start && t < b {
+                let ramp = round_to(peak * (t - ramp_start) / (b - ramp_start), 3);
+                *v = v.max(ramp);
+            }
+        }
+    }
+    out
+}
+
+/// The mean of `curve` over the frames of `[start, end)` (frame `i` is at `i / CFPS`); where the
+/// section holds no frame, the frame at its start, and 0 for a song with no frames.
+fn mean_over(curve: &[f64], start: f64, end: f64) -> f64 {
+    if curve.is_empty() {
+        return 0.0;
+    }
+    let first = (start * CFPS).ceil().max(0.0) as usize;
+    let last = ((end * CFPS).ceil().max(0.0) as usize).min(curve.len());
+    if first < last {
+        curve[first..last].iter().sum::<f64>() / (last - first) as f64
+    } else {
+        curve[((start * CFPS).floor().max(0.0) as usize).min(curve.len() - 1)]
+    }
+}
+
+/// One `SectionStats` for each section, from the chart's curves.
+pub fn section_stats(sections: &[Section], curves: &Curves) -> Vec<SectionStats> {
+    sections
+        .iter()
+        .map(|s| SectionStats {
+            avg_drum_weight: mean_over(&curves.drum_weight, s.start, s.end),
+            avg_feel: mean_over(&curves.feel, s.start, s.end),
+            avg_note_density: mean_over(&curves.note_density, s.start, s.end),
+            avg_brightness: mean_over(&curves.brightness, s.start, s.end),
+            avg_loudness: mean_over(&curves.loudness, s.start, s.end),
+        })
+        .collect()
+}
+
+/// The shares of the song's power in each of the `N` bands: the frames' power summed per band
+/// over the power summed over all bands.
+fn band_energy<const N: usize>(frames: &[[f32; N]]) -> [f64; N] {
+    let mut total = [0.0f64; N];
+    for frame in frames {
+        total
+            .iter_mut()
+            .zip(frame)
+            .for_each(|(t, &v)| *t += f64::from(v));
+    }
+    let all: f64 = total.iter().sum();
+    if all <= EPS {
+        return [0.0; N];
+    }
+    total.map(|t| t / all)
+}
+
+/// The bundle of a chart `back` made of the first `nc` coarse frames of `f`: the chart's values
+/// in their blocks, with what the blocks add (`octave` is what decided the tempo's octave).
+pub(crate) fn from_chart(
+    chart: Chart,
+    octave: Option<&OctaveEvidence>,
+    f: &Front,
+    nc: usize,
+    params: &Params,
+) -> AnalysisBundle {
+    let Chart {
+        title,
+        audio,
+        duration,
+        analysis_seconds,
+        tempo,
+        beats,
+        meter,
+        sections,
+        streams,
+        lead,
+        curves,
+        drum_weight,
+        ..
+    } = chart;
+    let st = short_term(&f.k_power[..nc]);
+    let (lra, percentiles) = ebu_lra_and_percentiles(&st);
+    let dominant = &f.dominant_pitch[..nc];
+    let stats = section_stats(&sections, &curves);
+    let anticipation = anticipation(&sections, nc, params);
+    let meter_segments = vec![MeterSegment {
+        start: 0.0,
+        end: duration,
+        numerator: meter.beats_per_bar,
+        denominator: DEFAULT_DENOMINATOR,
+        beats_per_bar: meter.beats_per_bar,
+        beat_quarter_num: 1,
+        beat_quarter_den: 1,
+        confidence: meter.confidence,
+    }];
+    AnalysisBundle {
+        container_version: CONTAINER_VERSION,
+        analyzer: BUNDLE_ANALYZER.to_string(),
+        title,
+        audio,
+        duration,
+        analysis_seconds,
+        tempo: TempoBlock {
+            schema_version: SCHEMA_VERSION,
+            bpm: tempo.bpm,
+            confidence: tempo.confidence,
+            feel_hz: tempo.feel,
+            motion_octave: tempo.motion_octave,
+            song_drum_weight: drum_weight,
+            adjustments: TempoAdjustments {
+                halved_weak_drum: octave.is_some_and(|o| o.slow_taken),
+                scaled_3_over_2: false,
+                doubled_fast_feel: octave.is_some_and(|o| o.feel_fast_fired),
+                prior_shifted: false,
+            },
+            prior_used: false,
+        },
+        motion: MotionBlock {
+            schema_version: SCHEMA_VERSION,
+            beats,
+            meter: BundleMeter {
+                beats_per_bar: meter.beats_per_bar,
+                denominator: DEFAULT_DENOMINATOR,
+                confidence: meter.confidence,
+            },
+            meter_segments,
+            streams,
+            lead,
+        },
+        structure: StructureBlock {
+            schema_version: SCHEMA_VERSION,
+            sections,
+            section_stats: stats,
+        },
+        curves: CurvesBlock {
+            schema_version: SCHEMA_VERSION,
+            hop: curves.hop,
+            loudness: curves.loudness,
+            brightness: curves.brightness,
+            percussive: curves.percussive,
+            beat_conf: curves.beat_conf,
+            feel: curves.feel,
+            harmonic_change: curves.harmonic_change,
+            note_density: curves.note_density,
+            swell: curves.swell,
+            drum_weight: curves.drum_weight,
+            anticipation,
+        },
+        basic: BasicFeaturesBlock {
+            schema_version: SCHEMA_VERSION,
+            lra_lu: lra,
+            key: ks_key_estimate(&f.chroma[..nc], dominant),
+            pitch_concentration: pitch_concentration(dominant),
+            interval_diversity: interval_diversity(dominant, &f.dominant_octave[..nc]),
+            band_energy_6: band_energy(&f.band6[..nc]),
+            band_energy_12: band_energy(&f.band12[..nc]),
+            loudness_percentiles_lu: percentiles,
+        },
+    }
+}
+
+fn finite(name: &str, v: f64) -> Result<(), String> {
+    if v.is_finite() {
+        Ok(())
+    } else {
+        Err(format!("{name} is not finite: {v}"))
+    }
+}
+
+fn unit(name: &str, v: f64) -> Result<(), String> {
+    if v.is_finite() && (0.0..=1.0).contains(&v) {
+        Ok(())
+    } else {
+        Err(format!("{name} is not between 0 and 1: {v}"))
+    }
+}
+
+fn unit_all(name: &str, v: &[f64]) -> Result<(), String> {
+    v.iter()
+        .enumerate()
+        .try_for_each(|(i, &x)| unit(&format!("{name}[{i}]"), x))
+}
+
+fn finite_all(name: &str, v: &[f64]) -> Result<(), String> {
+    v.iter()
+        .enumerate()
+        .try_for_each(|(i, &x)| finite(&format!("{name}[{i}]"), x))
+}
+
+impl AnalysisBundle {
+    /// Whether the bundle is whole: every number finite, every confidence, weight and share
+    /// between 0 and 1, the curves as long as one another with a positive hop, the meter
+    /// segments in order and covering the song, the bars of the beats counting up (by one at
+    /// each downbeat) and one `SectionStats` per section. The first thing wrong is the error.
+    pub fn validate(&self) -> Result<(), String> {
+        finite("duration", self.duration)?;
+        finite("analysis_seconds", self.analysis_seconds)?;
+        if self.duration < 0.0 {
+            return Err(format!("duration is negative: {}", self.duration));
+        }
+        let t = &self.tempo;
+        finite("tempo.bpm", t.bpm)?;
+        finite("tempo.feel_hz", t.feel_hz)?;
+        unit("tempo.confidence", t.confidence)?;
+        unit("tempo.song_drum_weight", t.song_drum_weight)?;
+        self.validate_motion()?;
+        self.validate_structure()?;
+        self.validate_curves()?;
+        self.validate_basic()
+    }
+
+    fn validate_motion(&self) -> Result<(), String> {
+        let m = &self.motion;
+        unit("motion.meter.confidence", m.meter.confidence)?;
+        let segs = &m.meter_segments;
+        let (first, last) = (
+            segs.first().ok_or("meter_segments is empty")?,
+            segs.last().ok_or("meter_segments is empty")?,
+        );
+        if first.start != 0.0 || last.end != self.duration {
+            return Err(format!(
+                "meter_segments cover [{}, {}], not [0, {}]",
+                first.start, last.end, self.duration
+            ));
+        }
+        for (i, s) in segs.iter().enumerate() {
+            finite("meter_segments.start", s.start)?;
+            finite("meter_segments.end", s.end)?;
+            unit("meter_segments.confidence", s.confidence)?;
+            if s.end < s.start || (i > 0 && s.start != segs[i - 1].end) {
+                return Err(format!(
+                    "meter_segments[{i}] is out of order or leaves a gap"
+                ));
+            }
+            if !(2..=7).contains(&s.beats_per_bar) || ![2, 4, 8, 16].contains(&s.denominator) {
+                return Err(format!(
+                    "meter_segments[{i}] is {}/{} with {} beats per bar",
+                    s.numerator, s.denominator, s.beats_per_bar
+                ));
+            }
+            if s.beat_quarter_num == 0 || s.beat_quarter_den == 0 {
+                return Err(format!("meter_segments[{i}] has a beat of no length"));
+            }
+        }
+        let seg_of = |t: f64| {
+            segs.iter()
+                .rev()
+                .find(|s| s.start <= t)
+                .map_or(first.beats_per_bar, |s| s.beats_per_bar)
+        };
+        for (i, b) in m.beats.iter().enumerate() {
+            finite("beat.t", b.t)?;
+            unit("beat.strength", b.strength)?;
+            unit("beat.confidence", b.confidence)?;
+            if b.pos < 0 || b.pos >= i64::from(seg_of(b.t)) {
+                return Err(format!("beat {i} is at position {}", b.pos));
+            }
+            if let Some(a) = i.checked_sub(1).map(|j| &m.beats[j]) {
+                let want = if b.pos == 0 { a.bar + 1 } else { a.bar };
+                if b.t < a.t || b.bar != want {
+                    return Err(format!(
+                        "beat {i} (t {}, bar {}, pos {}) does not follow beat {} (t {}, bar {})",
+                        b.t,
+                        b.bar,
+                        b.pos,
+                        i - 1,
+                        a.t,
+                        a.bar
+                    ));
+                }
+            }
+        }
+        for (name, events) in [
+            ("low", &m.streams.low.events),
+            ("mid", &m.streams.mid.events),
+            ("high", &m.streams.high.events),
+            ("harmonic", &m.streams.harmonic.events),
+            ("phrase", &m.streams.phrase.events),
+        ] {
+            for e in events {
+                finite(&format!("streams.{name}.t"), e[0])?;
+                unit(&format!("streams.{name}.strength"), e[1])?;
+            }
+        }
+        for l in &m.lead {
+            finite("lead.start", l.start)?;
+            finite("lead.end", l.end)?;
+        }
+        Ok(())
+    }
+
+    fn validate_structure(&self) -> Result<(), String> {
+        let s = &self.structure;
+        if s.section_stats.len() != s.sections.len() {
+            return Err(format!(
+                "{} section_stats for {} sections",
+                s.section_stats.len(),
+                s.sections.len()
+            ));
+        }
+        for sec in &s.sections {
+            finite("section.start", sec.start)?;
+            finite("section.end", sec.end)?;
+            finite("section.energy", sec.energy)?;
+            unit("section.confidence", sec.confidence)?;
+        }
+        for st in &s.section_stats {
+            unit("section_stats.avg_drum_weight", st.avg_drum_weight)?;
+            unit("section_stats.avg_brightness", st.avg_brightness)?;
+            unit("section_stats.avg_loudness", st.avg_loudness)?;
+            finite("section_stats.avg_feel", st.avg_feel)?;
+            finite("section_stats.avg_note_density", st.avg_note_density)?;
+        }
+        Ok(())
+    }
+
+    fn validate_curves(&self) -> Result<(), String> {
+        let c = &self.curves;
+        if !(c.hop.is_finite() && c.hop > 0.0) {
+            return Err(format!("curves.hop is {}", c.hop));
+        }
+        let nc = c.loudness.len();
+        for (name, curve) in [
+            ("brightness", &c.brightness),
+            ("percussive", &c.percussive),
+            ("beat_conf", &c.beat_conf),
+            ("feel", &c.feel),
+            ("harmonic_change", &c.harmonic_change),
+            ("note_density", &c.note_density),
+            ("swell", &c.swell),
+            ("drum_weight", &c.drum_weight),
+            ("anticipation", &c.anticipation),
+        ] {
+            if curve.len() != nc {
+                return Err(format!(
+                    "curves.{name} has {} frames, loudness {nc}",
+                    curve.len()
+                ));
+            }
+        }
+        for (name, curve) in [
+            ("loudness", &c.loudness),
+            ("brightness", &c.brightness),
+            ("percussive", &c.percussive),
+            ("beat_conf", &c.beat_conf),
+            ("drum_weight", &c.drum_weight),
+            ("anticipation", &c.anticipation),
+        ] {
+            unit_all(&format!("curves.{name}"), curve)?;
+        }
+        for (name, curve) in [
+            ("feel", &c.feel),
+            ("harmonic_change", &c.harmonic_change),
+            ("note_density", &c.note_density),
+            ("swell", &c.swell),
+        ] {
+            finite_all(&format!("curves.{name}"), curve)?;
+        }
+        Ok(())
+    }
+
+    fn validate_basic(&self) -> Result<(), String> {
+        let b = &self.basic;
+        finite("basic.lra_lu", b.lra_lu)?;
+        if b.lra_lu < 0.0 {
+            return Err(format!("basic.lra_lu is negative: {}", b.lra_lu));
+        }
+        if b.key.tonic >= 12 {
+            return Err(format!("basic.key.tonic is {}", b.key.tonic));
+        }
+        unit("basic.key.confidence", b.key.confidence)?;
+        unit("basic.pitch_concentration", b.pitch_concentration)?;
+        unit("basic.interval_diversity", b.interval_diversity)?;
+        unit_all("basic.band_energy_6", &b.band_energy_6)?;
+        unit_all("basic.band_energy_12", &b.band_energy_12)?;
+        finite_all("basic.loudness_percentiles_lu", &b.loudness_percentiles_lu)?;
+        let p = b.loudness_percentiles_lu;
+        if !(p[0] <= p[1] && p[1] <= p[2]) {
+            return Err(format!(
+                "basic.loudness_percentiles_lu are not in order: {p:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The chart of this bundle, as `back` makes it: the same values in the chart's own layout,
+    /// at its own version and `analyzer`. The curves of the chart do not have the
+    /// anticipation.
+    pub fn to_chart(&self) -> Chart {
+        let (t, m, s, c) = (&self.tempo, &self.motion, &self.structure, &self.curves);
+        Chart {
+            version: 2,
+            title: self.title.clone(),
+            audio: self.audio.clone(),
+            duration: self.duration,
+            analysis_seconds: self.analysis_seconds,
+            analyzer: ANALYZER.to_string(),
+            tempo: ChartTempo {
+                bpm: t.bpm,
+                confidence: t.confidence,
+                feel: t.feel_hz,
+                motion_octave: t.motion_octave,
+            },
+            beats: m.beats.clone(),
+            meter: Meter {
+                beats_per_bar: m.meter.beats_per_bar,
+                confidence: m.meter.confidence,
+            },
+            sections: s.sections.clone(),
+            streams: m.streams.clone(),
+            lead: m.lead.clone(),
+            curves: Curves {
+                hop: c.hop,
+                loudness: c.loudness.clone(),
+                brightness: c.brightness.clone(),
+                percussive: c.percussive.clone(),
+                beat_conf: c.beat_conf.clone(),
+                feel: c.feel.clone(),
+                harmonic_change: c.harmonic_change.clone(),
+                note_density: c.note_density.clone(),
+                swell: c.swell.clone(),
+                drum_weight: c.drum_weight.clone(),
+            },
+            drum_weight: t.song_drum_weight,
+            lra: round_to(self.basic.lra_lu, 2),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::back::{back_bundle_with, back_with};
+    use crate::front::{NO_PITCH, SR, front_with};
+    use crate::loudness::FLOOR_LUFS;
+    use crate::{analyze, analyze_bundle};
+    use std::f64::consts::TAU;
+
+    fn tone(hz: f64, amp: f64, seconds: f64) -> Vec<f32> {
+        (0..(seconds * SR as f64) as usize)
+            .map(|i| (amp * (TAU * hz * i as f64 / SR as f64).sin()) as f32)
+            .collect()
+    }
+
+    /// A song with a pulse: a kick on every beat of 120 bpm, noise on the backbeat, and chords
+    /// that change every two bars.
+    fn music(seconds: f64) -> Vec<f32> {
+        let n = (seconds * SR as f64) as usize;
+        let mut state = 99u32;
+        (0..n)
+            .map(|i| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                let t = i as f64 / SR as f64;
+                let (beat, into) = ((t / 0.5).floor() as usize, t % 0.5);
+                let kick = (-12.0 * into).exp() * (TAU * 55.0 * into).sin();
+                let snare = if beat % 2 == 1 {
+                    (-25.0 * into).exp() * f64::from(noise)
+                } else {
+                    0.0
+                };
+                let root = if (beat / 8) % 2 == 0 { 220.0 } else { 293.66 };
+                let chord = [1.0, 1.25, 1.5]
+                    .iter()
+                    .map(|r| (TAU * root * r * t).sin())
+                    .sum::<f64>();
+                (0.6 * kick + 0.4 * snare + 0.05 * chord) as f32
+            })
+            .collect()
+    }
+
+    fn assert_no_pitch(b: &AnalysisBundle) {
+        assert_eq!(b.basic.key.confidence, 0.0);
+        assert_eq!(b.basic.pitch_concentration, 0.0);
+        assert_eq!(b.basic.interval_diversity, 0.0);
+    }
+
+    #[test]
+    fn nothing_and_silence_have_no_range_no_pitch_no_tempo_and_no_band_energy() {
+        for x in [vec![], vec![0.0f32; 3 * SR]] {
+            let b = analyze_bundle(&x);
+            b.validate().expect("valid");
+            assert_eq!(b.tempo.bpm, 0.0);
+            assert_eq!(b.basic.lra_lu, 0.0);
+            assert_eq!(b.basic.loudness_percentiles_lu, [FLOOR_LUFS; 3]);
+            assert_eq!(b.basic.key, KeyEstimate::none());
+            assert_no_pitch(&b);
+            assert_eq!(b.basic.band_energy_6, [0.0; 6]);
+            assert_eq!(b.basic.band_energy_12, [0.0; 12]);
+            let f = front_with(&x, &Params::default());
+            assert!(f.dominant_pitch.iter().all(|&p| p == NO_PITCH));
+            assert_eq!(b.to_chart(), analyze(&x));
+        }
+    }
+
+    #[test]
+    fn a_short_sounding_clip_has_real_loudness_percentiles_and_no_tempo() {
+        let mut x = tone(440.0, 0.3, 3.0);
+        x.extend(tone(330.0, 0.1, 2.0));
+        let b = analyze_bundle(&x);
+        b.validate().expect("valid");
+        assert_eq!(b.tempo.bpm, 0.0);
+        let p = b.basic.loudness_percentiles_lu;
+        assert!(
+            p.iter()
+                .all(|v| v.is_finite() && *v > FLOOR_LUFS && *v < 0.0),
+            "{p:?}"
+        );
+        assert!(p[0] <= p[1] && p[1] <= p[2]);
+        assert!(b.basic.lra_lu >= 0.0);
+        assert_eq!(b.basic.key.tonic, 9);
+        let sum6: f64 = b.basic.band_energy_6.iter().sum();
+        assert!((sum6 - 1.0).abs() < 1e-9, "{sum6}");
+    }
+
+    #[test]
+    fn a_full_scale_square_wave_has_real_finite_loudness_percentiles() {
+        let x: Vec<f32> = (0..8 * SR)
+            .map(|i| if (i / 110) % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let b = analyze_bundle(&x);
+        b.validate().expect("valid");
+        let p = b.basic.loudness_percentiles_lu;
+        assert!(p.iter().all(|v| v.is_finite() && *v > FLOOR_LUFS), "{p:?}");
+        assert!(b.basic.lra_lu.is_finite());
+        assert!(b.curves.loudness.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn loud_dc_and_out_of_band_tones_have_no_pitch_and_no_key() {
+        let out_of_band = |hz| tone(hz, 0.8, 3.0);
+        for x in [vec![0.6f32; 3 * SR], out_of_band(10.0), out_of_band(9000.0)] {
+            let b = analyze_bundle(&x);
+            b.validate().expect("valid");
+            let f = front_with(&x, &Params::default());
+            assert!(f.dominant_pitch.iter().all(|&p| p == NO_PITCH));
+            assert!(f.dominant_octave.iter().all(|&o| o == NO_PITCH));
+            assert_eq!(b.basic.key.confidence, 0.0);
+            assert_no_pitch(&b);
+        }
+    }
+
+    #[test]
+    fn the_band_energy_sums_to_one_over_the_covered_bands_whatever_lies_outside() {
+        // A tone in the bands, a loud one under them and a loud one over them.
+        let mut x = tone(1000.0, 0.2, 4.0);
+        for (hz, amp) in [(20.0, 0.7), (10500.0, 0.7)] {
+            x.iter_mut()
+                .zip(tone(hz, amp, 4.0))
+                .for_each(|(a, b)| *a += b);
+        }
+        let b = analyze_bundle(&x);
+        let (s6, s12): (f64, f64) = (
+            b.basic.band_energy_6.iter().sum(),
+            b.basic.band_energy_12.iter().sum(),
+        );
+        assert!(
+            (s6 - 1.0).abs() < 1e-9 && (s12 - 1.0).abs() < 1e-9,
+            "{s6} {s12}"
+        );
+        // Each of the 6 is the pair of the 12 it was made of.
+        for i in 0..6 {
+            let pair = b.basic.band_energy_12[2 * i] + b.basic.band_energy_12[2 * i + 1];
+            assert!((b.basic.band_energy_6[i] - pair).abs() < 1e-6);
+        }
+        // The 1 kHz tone is in the band that holds it.
+        let top = (0..6)
+            .max_by(|&a, &c| b.basic.band_energy_6[a].total_cmp(&b.basic.band_energy_6[c]))
+            .unwrap();
+        assert!(top >= 2, "{:?}", b.basic.band_energy_6);
+    }
+
+    #[test]
+    fn the_bundle_makes_the_chart_the_analysis_makes_to_the_byte() {
+        let x = music(18.0);
+        let chart = analyze(&x);
+        let bundle = analyze_bundle(&x);
+        bundle.validate().expect("valid");
+        assert!(bundle.tempo.bpm > 0.0 && !bundle.motion.beats.is_empty());
+        let made = bundle.to_chart();
+        assert_eq!(made, chart);
+        assert_eq!(
+            serde_json::to_string(&made).unwrap(),
+            serde_json::to_string(&chart).unwrap()
+        );
+        assert_eq!((made.version, made.analyzer.as_str()), (2, "rune-2"));
+        assert_eq!(
+            (bundle.container_version, bundle.analyzer.as_str()),
+            (1, "rune-3")
+        );
+        // The cut of a prefix: bundle and chart of the first 11 s agree as well.
+        let params = Params::default();
+        let front = front_with(&x, &params);
+        let cut = Some(11 * SR);
+        let prefix = back_bundle_with(&front, cut, &params);
+        prefix.validate().expect("valid");
+        assert_eq!(prefix.to_chart(), back_with(&front, cut, &params));
+        assert!(prefix.curves.loudness.len() < bundle.curves.loudness.len());
+        assert_eq!(
+            prefix.curves.anticipation.len(),
+            prefix.curves.loudness.len()
+        );
+    }
+
+    #[test]
+    fn the_blocks_say_their_version_and_the_bundle_survives_json() {
+        let b = analyze_bundle(&music(18.0));
+        let json = serde_json::to_value(&b).unwrap();
+        for block in ["tempo", "motion", "structure", "curves", "basic"] {
+            assert_eq!(json[block]["schema_version"], 1, "{block}");
+        }
+        assert_eq!(json["container_version"], 1);
+        assert_eq!(json["analyzer"], "rune-3");
+        let back: AnalysisBundle = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back, b);
+        // A meter written before it had a denominator reads as quarter notes.
+        let meter: BundleMeter =
+            serde_json::from_str(r#"{"beats_per_bar": 3, "confidence": 0.5}"#).unwrap();
+        assert_eq!(meter.denominator, 4);
+        // So does a block written without its version.
+        let mut old = json;
+        old["basic"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schema_version");
+        let read: AnalysisBundle = serde_json::from_value(old).unwrap();
+        assert_eq!(read.basic.schema_version, 1);
+    }
+
+    #[test]
+    fn validate_refuses_what_is_not_whole() {
+        let good = analyze_bundle(&music(18.0));
+        good.validate().expect("valid");
+        assert_eq!(
+            good.structure.section_stats.len(),
+            good.structure.sections.len()
+        );
+        let refused = |what: &str, change: &dyn Fn(&mut AnalysisBundle)| {
+            let mut b = good.clone();
+            change(&mut b);
+            assert!(b.validate().is_err(), "{what} was accepted");
+        };
+        refused("a zero hop", &|b| b.curves.hop = 0.0);
+        refused("a NaN", &|b| b.tempo.bpm = f64::NAN);
+        refused("a short curve", &|b| {
+            b.curves.swell.pop();
+        });
+        refused("a short anticipation", &|b| {
+            b.curves.anticipation.pop();
+        });
+        refused("a confidence over 1", &|b| b.tempo.confidence = 1.5);
+        refused("a curve over 1", &|b| b.curves.loudness[3] = 1.2);
+        refused("a gap in the meter", &|b| {
+            b.motion.meter_segments[0].end = 1.0;
+            let mut tail = b.motion.meter_segments[0].clone();
+            tail.start = 2.0;
+            tail.end = b.duration;
+            b.motion.meter_segments.push(tail);
+        });
+        refused("segments short of the song", &|b| {
+            b.motion.meter_segments[0].end -= 1.0
+        });
+        refused("no segments", &|b| b.motion.meter_segments.clear());
+        refused("a bar that jumps", &|b| b.motion.beats[5].bar += 2);
+        refused("a downbeat that keeps its bar", &|b| {
+            let i = b
+                .motion
+                .beats
+                .iter()
+                .position(|x| x.pos == 0 && x.bar > 0)
+                .unwrap();
+            b.motion.beats[i].bar -= 1;
+        });
+        refused("a position past the bar", &|b| b.motion.beats[2].pos = 9);
+        refused("stats missing", &|b| {
+            b.structure.section_stats.pop();
+        });
+        refused("a key off the scale", &|b| b.basic.key.tonic = 12);
+        refused("unordered percentiles", &|b| {
+            b.basic.loudness_percentiles_lu = [-10.0, -20.0, -30.0]
+        });
+        refused("a share over 1", &|b| b.basic.band_energy_6[0] = 2.0);
+    }
+
+    fn section(start: f64, end: f64, energy: f64, repeat: u32, confidence: f64) -> Section {
+        Section {
+            start,
+            end,
+            label: "A".into(),
+            energy,
+            repeat,
+            confidence,
+        }
+    }
+
+    #[test]
+    fn the_anticipation_ramps_to_the_confidence_of_a_hard_entry_and_stays_inside_its_section() {
+        let p = Params::default();
+        let nc = 400;
+        // A short first section (1.5 s, under the 2 s window): the ramp starts at its start.
+        let hard = [
+            section(0.0, 1.5, 0.2, 0, 1.0),
+            section(1.5, 20.0, 0.9, 0, 0.8),
+        ];
+        let a = anticipation(&hard, nc, &p);
+        assert_eq!(a.len(), nc);
+        assert_eq!(a[0], 0.0);
+        let first_after = (1.5 * CFPS).ceil() as usize;
+        assert!(
+            a[1..first_after].iter().all(|&v| v > 0.0 && v <= 0.8),
+            "{:?}",
+            &a[..first_after]
+        );
+        assert!(a[..first_after].windows(2).all(|w| w[0] <= w[1]));
+        assert!(a[first_after - 1] > 0.7);
+        assert!(a[first_after..].iter().all(|&v| v == 0.0));
+        // A long section: only the window before the boundary rises.
+        let long = [
+            section(0.0, 10.0, 0.2, 0, 1.0),
+            section(10.0, 30.0, 0.9, 0, 1.0),
+        ];
+        let a = anticipation(&long, 700, &p);
+        let ramp_from = (8.0 * CFPS).ceil() as usize;
+        assert!(a[..ramp_from].iter().all(|&v| v == 0.0));
+        assert!(a[ramp_from + 1] > 0.0);
+        // A boundary off the grid of frames.
+        let off = [
+            section(0.0, 5.0, 0.1, 0, 1.0),
+            section(5.013, 9.0, 0.5, 0, 0.5),
+        ];
+        let a = anticipation(&off, 200, &p);
+        assert!(a.iter().any(|&v| v > 0.0) && a.iter().all(|&v| (0.0..=0.5).contains(&v)));
+        // A boundary that is not a hard entry: no rise, no repeat of a loud section.
+        let soft = [
+            section(0.0, 5.0, 0.5, 0, 1.0),
+            section(5.0, 9.0, 0.6, 0, 1.0),
+        ];
+        assert!(anticipation(&soft, 200, &p).iter().all(|&v| v == 0.0));
+        let quiet_repeat = [
+            section(0.0, 5.0, 0.5, 0, 1.0),
+            section(5.0, 9.0, 0.6, 1, 1.0),
+        ];
+        assert!(
+            anticipation(&quiet_repeat, 200, &p)
+                .iter()
+                .all(|&v| v == 0.0)
+        );
+        // The repeat of a loud section is announced without a rise.
+        let loud_repeat = [
+            section(0.0, 5.0, 0.9, 0, 1.0),
+            section(5.0, 9.0, 0.9, 1, 1.0),
+        ];
+        assert!(anticipation(&loud_repeat, 200, &p).iter().any(|&v| v > 0.0));
+        // Fewer than two sections: nothing to announce.
+        assert!(anticipation(&hard[..1], 50, &p).iter().all(|&v| v == 0.0));
+        assert_eq!(anticipation(&[], 0, &p), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn a_section_is_described_by_the_curves_over_it() {
+        let c = |v: f64| vec![v; 100];
+        let curves = Curves {
+            hop: 0.05,
+            loudness: (0..100).map(|i| if i < 50 { 0.2 } else { 0.8 }).collect(),
+            brightness: c(0.5),
+            percussive: c(0.0),
+            beat_conf: c(0.0),
+            feel: c(3.0),
+            harmonic_change: c(0.0),
+            note_density: c(2.0),
+            swell: c(0.0),
+            drum_weight: c(1.0),
+        };
+        let sections = [
+            section(0.0, 2.0, 0.0, 0, 1.0),
+            section(2.6, 4.9, 0.0, 0, 1.0),
+            section(2.601, 2.602, 0.0, 0, 1.0),
+        ];
+        let stats = section_stats(&sections, &curves);
+        assert_eq!(stats.len(), 3);
+        assert!((stats[0].avg_loudness - 0.2).abs() < 1e-9);
+        assert!((stats[1].avg_loudness - 0.8).abs() < 1e-9);
+        // A section that holds no frame takes the frame at its start.
+        assert!((stats[2].avg_loudness - 0.8).abs() < 1e-9);
+        assert!((stats[0].avg_feel - 3.0).abs() < 1e-12 && stats[0].avg_drum_weight == 1.0);
+        assert_eq!(
+            section_stats(
+                &sections,
+                &Curves {
+                    hop: 0.05,
+                    ..empty_curves()
+                }
+            )[0]
+            .avg_feel,
+            0.0
+        );
+    }
+
+    fn empty_curves() -> Curves {
+        Chart::empty(0.0).curves
+    }
+}

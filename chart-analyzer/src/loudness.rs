@@ -10,7 +10,6 @@
 //! channels' powers); slopes and ranges do not depend on a constant offset.
 
 use crate::front::{CFPS, CHOP, SR};
-use crate::np::percentile;
 use std::f64::consts::PI;
 
 /// The high shelf's gain (dB), Q and corner frequency (Hz) of pyloudnorm's `DeMan` class.
@@ -225,14 +224,7 @@ pub fn swell(short_term: &[f64]) -> Vec<f64> {
 /// absolute gate are kept, then those at most 20 LU below their power mean; the range is the 95th
 /// percentile minus the 10th of what is left. 0 when nothing is left.
 pub fn loudness_range(ls: &[f64]) -> f64 {
-    let above: Vec<f64> = ls.iter().copied().filter(|&l| l > FLOOR_LUFS).collect();
-    if above.is_empty() {
-        return 0.0;
-    }
-    let power = above.iter().map(|l| 10f64.powf(l / 10.0)).sum::<f64>() / above.len() as f64;
-    let gate = 10.0 * power.log10() + LRA_RELATIVE_GATE_LU;
-    let kept: Vec<f64> = above.into_iter().filter(|&l| l >= gate).collect();
-    (percentile(&kept, LRA_HIGH_PERCENTILE) - percentile(&kept, LRA_LOW_PERCENTILE)).max(0.0)
+    crate::operators::ebu_lra_and_percentiles(ls).0
 }
 
 #[cfg(test)]

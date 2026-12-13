@@ -3,14 +3,14 @@
 //! lag's multiples and a prior; how fast the music sounds; the tempo path through the song
 //! (Viterbi); and the beats by dynamic programming (Ellis 2007).
 
-use realfft::num_complex::Complex;
-use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use realfft::{RealFftPlanner, RealToComplex};
 use std::collections::HashMap;
 use std::mem;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::front::{EPS, FPS};
 use crate::np::{argmax, argmin, hanning, mean, round_half_even, std};
+use crate::operators::{AcfEngine, AcfNorm, PadMode};
 use crate::params::Params;
 
 /// The windows of `window_acfs`: the normalised autocorrelation of each, its centre time and its
@@ -27,8 +27,6 @@ pub fn tempo_window(p: &Params) -> usize {
 }
 
 type RealFftForward = Arc<dyn RealToComplex<f64>>;
-type RealFftPair = (RealFftForward, Arc<dyn ComplexToReal<f64>>);
-
 fn cached_r2c_plan(n: usize) -> RealFftForward {
     static PLANS: OnceLock<RwLock<HashMap<usize, RealFftForward>>> = OnceLock::new();
     let cache = PLANS.get_or_init(|| RwLock::new(HashMap::new()));
@@ -40,78 +38,42 @@ fn cached_r2c_plan(n: usize) -> RealFftForward {
     Arc::clone(guard.entry(n).or_insert(plan))
 }
 
-fn cached_acf_plans(n: usize) -> RealFftPair {
-    static PLANS: OnceLock<RwLock<HashMap<usize, RealFftPair>>> = OnceLock::new();
-    let cache = PLANS.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Some((fwd, inv)) = cache.read().unwrap().get(&n) {
-        return (Arc::clone(fwd), Arc::clone(inv));
+/// The longest lag (in frames) `window_acfs` keeps: four beats of the slowest tempo, or the
+/// longest multiple of the slowest lag `tempo_scores` reads when that is more than four (the
+/// default's multiples stop at 4, and its length is what it always was), with the multiple's own
+/// search radius and a little room.
+fn acf_lags(p: &Params) -> usize {
+    let longest = p.multiples.iter().map(|&(m, _)| m).fold(4.0_f64, f64::max);
+    let four = (4.0 * 60.0 / p.min_bpm * FPS) as usize + 4;
+    if longest <= 4.0 {
+        return four;
     }
-    let mut planner = RealFftPlanner::<f64>::new();
-    let pair = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
-    let mut guard = cache.write().unwrap();
-    let entry = guard.entry(n).or_insert(pair);
-    (Arc::clone(&entry.0), Arc::clone(&entry.1))
+    let radius = (0.5 * (longest - 1.0)) as usize;
+    (((longest * 60.0 / p.min_bpm * FPS).ceil() as usize) + radius + 4).max(four)
 }
 
 /// `window_acfs(odf)`: the autocorrelation of the onset strength over 8 s windows a second
 /// apart, up to four beats of the slowest tempo.
 pub fn window_acfs(odf: &[f64], p: &Params) -> Windows {
     let (w, step) = (tempo_window(p), (p.tempo_step * FPS) as usize);
-    let max_lag = (4.0 * 60.0 / p.min_bpm * FPS) as usize + 4;
+    let max_lag = acf_lags(p);
     let mut out = Windows {
         acfs: vec![],
         centers: vec![],
         act: vec![],
     };
-    let mut cached_n = 0usize;
-    let mut cached_plans: Option<RealFftPair> = None;
-    let mut input = Vec::new();
-    let mut spectrum = Vec::new();
-    let mut power = Vec::new();
-    let mut ac = Vec::new();
-    let mut fwd_scratch = Vec::new();
-    let mut inv_scratch = Vec::new();
+    let mut engine = AcfEngine::new();
     let last_start = odf.len().saturating_sub(w) + 1;
     for s in (0..last_start.max(1)).step_by(step) {
         let seg = &odf[s..(s + w).min(odf.len())];
-        let m = mean(seg);
-        let n = 2 * seg.len();
-        if n != cached_n || cached_plans.is_none() {
-            let (fwd, inv) = cached_acf_plans(n);
-            spectrum.resize(fwd.complex_len(), Complex::new(0.0, 0.0));
-            power.resize(fwd.complex_len(), Complex::new(0.0, 0.0));
-            fwd_scratch.resize(fwd.get_scratch_len(), Complex::new(0.0, 0.0));
-            inv_scratch.resize(inv.get_scratch_len(), Complex::new(0.0, 0.0));
-            cached_plans = Some((fwd, inv));
-            cached_n = n;
-        }
-        let (forward, inverse) = cached_plans.as_ref().unwrap();
-        input.clear();
-        input.extend(seg.iter().map(|v| v - m));
-        input.resize(n, 0.0);
-        let act = std(&input[..seg.len()]);
-        forward
-            .process_with_scratch(&mut input, &mut spectrum, &mut fwd_scratch)
-            .unwrap_or_default();
-        // The power spectrum, whose inverse is the autocorrelation.
-        for (dst, c) in power.iter_mut().zip(&spectrum) {
-            *dst = Complex::new(c.norm_sqr(), 0.0);
-        }
-        ac.resize(n, 0.0);
-        inverse
-            .process_with_scratch(&mut power, &mut ac, &mut inv_scratch)
-            .unwrap_or_default();
-        // Divided, not multiplied by `1 / n`: the modern tempo keeps its numbers to the last bit.
-        ac.iter_mut().for_each(|v| *v /= n as f64);
-        let acf_len = max_lag + 1;
-        let zero = ac.first().copied().unwrap_or(0.0);
-        let mut row = vec![0.0; acf_len];
-        if zero > EPS {
-            let denom = zero + EPS;
-            for (dst, &v) in row.iter_mut().zip(&ac) {
-                *dst = v / denom;
-            }
-        }
+        let mut row = Vec::new();
+        let act = engine.run(
+            seg,
+            max_lag,
+            AcfNorm::Biased,
+            PadMode::ExactDouble,
+            &mut row,
+        );
         out.acfs.push(row);
         out.centers.push((s as f64 + seg.len() as f64 / 2.0) / FPS);
         out.act.push(act);
@@ -139,8 +101,15 @@ pub fn tempo_scores(acfs: &[Vec<f64>], p: &Params) -> (Vec<usize>, Vec<Vec<f64>>
         for (j, &lag) in lags.iter().enumerate() {
             let c = round_half_even(m * lag as f64) as usize;
             for (row, acf) in out.iter_mut().zip(acfs) {
-                let window = &acf[c.saturating_sub(s)..(c + s + 1).min(acf.len())];
-                row[j] += wgt * window.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                // A multiple past the end of the autocorrelation has no evidence (and no panic).
+                let (lo, hi) = (c.saturating_sub(s), (c + s + 1).min(acf.len()));
+                if lo < hi {
+                    row[j] += wgt
+                        * acf[lo..hi]
+                            .iter()
+                            .copied()
+                            .fold(f64::NEG_INFINITY, f64::max);
+                }
             }
         }
     }
@@ -519,6 +488,35 @@ pub fn near_max(x: &[f64], idx: &[usize], r: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multiple_above_four_sizes_the_autocorrelation_and_does_not_panic() {
+        // The default keeps four beats of the slowest tempo (485 frames), as it always did.
+        assert_eq!(acf_lags(&Params::default()), 485);
+        let long = Params {
+            multiples: vec![(1.0, 1.0), (5.0, 1.0)],
+            ..Params::default()
+        };
+        assert!(acf_lags(&long) > 485 + 100);
+        assert_eq!(long.validate(), Ok(()));
+        // Ten seconds of clicks at 120 bpm.
+        let x: Vec<f32> = (0..10 * crate::front::SR)
+            .map(|i| if i % 11025 < 60 { 0.8 } else { 0.0 })
+            .collect();
+        for multiples in [
+            vec![(5.0, 1.0)],
+            vec![(1.0, 1.0), (7.5, 0.5)],
+            vec![(40.0, 1.0)],
+        ] {
+            let p = Params {
+                multiples,
+                ..Params::default()
+            };
+            let chart = crate::analyze_with(&x, &p).expect("valid params");
+            assert!(chart.tempo.bpm.is_finite() && chart.tempo.confidence.is_finite());
+            assert!(chart.curves.loudness.iter().all(|v| v.is_finite()));
+        }
+    }
 
     /// The octave evidence of a song whose candidates are `lags` (frames), whose whole-song scores
     /// are `total` and whose choice is the lag index 0.

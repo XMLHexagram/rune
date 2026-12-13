@@ -198,11 +198,44 @@ fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
     }
 }
 
+/// The power-weighted mean bin of a spectrum row: where in frequency its energy sits. A row that
+/// has its energy right and its bins swapped moves it, so it is held where the bit-for-bit check
+/// of the oracle does not run (other CPUs, debug builds).
+fn centroid(row: &[f32]) -> f64 {
+    let (mut moment, mut power) = (0.0, 0.0);
+    for (k, &v) in row.iter().enumerate() {
+        let p = f64::from(v) * f64::from(v);
+        moment += k as f64 * p;
+        power += p;
+    }
+    moment / power.max(1e-30)
+}
+
+/// The rows of `x` against a fresh `Stft` of the same samples (the pinned public API): the same
+/// frames, each with the same energy per bin region, so that a swapped or shifted bin cannot pass
+/// on its row energy alone.
+fn rows_keep_their_bins(name: &str, pcm: &[f32], x: &SemanticToneExtract) {
+    let mut rows: Vec<Vec<f32>> = vec![];
+    let mut stft = Stft::new(CN, CHOP);
+    stft.push(pcm, &mut |r| rows.push(r.to_vec()));
+    stft.finish(&mut |r| rows.push(r.to_vec()));
+    assert_eq!(rows.len(), x.coarse_mag.len(), "{name}: rows");
+    for (i, (a, b)) in rows.iter().zip(&x.coarse_mag).enumerate() {
+        let (ca, cb) = (centroid(a), centroid(b));
+        assert!(
+            (ca - cb).abs() <= ROW_REL * ca.abs().max(1.0),
+            "{name}: row {i} has its energy at bin {cb}, the spectrum's own at {ca}"
+        );
+    }
+}
+
 #[test]
 fn every_clip_matches_the_oracle() {
     let g = golden();
     for clip in fixtures::clips() {
-        check(clip.name, &extract(&clip.pcm, None), &g);
+        let x = extract(&clip.pcm, None);
+        check(clip.name, &x, &g);
+        rows_keep_their_bins(clip.name, &clip.pcm, &x);
     }
 }
 

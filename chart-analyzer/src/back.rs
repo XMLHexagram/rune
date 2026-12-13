@@ -7,6 +7,7 @@
 //! Where the Python's arrays are `float32` the values here are `f32`s held in `f64`s and the
 //! arithmetic that matters for the numbers it writes is done in `f32`, see each function.
 
+use crate::bundle::{self, AnalysisBundle};
 use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
 use crate::diag::{Diagnostics, diagnostics};
 use crate::drum::{Streams, drum_weight, relabel, song_measure};
@@ -578,6 +579,15 @@ pub fn back(f: &Front, samples: Option<usize>) -> Chart {
 /// [`back`] with `params` in place of the defaults.
 pub fn back_with(f: &Front, samples: Option<usize>, params: &Params) -> Chart {
     back_impl(f, samples, params).0
+}
+
+/// The [`AnalysisBundle`] of the first `samples` samples of a `front` result: the chart `back_with`
+/// makes (`AnalysisBundle::to_chart` gives it back, to the byte) in its blocks, with the
+/// features the chart does not carry.
+pub fn back_bundle_with(f: &Front, samples: Option<usize>, params: &Params) -> AnalysisBundle {
+    let nc = cut(f, samples).2;
+    let (chart, _, octave) = back_impl(f, samples, params);
+    bundle::from_chart(chart, octave.as_ref(), f, nc, params)
 }
 
 /// [`back_with`] and the [`Diagnostics`] of the analysis; the chart is the same one, to the byte.

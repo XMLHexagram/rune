@@ -214,6 +214,21 @@ pub struct Params {
     pub takeover_steps: usize,
     /// What counts as sound when a stream's busiest moments are looked for.
     pub lead_sound: f64,
+
+    // ---- viz-arch phase 1: the pitch gate of the front end, the anticipation curve of the bundle
+    /// A coarse frame whose loudness, or whose loudness inside `chroma_range`, is below this (dB, the
+    /// scale of `Front::loud`) has no dominant pitch.
+    pub pitch_silence_db: f64,
+    /// A coarse frame whose power inside `chroma_range` is less than this share of its total power
+    /// has no dominant pitch (the edges of a loud DC offset, an out-of-band tone).
+    pub pitch_inband_min_share: f64,
+    /// The anticipation ramps up over this long (s) before a section boundary it announces.
+    pub anticipation_window_s: f64,
+    /// A boundary is announced when the next section's energy is this much above the current one's
+    /// (0 to 1), or when it repeats an earlier section and its energy is at least
+    /// `anticipation_high_energy`.
+    pub anticipation_min_rise: f64,
+    pub anticipation_high_energy: f64,
 }
 
 impl Default for Params {
@@ -322,6 +337,12 @@ impl Default for Params {
             takeover_ratio: 1.3,
             takeover_steps: 4,
             lead_sound: 0.1,
+
+            pitch_silence_db: -60.0,
+            pitch_inband_min_share: 0.05,
+            anticipation_window_s: 2.0,
+            anticipation_min_rise: 0.25,
+            anticipation_high_energy: 0.75,
         }
     }
 }
@@ -449,6 +470,8 @@ impl Params {
             energy_high_start: 5000.0,
             local_seconds: 3.0,
             local_floor: 0.1,
+            pitch_silence_db: -60.0,
+            pitch_inband_min_share: 0.05,
             ..Params::default()
         }
     }
@@ -658,6 +681,16 @@ impl Params {
         positive(p.takeover_ratio, "takeover_ratio")?;
         at_least_one(p.takeover_steps, "takeover_steps")?;
         fraction(p.lead_sound, "lead_sound")?;
+        // viz-arch phase 1
+        ensure(
+            p.pitch_silence_db.is_finite(),
+            "pitch_silence_db",
+            "must be finite",
+        )?;
+        fraction(p.pitch_inband_min_share, "pitch_inband_min_share")?;
+        positive(p.anticipation_window_s, "anticipation_window_s")?;
+        fraction(p.anticipation_min_rise, "anticipation_min_rise")?;
+        fraction(p.anticipation_high_energy, "anticipation_high_energy")?;
         Ok(())
     }
 }
@@ -713,6 +746,73 @@ mod tests {
             let err = p.validate().expect_err(field);
             assert_eq!(err.field, field, "{err}");
         }
+    }
+
+    #[test]
+    fn v1_frozen_front_numbers_do_not_follow_the_defaults() {
+        // `compat_v1` makes its front end with these. Written out as literals, so that a later
+        // edit of `Params::default()` cannot move the frozen front end (or its cache key).
+        let f = Params::v1_frozen();
+        assert_eq!((f.median_size, f.median_bins), (17, 17));
+        assert_eq!(f.compression, 1000.0);
+        assert_eq!(f.chroma_range, (80.0, 5000.0));
+        assert_eq!(f.chroma_compression, 100.0);
+        assert_eq!(f.timbre_range, (60.0, 10000.0));
+        assert_eq!((f.timbre_floor, f.loud_floor), (1e-8, 1e-10));
+        assert_eq!(
+            f.raw_low,
+            FluxBand {
+                lo: 30.0,
+                hi: 160.0,
+                lag: 2
+            }
+        );
+        assert_eq!(
+            f.raw_mid,
+            FluxBand {
+                lo: 160.0,
+                hi: 4000.0,
+                lag: 2
+            }
+        );
+        assert_eq!(
+            f.raw_high,
+            FluxBand {
+                lo: 5000.0,
+                hi: 11000.0,
+                lag: 2
+            }
+        );
+        assert_eq!(
+            f.raw_harmonic,
+            FluxBand {
+                lo: 250.0,
+                hi: 5000.0,
+                lag: 4
+            }
+        );
+        assert_eq!(f.band_low, f.raw_low);
+        assert_eq!(f.band_mid, f.raw_mid);
+        assert_eq!(f.band_high, f.raw_high);
+        assert_eq!(f.flux_max_size, 3);
+        assert_eq!(
+            (f.energy_low_end, f.energy_mid_end, f.energy_high_start),
+            (160.0, 4000.0, 5000.0)
+        );
+        assert_eq!((f.local_seconds, f.local_floor), (3.0, 0.1));
+        assert_eq!(
+            (f.pitch_silence_db, f.pitch_inband_min_share),
+            (-60.0, 0.05)
+        );
+        // A moved default moves `default()` and leaves the frozen set where it was.
+        let moved = Params {
+            pitch_silence_db: -30.0,
+            chroma_range: (100.0, 4000.0),
+            ..Params::default()
+        };
+        assert_ne!(moved.pitch_silence_db, f.pitch_silence_db);
+        assert_ne!(moved.chroma_range, f.chroma_range);
+        assert_eq!(Params::v1_frozen(), f);
     }
 
     #[test]

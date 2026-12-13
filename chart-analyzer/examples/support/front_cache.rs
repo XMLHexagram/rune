@@ -51,6 +51,8 @@ pub const FRONT_FIELDS: &[&str] = &[
     "timbre_range",
     "timbre_floor",
     "loud_floor",
+    "pitch_silence_db",
+    "pitch_inband_min_share",
 ];
 
 /// An error naming the first front-end field among `names`, if any: a sweep through the cache cannot
@@ -74,7 +76,8 @@ pub fn front_values(p: &Params) -> String {
         "median_size={:?} median_bins={:?} compression={:?} flux_max_size={:?} raw_low={:?} raw_mid={:?} raw_high={:?} \
          raw_harmonic={:?} band_low={:?} band_mid={:?} band_high={:?} energy_low_end={:?} \
          energy_mid_end={:?} energy_high_start={:?} chroma_range={:?} chroma_compression={:?} \
-         timbre_range={:?} timbre_floor={:?} loud_floor={:?}",
+         timbre_range={:?} timbre_floor={:?} loud_floor={:?} pitch_silence_db={:?} \
+         pitch_inband_min_share={:?}",
         p.median_size,
         p.median_bins,
         p.compression,
@@ -94,6 +97,8 @@ pub fn front_values(p: &Params) -> String {
         p.timbre_range,
         p.timbre_floor,
         p.loud_floor,
+        p.pitch_silence_db,
+        p.pitch_inband_min_share,
     )
 }
 
@@ -114,7 +119,7 @@ pub fn cache_key(p: &Params) -> u64 {
     fnv1a(text.as_bytes())
 }
 
-const MAGIC: &[u8; 8] = b"RFRONT01";
+const MAGIC: &[u8; 8] = b"RFRONT02";
 
 fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -128,6 +133,20 @@ fn put_f64s(out: &mut Vec<u8>, v: &[f64]) {
 }
 
 fn put_rows<const K: usize>(out: &mut Vec<u8>, v: &[[f64; K]]) {
+    put_u64(out, v.len() as u64);
+    for row in v {
+        for x in row {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+}
+
+fn put_u8s(out: &mut Vec<u8>, v: &[u8]) {
+    put_u64(out, v.len() as u64);
+    out.extend_from_slice(v);
+}
+
+fn put_rows_f32<const K: usize>(out: &mut Vec<u8>, v: &[[f32; K]]) {
     put_u64(out, v.len() as u64);
     for row in v {
         for x in row {
@@ -170,6 +189,23 @@ impl Reader<'_> {
         Ok(f64s_of(raw))
     }
 
+    fn u8s(&mut self) -> Result<Vec<u8>> {
+        let n = usize::try_from(self.u64()?)?;
+        Ok(self.take(n)?.to_vec())
+    }
+
+    fn rows_f32<const K: usize>(&mut self) -> Result<Vec<[f32; K]>> {
+        let n = usize::try_from(self.u64()?)?;
+        let raw = self.take(n.checked_mul(4 * K).context("a length is too big")?)?;
+        let values: Vec<f32> = raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        Ok(values.as_chunks::<K>().0.to_vec())
+    }
+
     fn rows<const K: usize>(&mut self) -> Result<Vec<[f64; K]>> {
         let n = usize::try_from(self.u64()?)?;
         let raw = self.take(n.checked_mul(8 * K).context("a length is too big")?)?;
@@ -203,6 +239,10 @@ pub fn encode(front: &Front, key: u64) -> Vec<u8> {
         h_low,
         h_mid,
         h_high,
+        dominant_pitch,
+        dominant_octave,
+        band6,
+        band12,
     } = front;
     let mut out = Vec::with_capacity(16 + 8 * (raw_low.len() * 16 + chroma.len() * 28));
     out.extend_from_slice(MAGIC);
@@ -228,6 +268,10 @@ pub fn encode(front: &Front, key: u64) -> Vec<u8> {
     ] {
         put_f64s(&mut out, v);
     }
+    put_u8s(&mut out, dominant_pitch);
+    put_u8s(&mut out, dominant_octave);
+    put_rows_f32(&mut out, band6);
+    put_rows_f32(&mut out, band12);
     out
 }
 
@@ -262,6 +306,10 @@ pub fn decode(bytes: &[u8], key: u64) -> Result<Front> {
     let h_low = r.f64s()?;
     let h_mid = r.f64s()?;
     let h_high = r.f64s()?;
+    let dominant_pitch = r.u8s()?;
+    let dominant_octave = r.u8s()?;
+    let band6 = r.rows_f32()?;
+    let band12 = r.rows_f32()?;
     if r.at != bytes.len() {
         bail!("the cache file has bytes after the Front");
     }
@@ -288,6 +336,10 @@ pub fn decode(bytes: &[u8], key: u64) -> Result<Front> {
         h_low,
         h_mid,
         h_high,
+        dominant_pitch,
+        dominant_octave,
+        band6,
+        band12,
     })
 }
 
@@ -382,6 +434,7 @@ mod tests {
         let params = Params::default();
         let front = front_with(&signal(), &params);
         assert!(!front.raw_low.is_empty() && !front.chroma.is_empty());
+        assert!(front.dominant_pitch.iter().any(|&p| p < 12) && !front.band12.is_empty());
         let key = cache_key(&params);
         let back = decode(&encode(&front, key), key).expect("decodes");
         // `encode` of the decoded one is the same bytes, so every field survived exactly.

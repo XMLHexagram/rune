@@ -9,16 +9,18 @@
 //! The sources are scanned line by line, which is enough for the plain declarations they have. A
 //! row is a table line whose first cell is a name in backticks: a constant by its name (with the
 //! file in front, `file.rs::NAME`, where two files have one), a `Params` field as `Params::name`.
-//! Other table lines (the inline literals) are not checked.
+//! Other table lines (the inline literals) are not checked for their place and value, but are
+//! read for their class: the `none` rows (of both tables) are pinned (see [`FROZEN_NONE`]), and
+//! the `D` rows must point at their data or protocol.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use chart_analyzer::Params;
 
 /// The files whose constants the ledger covers.
-const SOURCES: [&str; 12] = [
+const SOURCES: [&str; 14] = [
     "back.rs",
     "drum.rs",
     "tempo.rs",
@@ -31,6 +33,8 @@ const SOURCES: [&str; 12] = [
     "pulse.rs",
     "loudness.rs",
     "curves.rs",
+    "operators.rs",
+    "bundle.rs",
 ];
 
 /// The longest value a row spells out.
@@ -297,4 +301,397 @@ fn the_frozen_compat_v1_mirror_is_exempt_and_says_so() {
         !params_md.contains("compat_v1"),
         "PARAMS.md holds the modern analysis' values only; compat_v1 is exempt"
     );
+}
+
+/// Every table row of the ledger, named or inline: the name, the value cell, the class and the
+/// source cell. (A row has 7 cells; the tables of other shapes, with fewer, are not rows.)
+struct Entry {
+    name: String,
+    value: String,
+    class: String,
+    source: String,
+}
+
+fn entries(md: &str) -> Vec<Entry> {
+    md.lines()
+        .filter(|l| l.starts_with('|'))
+        .filter_map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            if cells.len() < 9 || cells[1] == "name" || cells[1].starts_with("---") {
+                return None;
+            }
+            Some(Entry {
+                name: cells[1].trim_matches('`').to_string(),
+                value: cells[3].trim_matches('`').to_string(),
+                class: cells[5].to_string(),
+                source: cells[6].to_string(),
+            })
+        })
+        .collect()
+}
+
+fn class_word(class: &str) -> &str {
+    class.split(" (").next().unwrap_or("")
+}
+
+/// The class-`none` rows of `md` as (name, value).
+fn none_rows(md: &str) -> BTreeSet<(String, String)> {
+    entries(md)
+        .into_iter()
+        .filter(|e| class_word(&e.class) == "none")
+        .map(|e| (e.name, e.value))
+        .collect()
+}
+
+/// The rows of class `none` at `75f32794a`, the last commit before the viz-arch work: 113 named
+/// (constants and `Params` fields) and 9 inline literals, each by name and by value. The ledger
+/// may lose a row from this list (a value gets a source) and may never gain one or change a value:
+/// every number added after this commit has a class from A to E.
+const FROZEN_NONE: [(&str, &str); 122] = [
+    ("N", "1024"),
+    ("HOP", "220"),
+    ("CN", "4096"),
+    ("CHOP", "1102"),
+    ("EPS", "1e-9"),
+    ("EPS32", "1e-9"),
+    ("BLOCK", "256"),
+    ("PUSH", "8192"),
+    ("TIMBRE_BANDS", "24"),
+    ("BPM_STEP", "1.0"),
+    ("HARMONICS", "3"),
+    ("TIMBRE_COEFFS", "12"),
+    ("MAX_CONSECUTIVE_DECODE_ERRORS", "16"),
+    ("SINC_LEN", "256"),
+    ("OVERSAMPLING", "256"),
+    ("CHUNK", "4096"),
+    ("MIN_SAMPLE_RATE", "1000"),
+    ("MAX_SAMPLE_MAGNITUDE", "1.0e12"),
+    ("HELD", "2 * CHUNK"),
+    ("MIN_SECONDS", "6.0"),
+    ("Params::median_size", "17"),
+    ("Params::median_bins", "17"),
+    ("Params::compression", "1000.0"),
+    ("Params::chroma_range", "(80.0, 5000.0)"),
+    ("Params::chroma_compression", "100.0"),
+    ("Params::timbre_range", "(60.0, 10000.0)"),
+    ("Params::timbre_floor", "1e-8"),
+    ("Params::loud_floor", "1e-10"),
+    (
+        "Params::raw_low",
+        "FluxBand { lo: 30.0, hi: 160.0, lag: 2 }",
+    ),
+    (
+        "Params::raw_mid",
+        "FluxBand { lo: 160.0, hi: 4000.0, lag: 2 }",
+    ),
+    (
+        "Params::raw_high",
+        "FluxBand { lo: 5000.0, hi: 11000.0, lag: 2 }",
+    ),
+    (
+        "Params::raw_harmonic",
+        "FluxBand { lo: 250.0, hi: 5000.0, lag: 4 }",
+    ),
+    (
+        "Params::band_low",
+        "FluxBand { lo: 30.0, hi: 160.0, lag: 2 }",
+    ),
+    (
+        "Params::band_mid",
+        "FluxBand { lo: 160.0, hi: 4000.0, lag: 2 }",
+    ),
+    (
+        "Params::band_high",
+        "FluxBand { lo: 5000.0, hi: 11000.0, lag: 2 }",
+    ),
+    ("Params::flux_max_size", "3"),
+    ("Params::energy_low_end", "160.0"),
+    ("Params::energy_mid_end", "4000.0"),
+    ("Params::energy_high_start", "5000.0"),
+    ("Params::odf_sigma", "1.0"),
+    ("Params::scale_percentile", "98.0"),
+    ("Params::odf_ceiling", "1.5"),
+    ("Params::local_seconds", "3.0"),
+    ("Params::local_floor", "0.1"),
+    ("Params::clarity_from", "0.1"),
+    ("Params::clarity_range", "0.25"),
+    ("Params::min_pulse", "0.3"),
+    ("Params::pulse_percentile", "75.0"),
+    ("Params::skipped_beat", "1.5"),
+    ("Params::half_beat_span", "16"),
+    ("Params::half_beat_min", "8"),
+    ("Params::bpm_span", "16"),
+    ("Params::near_frames", "3"),
+    ("Params::meter_min_beats", "16"),
+    ("Params::meters", "[(4, 1.0), (3, 0.8)]"),
+    ("Params::downbeat_weights", "[1.0, 0.7, -0.7, 0.3]"),
+    ("Params::meter_margin", "0.6"),
+    ("Params::strength_full", "3.0"),
+    ("Params::percussive_sigma", "0.1"),
+    ("Params::bright_low_percentile", "5.0"),
+    ("Params::bright_high_percentile", "95.0"),
+    ("Params::bright_sound", "0.1"),
+    ("Params::loud_top_percentile", "99.0"),
+    ("Params::loud_floor_percentile", "5.0"),
+    ("Params::loud_range_db", "40.0"),
+    (
+        "Params::multiples",
+        "[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]",
+    ),
+    ("Params::min_bpm", "50.0"),
+    ("Params::max_bpm", "220.0"),
+    ("Params::prior_bpm", "140.0"),
+    ("Params::tempo_win", "8.0"),
+    ("Params::tempo_step", "1.0"),
+    ("Params::feel_win", "8.0"),
+    ("Params::feel_step", "2.0"),
+    ("Params::feel_band", "(0.5, 12.0)"),
+    ("Params::feel_fast", "5.8"),
+    ("Params::fast_below", "108.0"),
+    ("Params::double_tolerance", "0.1"),
+    ("Params::tempo_change", "30.0"),
+    ("Params::anchor_width", "0.75"),
+    ("Params::evidence_floor", "0.001"),
+    ("Params::beat_tightness", "100.0"),
+    ("Params::loud_weight", "2.0"),
+    ("Params::compare_seconds", "10.0"),
+    ("Params::min_kernel", "4"),
+    ("Params::section_seconds", "8.0"),
+    ("Params::min_section_units", "2"),
+    ("Params::section_threshold", "0.2"),
+    ("Params::seconds_per_section", "12.0"),
+    ("Params::snap_confidence", "0.3"),
+    ("Params::half_second", "0.5"),
+    ("Params::same_section", "0.75"),
+    ("Params::phrase_unit", "0.25"),
+    ("Params::phrase_kernel", "8"),
+    ("Params::phrase_radius", "6"),
+    ("Params::phrase_threshold", "0.3"),
+    ("Params::phrase_min_loudness", "0.05"),
+    ("Params::pick_gaps", "[0.06, 0.06, 0.04, 0.1]"),
+    ("Params::pick_delta", "0.12"),
+    ("Params::pick_average", "0.25"),
+    ("Params::pick_floor", "0.2"),
+    ("Params::min_lead", "1.5"),
+    ("Params::lead_step", "0.25"),
+    ("Params::busy_sigma", "0.7"),
+    ("Params::busy_percentile", "95.0"),
+    ("Params::busy_ceiling", "1.5"),
+    ("Params::share_sigma", "1.0"),
+    ("Params::share_power", "0.3"),
+    ("Params::share_base", "0.3"),
+    ("Params::silence", "0.05"),
+    ("Params::min_salience", "0.15"),
+    ("Params::takeover_ratio", "1.3"),
+    ("Params::takeover_steps", "4"),
+    ("Params::lead_sound", "0.1"),
+    ("tempo lag window", "4 beats of the slowest tempo"),
+    (
+        "multiple search half-width",
+        "int(0.5 (m - 1)) frames for the multiple m",
+    ),
+    ("clarity peak half-width", "+-2 frames = 20 ms"),
+    ("beat tail", "the last 2 periods"),
+    ("spectral flux lag", "2 frames back"),
+    ("section smoothing", "uniform filter of 2 units"),
+    ("novelty taper", "Gaussian, sigma 0.5 of the half-width"),
+    ("pick minimum average window", "3 frames"),
+    (
+        "HCDF silence guard",
+        "ζ = 0` where the L1 norm of the chroma is below `EPS32",
+    ),
+];
+
+/// Whether `candidate` adds nothing to `frozen`: every `none` row is a frozen one, by name and by
+/// value. A row that was dropped or lost its `none` is fine.
+fn none_is_within(
+    candidate: &BTreeSet<(String, String)>,
+    frozen: &BTreeSet<(String, String)>,
+) -> Result<(), String> {
+    let added: Vec<String> = candidate
+        .difference(frozen)
+        .map(|(n, v)| format!("{n} = {v}"))
+        .collect();
+    if added.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "rows of class none that are not in the frozen list (new, or their value changed): {added:?}"
+        ))
+    }
+}
+
+fn frozen() -> BTreeSet<(String, String)> {
+    FROZEN_NONE
+        .iter()
+        .map(|&(n, v)| (n.to_string(), v.to_string()))
+        .collect()
+}
+
+#[test]
+fn the_frozen_none_list_is_the_122_rows_of_75f32794a() {
+    let f = frozen();
+    assert_eq!(f.len(), 122, "names are unique");
+    let named = f.iter().filter(|(n, _)| !n.contains(' ')).count();
+    // The named ones are constants and `Params::` fields; the inline literals have spaces in their
+    // names.
+    assert_eq!((named, f.len() - named), (113, 9));
+}
+
+#[test]
+fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
+    let md = read("PARAMS.md");
+    let candidate = none_rows(&md);
+    none_is_within(&candidate, &frozen()).unwrap();
+    assert!(candidate.len() <= 122);
+}
+
+fn set(rows: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    rows.iter()
+        .map(|&(n, v)| (n.to_string(), v.to_string()))
+        .collect()
+}
+
+#[test]
+fn the_none_check_passes_unchanged_and_removed_and_fails_added_and_changed() {
+    let frozen = set(&[("A", "1"), ("B", "2"), ("c d", "3")]);
+    assert!(none_is_within(&frozen, &frozen).is_ok(), "unchanged");
+    assert!(
+        none_is_within(&set(&[("A", "1"), ("c d", "3")]), &frozen).is_ok(),
+        "one row left"
+    );
+    assert!(none_is_within(&set(&[]), &frozen).is_ok(), "all left");
+    let added = set(&[("A", "1"), ("B", "2"), ("c d", "3"), ("NEW", "4")]);
+    let e = none_is_within(&added, &frozen).expect_err("a new none row");
+    assert!(e.contains("NEW"), "{e}");
+    let changed = set(&[("A", "1"), ("B", "9"), ("c d", "3")]);
+    let e = none_is_within(&changed, &frozen).expect_err("a none row with another value");
+    assert!(e.contains("B = 9"), "{e}");
+    // The rows are read from the table text the same way: a new row of class none is seen.
+    let md = "| `X` | `x.rs:1` | `1` | u | none | none (note) | n |\n\
+              | made up | here | `2` | u | none | none | n |\n\
+              | `Y` | `x.rs:2` | `3` | u | C | derivation | n |\n";
+    assert_eq!(none_rows(md), set(&[("X", "1"), ("made up", "2")]));
+}
+
+/// Whether the source cell of a class-D row names its data or protocol: a document, a data file
+/// or a link.
+fn has_protocol_reference(source: &str) -> bool {
+    let words = source.to_lowercase();
+    !source.trim().is_empty()
+        && [
+            "http://", "https://", ".md", ".json", ".jsonl", ".csv", ".txt",
+        ]
+        .iter()
+        .any(|marker| words.contains(marker))
+}
+
+#[test]
+fn every_class_d_row_names_its_data_or_protocol() {
+    let rows = entries(&read("PARAMS.md"));
+    let d: Vec<_> = rows
+        .iter()
+        .filter(|e| class_word(&e.class) == "D")
+        .collect();
+    assert!(!d.is_empty(), "the ledger has class-D rows");
+    for e in d {
+        assert!(
+            has_protocol_reference(&e.source),
+            "{} is class D and its source cell has no dataset or protocol reference",
+            e.name
+        );
+    }
+}
+
+#[test]
+fn the_protocol_reference_check_sees_what_is_there() {
+    assert!(has_protocol_reference(
+        "dev split, `/tmp/x/REPORT.md` section M5"
+    ));
+    assert!(has_protocol_reference("see https://example.org/protocol"));
+    assert!(has_protocol_reference(
+        "out-of-fold on dev, `priors/dev.jsonl`"
+    ));
+    assert!(!has_protocol_reference(""));
+    assert!(!has_protocol_reference("swept on dev"));
+}
+
+/// The sources that hold no ledger constants, and the constants each is allowed to declare
+/// (named here, so that a new one is a decision made in this file): the modules of types and
+/// entry points, the whole-array mirror of the front end that only the tests compile, the
+/// diagnostics (`diag.rs`: names of bands and the width of a region of its report, nothing the
+/// analysis reads), the file of `Params` itself, whose fields have rows of their own, and `np.rs`,
+/// a port of numpy's own routines (its `BLOCK` is numpy's pairwise-sum block size, a local
+/// constant of the port, which the numbers must match to the last bit).
+const EXEMPT: [(&str, &[&str]); 6] = [
+    ("lib.rs", &[]),
+    ("chart.rs", &["ANALYZER"]),
+    ("params.rs", &[]),
+    ("np.rs", &["BLOCK"]),
+    (
+        "front_whole.rs",
+        &[
+            "MEDIAN_SIZE",
+            "COMPRESSION",
+            "CHROMA_RANGE",
+            "CHROMA_COMPRESSION",
+            "TIMBRE_RANGE",
+            "TIMBRE_FLOOR",
+            "LOUD_FLOOR",
+        ],
+    ),
+    ("diag.rs", &["BANDS", "REGION"]),
+];
+
+/// Every `.rs` file under `dir`, as a path relative to `src`.
+fn rust_files(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, root, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+}
+
+#[test]
+fn every_source_file_is_a_ledger_source_a_frozen_mirror_or_exempt_with_its_constants_named() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![];
+    rust_files(&root, &root, &mut files);
+    assert!(files.len() > 15, "the scan found {files:?}");
+    for file in &files {
+        let covered = SOURCES.contains(&file.as_str()) || FROZEN_MIRRORS.contains(&file.as_str());
+        let exempt = EXEMPT.iter().find(|(f, _)| f == file);
+        assert!(
+            covered ^ exempt.is_some(),
+            "{file} must be in exactly one of SOURCES, FROZEN_MIRRORS and EXEMPT"
+        );
+        if let Some((_, allowed)) = exempt {
+            for (name, ..) in consts(&read(&format!("src/{file}"))) {
+                assert!(
+                    allowed.contains(&name.as_str()),
+                    "{file} declares {name}, which has no row (add the file to SOURCES, or the \
+                     name to EXEMPT with a reason)"
+                );
+            }
+        }
+    }
+    // Nothing listed is gone.
+    for file in SOURCES
+        .iter()
+        .chain(&FROZEN_MIRRORS)
+        .chain(EXEMPT.iter().map(|(f, _)| f))
+    {
+        assert!(
+            files.iter().any(|f| f == file),
+            "{file} is listed and does not exist"
+        );
+    }
 }

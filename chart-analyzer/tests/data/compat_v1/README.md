@@ -28,7 +28,14 @@ cargo run -p database --example gen_oracle_285 -- <out dir>/golden285.json
 
 ## Platforms
 
-The numbers were recorded on aarch64 macOS. `compat_v1_parity` compares every `f64` to `1e-12`
-and, in a release build on aarch64 only, the coarse spectrum bit for bit (`cargo test --release`). On other CPUs the FFT may round differently
-in the last bit of an `f32`, so there the coarse spectrum is held to its per-row energy (`1e-9`
-relative) and the 285-D test to a relative L2 error of `1e-6`.
+The numbers were recorded on aarch64 macOS in a release build. `compat_v1_parity` is strict (`STRICT`)
+on that machine and profile only: every `f64` matches to `1e-12`, the tempo as well, each row of the
+coarse spectrum to `1e-9` relative energy, and the whole coarse spectrum bit for bit
+(`cargo test --release` on aarch64). On other CPUs (x86_64 rounds the FFT and `libm` differently) and
+in debug builds the last bits of an `f32` may differ, so there the `f32`-derived curves are held to
+`1e-5` relative or `1e-6` absolute, the rounded tempo to `0.01`, and each coarse row to `1e-6` relative
+energy. The oracle holds no per-bin data, so a row whose energy is right and whose bins are swapped
+is caught by comparing each row's power-weighted mean bin with a fresh `Stft` of the same samples
+(`rows_keep_their_bins`, in every mode); the 285-D test (`database/tests/compat_v1_285_parity.rs`)
+holds the vector the model reads to a relative L2 error of `1e-6` (and `1e-5` absolute) on all
+platforms.

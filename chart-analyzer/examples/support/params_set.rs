@@ -225,6 +225,11 @@ fields! {
     takeover_ratio: f64,
     takeover_steps: usize,
     lead_sound: f64,
+    pitch_silence_db: f64,
+    pitch_inband_min_share: f64,
+    anticipation_window_s: f64,
+    anticipation_min_rise: f64,
+    anticipation_high_energy: f64,
 }
 
 /// `name=value` split at the first `=`.

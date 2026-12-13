@@ -5,6 +5,7 @@
 //! streams and lead in `streams`, `decode` is `load()`.
 
 pub mod back;
+pub mod bundle;
 pub mod chart;
 pub mod compat_v1;
 pub mod curves;
@@ -18,6 +19,7 @@ pub mod loudness;
 pub mod ndimage;
 pub mod np;
 pub mod onset_diag;
+pub mod operators;
 pub mod params;
 pub mod pulse;
 pub mod sections;
@@ -33,6 +35,7 @@ use fsio::FsIo;
 /// What [`analyze_source`] reads: symphonia's, as the player's own sources are.
 pub use symphonia::core::io::MediaSource;
 
+pub use bundle::AnalysisBundle;
 pub use chart::Chart;
 pub use params::Params;
 
@@ -40,6 +43,24 @@ pub use params::Params;
 pub fn analyze(samples: &[f32]) -> Chart {
     let params = Params::default();
     back::back_with(&front::front_with(samples, &params), None, &params)
+}
+
+/// The [`AnalysisBundle`] of mono samples at 22050 Hz: [`analyze`]'s chart (`to_chart`) and the
+/// features the chart does not carry.
+pub fn analyze_bundle(samples: &[f32]) -> AnalysisBundle {
+    let params = Params::default();
+    back::back_bundle_with(&front::front_with(samples, &params), None, &params)
+}
+
+/// [`analyze_bundle`] with `params` in place of the defaults. Fails when [`Params::validate`]
+/// does.
+pub fn analyze_bundle_with(samples: &[f32], params: &Params) -> Result<AnalysisBundle> {
+    params.validate()?;
+    Ok(back::back_bundle_with(
+        &front::front_with(samples, params),
+        None,
+        params,
+    ))
 }
 
 /// [`analyze`] and the [`diag::Diagnostics`] of the analysis; the chart is the same one.
@@ -64,6 +85,40 @@ pub fn analyze_with(samples: &[f32], params: &Params) -> Result<Chart> {
 /// analysis nobody waits for any more does not run to its end.
 pub fn analyze_file(fsio: &FsIo, path: &Path, cancel: &AtomicBool) -> Result<Chart> {
     analyze_file_with(fsio, path, cancel, &Params::default())
+}
+
+/// The bundle of the audio file at `path`, titled and timed as [`analyze_file`]'s chart is.
+pub fn analyze_file_bundle(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+) -> Result<AnalysisBundle> {
+    analyze_file_bundle_with(fsio, path, cancel, &Params::default())
+}
+
+/// [`analyze_file_bundle`] with `params` in place of the defaults. Fails when
+/// [`Params::validate`] does, before anything is read.
+pub fn analyze_file_bundle_with(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<AnalysisBundle> {
+    params.validate()?;
+    let start = Instant::now();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
+    decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(decode::Cancelled.into());
+    }
+    let mut bundle = back::back_bundle_with(&front.finish(), None, params);
+    bundle.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
+    bundle.title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    bundle.audio = path.display().to_string();
+    Ok(bundle)
 }
 
 /// [`analyze_file`] with `params` in place of the defaults. Fails when [`Params::validate`] does,

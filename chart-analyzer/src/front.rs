@@ -55,6 +55,8 @@ pub(crate) const TIMBRE_COEFFS: usize = 12;
 pub const BLOCK: usize = 256;
 /// Samples the STFT takes at a time, so that a long slice does not make a long buffer.
 const PUSH: usize = 8192;
+/// `Front::dominant_pitch` and `dominant_octave` of a coarse frame with no pitch.
+pub const NO_PITCH: u8 = 255;
 
 pub struct Front {
     /// Length of the audio, in samples.
@@ -91,6 +93,17 @@ pub struct Front {
     pub h_low: Vec<f64>,
     pub h_mid: Vec<f64>,
     pub h_high: Vec<f64>,
+    /// Per coarse frame: the pitch class (0 to 11, C = 0) of the strongest chroma, or `NO_PITCH`
+    /// where the frame is too quiet, or has too little of its power inside `chroma_range`, to
+    /// have a pitch (see `PitchStage`).
+    pub dominant_pitch: Vec<u8>,
+    /// Per coarse frame: 0 where the strongest bin of the dominant pitch class lies below middle
+    /// C, 1 from middle C up, `NO_PITCH` where `dominant_pitch` is.
+    pub dominant_octave: Vec<u8>,
+    /// Per coarse frame: the linear power (as `power_sums` sums it) in 6 and in 12 bands of the
+    /// timbre's `timbre_range`, each the sum of 4 or of 2 neighbours of its 24 log-spaced bands.
+    pub band6: Vec<[f32; 6]>,
+    pub band12: Vec<[f32; 12]>,
 }
 
 /// A windowed spectrum made as the samples come: `Stft` is `stft(x, n, hop)` of the Python, one
@@ -652,12 +665,88 @@ pub(crate) fn power_sums(
     power_sums_with_scratch(row, f, bands, &mut pw, &mut weighted)
 }
 
+/// The frequency (Hz) of middle C, C4 of ISO 16: the octave `dominant_octave` splits at.
+pub(crate) fn middle_c_hz() -> f64 {
+    440.0 * 2.0_f64.powf(-9.0 / 12.0)
+}
+
+/// `dominant_pitch` and `dominant_octave` of a coarse frame, from the sums `chroma_timbre`
+/// already has: no pitch where the frame's loudness, or its loudness inside `chroma_range`, is
+/// under `pitch_silence_db`, or where that range holds under `pitch_inband_min_share` of its
+/// power (the edge of a loud DC offset leaks a little into every bin and has no pitch).
+pub(crate) struct PitchStage {
+    /// The bins of `chroma_range`, a run of bins.
+    in_band: ops::Range<usize>,
+    /// The pitch class of every bin and its frequency, to find the strongest bin of a class.
+    pitch_class: Vec<Option<usize>>,
+    f: Vec<f64>,
+    middle_c: f64,
+    silence_db: f64,
+    min_share: f64,
+    loud_floor: f32,
+}
+
+impl PitchStage {
+    pub(crate) fn new(pitch_class: &[Option<usize>], f: &[f64], params: &Params) -> PitchStage {
+        let first = pitch_class.iter().position(Option::is_some);
+        let last = pitch_class.iter().rposition(Option::is_some);
+        PitchStage {
+            in_band: first.zip(last).map_or(0..0, |(a, b)| a..b + 1),
+            pitch_class: pitch_class.to_vec(),
+            f: f.to_vec(),
+            middle_c: middle_c_hz(),
+            silence_db: params.pitch_silence_db,
+            min_share: params.pitch_inband_min_share,
+            loud_floor: params.loud_floor,
+        }
+    }
+
+    /// The dominant pitch class and octave of a frame with the powers `pw` per bin, `total`
+    /// in all and the normalised `chroma`.
+    pub(crate) fn frame(&self, pw: &[f32], total: f32, chroma: &[f64; 12]) -> (u8, u8) {
+        let in_band = pairwise_sum(&pw[self.in_band.clone()]);
+        let db = |power: f32| f64::from(10.0 * (power + self.loud_floor).log10());
+        let silent = db(total) < self.silence_db
+            || db(in_band) < self.silence_db
+            || f64::from(in_band) / (f64::from(total) + EPS) < self.min_share;
+        if silent {
+            return (NO_PITCH, NO_PITCH);
+        }
+        let mut pitch = 0;
+        for (k, &c) in chroma.iter().enumerate() {
+            if c > chroma[pitch] {
+                pitch = k;
+            }
+        }
+        let mut strongest: Option<usize> = None;
+        for b in self.in_band.clone() {
+            if self.pitch_class[b] == Some(pitch) && strongest.is_none_or(|s| pw[b] > pw[s]) {
+                strongest = Some(b);
+            }
+        }
+        let octave = strongest.is_some_and(|b| self.f[b] >= self.middle_c);
+        (pitch as u8, u8::from(octave))
+    }
+}
+
+/// The 6 and the 12 bands of `band6` and `band12`: sums of 4 and of 2 of the 24 timbre bands.
+pub(crate) fn merged_bands(bands: &[f32; TIMBRE_BANDS]) -> ([f32; 6], [f32; 12]) {
+    (
+        array::from_fn(|i| bands[4 * i..4 * i + 4].iter().sum()),
+        array::from_fn(|i| bands[2 * i] + bands[2 * i + 1]),
+    )
+}
+
 /// The curves `chroma_timbre` makes per coarse frame.
 pub struct ChromaTimbre {
     pub chroma: Vec<[f64; 12]>,
     pub timbre: Vec<[f64; TIMBRE_COEFFS]>,
     pub loud: Vec<f64>,
     pub cent: Vec<f64>,
+    pub dominant_pitch: Vec<u8>,
+    pub dominant_octave: Vec<u8>,
+    pub band6: Vec<[f32; 6]>,
+    pub band12: Vec<[f32; 12]>,
 }
 
 /// `chroma_timbre(C)`, a coarse frame at a time: the 12 chroma (each bin from 80 Hz to 5 kHz
@@ -674,6 +763,7 @@ struct ChromaTimbreStage {
     loud_floor: f32,
     pw_scratch: Vec<f32>,
     weighted_scratch: Vec<f64>,
+    pitch: PitchStage,
     out: ChromaTimbre,
 }
 
@@ -682,7 +772,7 @@ impl ChromaTimbreStage {
         let f: Vec<f64> = (0..CN / 2 + 1)
             .map(|i| (i * SR) as f64 / CN as f64)
             .collect();
-        let pitch_class = f
+        let pitch_class: Vec<Option<usize>> = f
             .iter()
             .map(|&hz| {
                 (params.chroma_range.0..=params.chroma_range.1)
@@ -710,6 +800,7 @@ impl ChromaTimbreStage {
             })
             .collect();
         let bins = f.len();
+        let pitch = PitchStage::new(&pitch_class, &f, params);
         ChromaTimbreStage {
             f,
             pitch_class,
@@ -720,11 +811,16 @@ impl ChromaTimbreStage {
             loud_floor: params.loud_floor,
             pw_scratch: Vec::with_capacity(bins),
             weighted_scratch: Vec::with_capacity(bins),
+            pitch,
             out: ChromaTimbre {
                 chroma: Vec::new(),
                 timbre: Vec::new(),
                 loud: Vec::new(),
                 cent: Vec::new(),
+                dominant_pitch: Vec::new(),
+                dominant_octave: Vec::new(),
+                band6: Vec::new(),
+                band12: Vec::new(),
             },
         }
     }
@@ -751,9 +847,14 @@ impl ChromaTimbreStage {
             .sum::<f64>()
             .sqrt();
         let norm = (norm as f32 + EPS32) as f64;
-        self.out
-            .chroma
-            .push(chroma.map(|v| (v / norm as f32) as f64));
+        let chroma = chroma.map(|v| (v / norm as f32) as f64);
+        let (pitch, octave) = self.pitch.frame(&self.pw_scratch, total, &chroma);
+        self.out.dominant_pitch.push(pitch);
+        self.out.dominant_octave.push(octave);
+        let (band6, band12) = merged_bands(&bands);
+        self.out.band6.push(band6);
+        self.out.band12.push(band12);
+        self.out.chroma.push(chroma);
         let log_bands = bands.map(|v| (v + self.timbre_floor).ln());
         self.out.timbre.push(array::from_fn(|j| {
             log_bands
@@ -890,6 +991,10 @@ impl FrontBuilder {
             h_low: h.e.h_low,
             h_mid: h.e.h_mid,
             h_high: h.e.h_high,
+            dominant_pitch: c.dominant_pitch,
+            dominant_octave: c.dominant_octave,
+            band6: c.band6,
+            band12: c.band12,
         };
         (front, curves)
     }
@@ -961,6 +1066,91 @@ mod tests {
         }
         assert_eq!(a.chroma, b.chroma);
         assert_eq!(a.timbre, b.timbre);
+        assert_eq!(a.dominant_pitch, b.dominant_pitch);
+        assert_eq!(a.dominant_octave, b.dominant_octave);
+        // The f32 bands, bit for bit.
+        let bits =
+            |v: &[[f32; 6]]| -> Vec<u32> { v.iter().flatten().map(|x| x.to_bits()).collect() };
+        assert_eq!(bits(&a.band6), bits(&b.band6));
+        let bits =
+            |v: &[[f32; 12]]| -> Vec<u32> { v.iter().flatten().map(|x| x.to_bits()).collect() };
+        assert_eq!(bits(&a.band12), bits(&b.band12));
+    }
+
+    fn tone(hz: f64, amp: f64, seconds: f64) -> Vec<f32> {
+        (0..(seconds * SR as f64) as usize)
+            .map(|i| (amp * (TAU * hz * i as f64 / SR as f64).sin()) as f32)
+            .collect()
+    }
+
+    #[test]
+    fn a_tone_has_its_pitch_class_and_octave() {
+        // A4 and C3: the frames inside the song (the first and last are half over zeros, but a
+        // tone has its pitch there too).
+        let a4 = front_with(&tone(440.0, 0.3, 2.0), &Params::default());
+        assert_eq!(a4.dominant_pitch.len(), a4.loud.len());
+        assert!(a4.dominant_pitch.iter().all(|&p| p == 9));
+        assert!(a4.dominant_octave.iter().all(|&o| o == 1));
+        let c3 = front_with(&tone(130.8128, 0.3, 2.0), &Params::default());
+        assert!(
+            c3.dominant_pitch[2..c3.dominant_pitch.len() - 2]
+                .iter()
+                .all(|&p| p == 0)
+        );
+        assert!(
+            c3.dominant_octave[2..c3.dominant_octave.len() - 2]
+                .iter()
+                .all(|&o| o == 0)
+        );
+    }
+
+    #[test]
+    fn silence_dc_and_out_of_band_tones_have_no_pitch_to_the_last_frame() {
+        let none = |f: &Front| {
+            assert!(!f.dominant_pitch.is_empty());
+            assert!(
+                f.dominant_pitch.iter().all(|&p| p == NO_PITCH),
+                "{:?}",
+                f.dominant_pitch
+            );
+            assert!(f.dominant_octave.iter().all(|&o| o == NO_PITCH));
+        };
+        let p = Params::default();
+        none(&front_with(&vec![0.0; 3 * SR], &p));
+        // A loud DC offset: the first and last frames are half over zeros, so their edge leaks
+        // into every bin; the interior frames have nothing but bin 0.
+        none(&front_with(&vec![0.5; 3 * SR], &p));
+        none(&front_with(&vec![-0.9; SR], &p));
+        none(&front_with(&tone(10.0, 0.8, 3.0), &p));
+        none(&front_with(&tone(9000.0, 0.8, 3.0), &p));
+        // Nothing at all: no frame, no value.
+        let empty = front_with(&[], &p);
+        assert!(
+            empty.dominant_pitch.len() <= 1
+                && empty.dominant_octave.len() == empty.dominant_pitch.len()
+        );
+        // A quiet tone under the floor (-80 dB) has no pitch; at -40 dB it has.
+        none(&front_with(&tone(440.0, 1e-4, 2.0), &p));
+        let quiet = front_with(&tone(440.0, 0.01, 2.0), &p);
+        assert!(quiet.dominant_pitch.iter().all(|&q| q == 9));
+    }
+
+    #[test]
+    fn the_merged_bands_are_sums_of_the_timbre_bands() {
+        let f = front_with(&signal(2.0), &Params::default());
+        assert_eq!(f.band6.len(), f.loud.len());
+        assert_eq!(f.band12.len(), f.loud.len());
+        for (b6, b12) in f.band6.iter().zip(&f.band12) {
+            let (s6, s12) = (
+                b6.iter().map(|&v| f64::from(v)).sum::<f64>(),
+                b12.iter().map(|&v| f64::from(v)).sum::<f64>(),
+            );
+            assert!((s6 - s12).abs() <= 1e-5 * s6.max(1e-12), "{s6} {s12}");
+            for i in 0..6 {
+                let pair = f64::from(b12[2 * i]) + f64::from(b12[2 * i + 1]);
+                assert!((f64::from(b6[i]) - pair).abs() <= 1e-5 * pair.max(1e-12));
+            }
+        }
     }
 
     #[test]

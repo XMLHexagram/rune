@@ -6,8 +6,7 @@
 use std::f64::consts::PI;
 
 use crate::drum::merge_events;
-use crate::front::{CFPS, CHOP, EPS32, SR};
-use crate::ndimage::gaussian_filter1d;
+use crate::front::CFPS;
 
 /// The radii of the three circles of the tonal centroid (fifths, minor thirds, major thirds):
 /// Harte, Sandler and Gasser 2006, section 3.1.
@@ -25,51 +24,10 @@ pub const NOTE_WINDOW_S: f64 = 3.0;
 /// Events of the harmonic and mid streams closer than this (s) are one (the evaluation's merge).
 pub const NOTE_MERGE_S: f64 = 0.03;
 
-/// The tonal centroid (Harte et al. 2006, equation 1) of a chroma vector: the vector over its L1
-/// norm, mapped to the six dimensions. 0 where the chroma is empty.
-fn tonal_centroid(chroma: &[f64; 12]) -> [f64; 6] {
-    let norm: f64 = chroma.iter().map(|v| v.abs()).sum();
-    let mut zeta = [0.0; 6];
-    if norm < f64::from(EPS32) {
-        return zeta;
-    }
-    for (l, &c) in chroma.iter().enumerate() {
-        for k in 0..3 {
-            let angle = l as f64 * TONAL_ANGLES[k];
-            zeta[2 * k] += TONAL_RADII[k] * angle.sin() * c / norm;
-            zeta[2 * k + 1] += TONAL_RADII[k] * angle.cos() * c / norm;
-        }
-    }
-    zeta
-}
-
-/// The harmonic change detection function (Harte et al. 2006): the tonal centroid of each coarse
-/// chroma frame, each of its six dimensions smoothed by a Gaussian of the paper's σ (8 frames of
-/// 93 ms, so 0.744 s), then the Euclidean distance between the frames either side of each frame
-/// per second (equation 4, over the time between them, so that it does not depend on the hop). At
-/// the two ends the neighbour is the frame itself. The chroma is the front end's: of the full
-/// mix, log-compressed and L2-normalised.
+/// The harmonic change detection function (Harte et al. 2006) of the coarse chroma frames: see
+/// [`crate::operators::tonal_centroid_hcdf`], which holds the arithmetic.
 pub fn harmonic_change(chroma: &[[f64; 12]]) -> Vec<f64> {
-    let n = chroma.len();
-    let zeta: Vec<[f64; 6]> = chroma.iter().map(tonal_centroid).collect();
-    let sigma = HCDF_SIGMA_FRAMES * HCDF_FRAME_S * CFPS;
-    let smooth: Vec<Vec<f64>> = (0..6)
-        .map(|d| {
-            let dim: Vec<f64> = zeta.iter().map(|z| z[d]).collect();
-            gaussian_filter1d(&dim, sigma)
-        })
-        .collect();
-    let hop = CHOP as f64 / SR as f64;
-    (0..n)
-        .map(|i| {
-            let (lo, hi) = (i.saturating_sub(1), (i + 1).min(n - 1));
-            if hi == lo {
-                return 0.0;
-            }
-            let d2: f64 = smooth.iter().map(|s| (s[hi] - s[lo]).powi(2)).sum();
-            d2.sqrt() / ((hi - lo) as f64 * hop)
-        })
-        .collect()
+    crate::operators::tonal_centroid_hcdf(chroma)
 }
 
 /// The note density (events per second) at each of `n` coarse frames: the `harmonic` and `mid`
@@ -101,6 +59,7 @@ pub fn note_density(harmonic: &[[f64; 2]], mid: &[[f64; 2]], n: usize, duration:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operators::tonal_centroid;
 
     fn pitch(classes: &[usize]) -> [f64; 12] {
         let mut c = [0.0; 12];
