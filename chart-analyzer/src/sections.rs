@@ -108,8 +108,8 @@ fn linspace_unit(num: usize) -> Vec<f64> {
 /// `novelty(X, K)`: the Foote novelty of the cosine self-similarity of the rows of `x`, kernel
 /// half-width `k`, as the correlation of a checkerboard kernel (Gaussian-tapered) along the
 /// diagonal of the similarity (edge-padded), clipped at 0 and scaled so that its highest value
-/// is 1. The similarity is never held whole, only the window under the kernel is made at each
-/// point.
+/// is 1. The similarity is held as a band only: the `k`-wide diagonals the kernel can reach, made
+/// once, and each point reads its window from that table.
 pub fn novelty(x: &[Feature], k: usize) -> Vec<f64> {
     let n = x.len();
     if n == 0 {

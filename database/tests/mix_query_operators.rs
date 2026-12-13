@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_arguments, clippy::absolute_paths)]
-
 use std::collections::HashSet;
 
 use anyhow::Result;
@@ -423,6 +421,7 @@ async fn semantic_mix_errors_when_library_has_tracks_but_no_local_semantic_analy
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_semantic_tone_row(
     db: &DatabaseConnection,
     file: &media_files::Model,
@@ -532,6 +531,7 @@ fn flat_semantic_operators_parse_and_reject_invalid_inputs() {
     }
 }
 
+#[allow(clippy::absolute_paths)]
 #[tokio::test]
 async fn flat_semantic_operators_evaluate_stations_tags_not_bounds_and_gaussian() -> Result<()> {
     let db = Database::connect("sqlite::memory:").await?;

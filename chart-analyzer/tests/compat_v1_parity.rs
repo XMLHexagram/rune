@@ -6,14 +6,23 @@
 #[path = "support/compat_v1_fixtures.rs"]
 mod fixtures;
 
+use chart_analyzer::analyze;
 use chart_analyzer::compat_v1::{Extractor, SemanticToneExtract};
 use chart_analyzer::front::{CHOP, CN, Stft, hz_bin};
-use chart_analyzer::{Params, analyze, tempo};
 use serde_json::Value;
 
-/// The oracle numbers are exact for the machine they were recorded on (aarch64); `f64` values
-/// must match to this, whatever the machine.
+/// The oracle was recorded on aarch64 with a release build. There every `f64` must match to
+/// `1e-12` and the coarse spectrum bit for bit. On other CPUs (x86_64 rounds the FFT and `libm`
+/// differently) and in debug builds the `f32`-derived curves differ in the last bits, so they are
+/// held to `REL` / `ABS` instead, and the tempo to `TEMPO_ABS`: still tight enough to catch a
+/// changed formula or a shifted bin.
+const STRICT: bool = cfg!(all(target_arch = "aarch64", not(debug_assertions)));
 const TOL: f64 = 1e-12;
+const REL: f64 = 1e-5;
+const ABS: f64 = 1e-6;
+const TEMPO_ABS: f64 = 0.01;
+/// Relative error allowed in a row's coarse-spectrum energy.
+const ROW_REL: f64 = if STRICT { 1e-9 } else { 1e-6 };
 
 struct Golden {
     json: Value,
@@ -75,11 +84,13 @@ fn extract(pcm: &[f32], chunks: Option<&[usize]>) -> SemanticToneExtract {
 fn close(what: &str, got: &[f64], want: &[f64]) {
     assert_eq!(got.len(), want.len(), "{what}: length");
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
-        assert!(
-            (g - w).abs() <= TOL,
-            "{what}[{i}]: got {g:e}, oracle {w:e}, difference {:e}",
-            (g - w).abs()
-        );
+        let d = (g - w).abs();
+        let ok = if STRICT {
+            d <= TOL
+        } else {
+            d <= ABS || d <= REL * w.abs()
+        };
+        assert!(ok, "{what}[{i}]: got {g:e}, oracle {w:e}, difference {d:e}");
     }
 }
 
@@ -136,14 +147,23 @@ fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
         g.field(c, "timbre"),
     );
 
-    close(
-        &format!("{name}.tempo"),
-        &[x.bpm, x.bpm_confidence, x.feel_hz],
-        &[
-            c["bpm"].as_f64().unwrap(),
-            c["bpm_confidence"].as_f64().unwrap(),
-            c["feel_hz"].as_f64().unwrap(),
-        ],
+    for (what, got, key) in [
+        ("bpm", x.bpm, "bpm"),
+        ("bpm_confidence", x.bpm_confidence, "bpm_confidence"),
+        ("feel_hz", x.feel_hz, "feel_hz"),
+    ] {
+        let want = c[key].as_f64().unwrap();
+        let tol = if STRICT { TOL } else { TEMPO_ABS };
+        assert!(
+            (got - want).abs() <= tol,
+            "{name}.{what}: got {got}, oracle {want}"
+        );
+    }
+    // The 2-argument `back::onset_strength` is the same frozen curve.
+    assert_eq!(
+        chart_analyzer::back::onset_strength(f, f.flux.len()),
+        x.onset_strength,
+        "{name}: back::onset_strength(f, nf)"
     );
 
     // The padded coarse spectrum, `Stft::finish` row included.
@@ -161,12 +181,12 @@ fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
     let want = g.field(c, "coarse_row_sumsq");
     for (i, (s, w)) in sums.iter().zip(want).enumerate() {
         assert!(
-            (s - w).abs() <= 1e-9 * w.abs().max(1.0),
+            (s - w).abs() <= ROW_REL * w.abs().max(1.0),
             "{name}: coarse row {i} energy {s} vs {w}"
         );
     }
     let hash = format!("{:016x}", fixtures::fnv_rows(&x.coarse_mag));
-    if cfg!(all(target_arch = "aarch64", not(debug_assertions))) {
+    if STRICT {
         // The machine and profile of the oracle (a release build): every `f32` of the spectrum is
         // the same bit for bit. A debug build of one clip differs in the last bit of some `f32`s
         // (its rows still hold to the energy check above), so the bits are pinned in release.
@@ -210,8 +230,9 @@ fn awkward_push_sizes_match_the_oracle() {
 #[test]
 fn the_tempo_window_decides_the_early_return() {
     let g = golden();
-    let window = tempo::tempo_window(&Params::default());
-    assert_eq!(window as u64, g.json["tempo_window"].as_u64().unwrap());
+    // The window is the oracle's own, not the modern analysis' (which may be tuned).
+    let window = g.json["tempo_window"].as_u64().unwrap() as usize;
+    assert_eq!(window, 801);
     let clips = fixtures::clips();
     let short = clips.iter().find(|c| c.name == "c_800_frames").unwrap();
     let edge = clips.iter().find(|c| c.name == "c_801_frames").unwrap();

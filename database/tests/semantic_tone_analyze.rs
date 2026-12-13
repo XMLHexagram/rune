@@ -1,5 +1,3 @@
-#![allow(clippy::eq_op)] // `seq!` writes `N == 0` with N a literal
-
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -35,6 +33,7 @@ async fn verified_local_file(
     Ok(active.update(db).await?)
 }
 
+#[allow(clippy::eq_op)] // `seq!` writes `N == 0` with N a literal
 async fn insert_media_analysis_row(
     db: &DatabaseConnection,
     file: &media_files::Model,

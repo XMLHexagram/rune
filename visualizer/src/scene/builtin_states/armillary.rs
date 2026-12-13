@@ -1166,6 +1166,8 @@ mod tests {
 
         const WRAP: f32 = super::TAU;
         const IN_PLANET_TURN: usize = 15;
+        // The scene's own input table: `beat_tempo` is input 16, the planet turn 15.
+        assert_eq!(super::IN_BEAT_TEMPO, 16);
 
         let b = builtin::find("Armillary").expect("Armillary scene");
         let files = Files::read(&b.source).unwrap();
