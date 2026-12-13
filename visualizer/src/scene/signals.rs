@@ -9,7 +9,7 @@
 //! the chart is the same as before. A seek, a stall, a new song and the chart arriving fire
 //! nothing.
 
-use crate::chart::{ChartState, LatestOnset, section_level};
+use crate::chart::{ChartState, DRUMLESS_BELOW, LatestOnset, section_level};
 use crate::rhythm::Rhythm;
 
 use super::inputs::MusicValues;
@@ -64,6 +64,9 @@ pub struct HitCounter {
     above: bool,
     /// The song time of the last hit made from an onset.
     last_hit: f64,
+    /// The song time of the last hit made from a beat while the song had no drums here (so that a
+    /// note never follows it within [`HIT_GAP`]).
+    last_beat_hit: f64,
     /// The envelope `hit`.
     envelope: f64,
 }
@@ -76,6 +79,7 @@ impl Default for HitCounter {
             seen: [0; 5],
             above: false,
             last_hit: f64::NEG_INFINITY,
+            last_beat_hit: f64::NEG_INFINITY,
             envelope: 0.0,
         }
     }
@@ -92,12 +96,22 @@ impl HitCounter {
         self.chart = has_chart;
         if !steady {
             self.last_hit = f64::NEG_INFINITY;
+            self.last_beat_hit = f64::NEG_INFINITY;
         }
         self.envelope *= (-input.wall_dt / HIT_DECAY).exp();
 
-        let (hits, strength) = if input.trusted {
+        // The beats of this frame are hits where the beat is trusted and the song has drums here.
+        let beat_hits = input.trusted
+            && input
+                .chart
+                .and_then(|c| c.drum_local)
+                .is_none_or(|w| w >= DRUMLESS_BELOW);
+        let (hits, strength) = if beat_hits {
             self.seen = input.chart.map_or([0; 5], |c| c.latest.map(|l| l.count));
             self.above = false;
+            if input.beats > 0 {
+                self.last_beat_hit = input.song_time;
+            }
             (input.beats, 1.0)
         } else if let Some(chart) = input.chart {
             self.above = false;
@@ -127,9 +141,15 @@ impl HitCounter {
             .collect();
         self.seen = chart.latest.map(|l| l.count);
         fresh.sort_by(|a, b| a.time.total_cmp(&b.time));
+        // Where the song has no drums here, a note never follows a beat hit within `HIT_GAP`.
+        let gate = if chart.drum_local.is_some_and(|w| w < DRUMLESS_BELOW) {
+            self.last_beat_hit
+        } else {
+            f64::NEG_INFINITY
+        };
         let (mut hits, mut strength) = (0, 0.0f64);
         for onset in fresh {
-            if onset.strength >= CHART_HIT_MIN && onset.time - self.last_hit >= HIT_GAP {
+            if onset.strength >= CHART_HIT_MIN && onset.time - self.last_hit.max(gate) >= HIT_GAP {
                 self.last_hit = onset.time;
                 hits += 1;
                 strength = strength.max(onset.strength);
@@ -637,7 +657,7 @@ impl Signals {
 
     /// The cues of this frame, and `cue` fading or set. The first source that applies decides: a
     /// section of the chart; else, while the beat is locked, every [`CUE_BARS`] bars since the
-    /// last cue; else the first hit after [`CUE_IDLE`] seconds without one. Neither of the last
+    /// last cue; else the first hit (the beat's where it is trusted) after [`CUE_IDLE`] seconds without one. Neither of the last
     /// two comes within [`CUE_GAP`] before a section start the chart knows is coming: the gap
     /// would drop that section start for it.
     fn cues(&mut self, input: &SignalInput, m: &MusicValues, steady: bool, dt: f64) -> u32 {
@@ -657,7 +677,10 @@ impl Signals {
             (self.bars_since_cue >= CUE_BARS).then_some(CUE_BAR_STRENGTH)
         } else {
             self.bars_since_cue = 0;
-            (m.hits > 0 && self.now - self.last_cue >= CUE_IDLE).then_some(CUE_IDLE_STRENGTH)
+            // Cues read the hits as they were before the notes could make them where the song has
+            // no drums: a trusted beat's, else the onsets'.
+            let hits = if input.trusted { m.beats } else { m.hits };
+            (hits > 0 && self.now - self.last_cue >= CUE_IDLE).then_some(CUE_IDLE_STRENGTH)
         };
         match strength {
             Some(_) if section.is_none() && section_soon => 0,
@@ -2052,5 +2075,215 @@ mod tests {
         );
         assert!(m.tempo >= 90.0 && m.tempo < 128.0);
         assert!((m.clock.fract() - 0.5).abs() < 1e-3);
+    }
+
+    // ---- hits: the trusted beat where the song has drums, else its notes ----
+
+    /// The hit times of a played chart, in seconds.
+    fn hit_times(frames: &[MusicValues]) -> Vec<f64> {
+        frames
+            .iter()
+            .enumerate()
+            .flat_map(|(i, m)| std::iter::repeat_n(i as f64 * DT, m.hits as usize))
+            .collect()
+    }
+
+    #[test]
+    fn a_drummed_chart_hits_on_every_trusted_beat_as_before() {
+        let rhythm = Rhythm::default();
+        for local in [Some(1.0), None] {
+            let state = ChartState {
+                bpm: 120.0,
+                drum_local: local,
+                ..beatless(5, 1.0, 0.9)
+            };
+            let mut hits = HitCounter::default();
+            for (i, beats) in [1u32, 0, 2, 1].into_iter().enumerate() {
+                let t = 1.0 + i as f64 * DT;
+                let (n, hit) = hits.tick(&HitInput {
+                    beats,
+                    trusted: true,
+                    chart: Some(&state),
+                    rhythm: &rhythm,
+                    song_time: t,
+                    wall_dt: DT,
+                });
+                assert_eq!(n, beats, "{local:?}");
+                assert_eq!(hit == 1.0, beats > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_drumless_chart_with_a_beat_hits_on_the_lead_or_harmonic_onsets_not_the_grid() {
+        let rhythm = Rhythm::default();
+        let mut state = ChartState {
+            bpm: 120.0,
+            drum_local: Some(0.0),
+            ..beatless(0, 0.0, 0.0)
+        };
+        let mut hits = HitCounter::default();
+        let tick = |hits: &mut HitCounter, state: &ChartState, beats, t| {
+            hits.tick(&HitInput {
+                beats,
+                trusted: true,
+                chart: Some(state),
+                rhythm: &rhythm,
+                song_time: t,
+                wall_dt: DT,
+            })
+        };
+        tick(&mut hits, &state, 0, 1.0);
+        // A beat on the grid with no new onset: no hit.
+        assert_eq!(tick(&mut hits, &state, 1, 1.05).0, 0);
+        // A new strong onset of the lead stream: one hit with its strength, with or without a beat.
+        state.latest[0] = LatestOnset {
+            count: 1,
+            time: 1.4,
+            strength: 0.8,
+        };
+        let (n, hit) = tick(&mut hits, &state, 1, 1.45);
+        assert_eq!(n, 1);
+        assert!((hit - 0.8).abs() < 0.01);
+        // A weak onset is left out.
+        state.latest[0] = LatestOnset {
+            count: 2,
+            time: 2.0,
+            strength: 0.1,
+        };
+        assert_eq!(tick(&mut hits, &state, 1, 2.05).0, 0);
+    }
+
+    #[test]
+    fn a_drum_entry_switches_to_beats_and_back_without_two_hits_within_the_gap() {
+        let rhythm = Rhythm::default();
+        let mut state = ChartState {
+            bpm: 120.0,
+            drum_local: Some(1.0),
+            ..beatless(0, 0.0, 0.0)
+        };
+        let mut hits = HitCounter::default();
+        let tick = |hits: &mut HitCounter, state: &ChartState, beats, t| {
+            hits.tick(&HitInput {
+                beats,
+                trusted: true,
+                chart: Some(state),
+                rhythm: &rhythm,
+                song_time: t,
+                wall_dt: DT,
+            })
+            .0
+        };
+        tick(&mut hits, &state, 0, 1.0);
+        // With drums here a beat is a hit.
+        assert_eq!(tick(&mut hits, &state, 1, 1.05), 1);
+        // The drums leave. A note 0.1 s after that beat hit is held back by the gap ...
+        state.drum_local = Some(0.0);
+        state.latest[0] = LatestOnset {
+            count: 1,
+            time: 1.15,
+            strength: 0.9,
+        };
+        assert_eq!(tick(&mut hits, &state, 0, 1.2), 0);
+        // ... and one 0.3 s after it plays.
+        state.latest[0] = LatestOnset {
+            count: 2,
+            time: 1.35,
+            strength: 0.9,
+        };
+        assert_eq!(tick(&mut hits, &state, 0, 1.4), 1);
+        // The gap runs from the last hit of either kind: a beat hit, then drumless again.
+        state.drum_local = Some(1.0);
+        assert_eq!(tick(&mut hits, &state, 1, 1.45), 1);
+        state.drum_local = Some(0.0);
+        state.latest[0] = LatestOnset {
+            count: 3,
+            time: 1.5,
+            strength: 0.9,
+        };
+        assert_eq!(tick(&mut hits, &state, 0, 1.55), 0);
+    }
+
+    #[test]
+    fn note_hits_never_come_more_than_four_a_second() {
+        let rhythm = Rhythm::default();
+        let mut state = ChartState {
+            bpm: 120.0,
+            drum_local: Some(0.0),
+            ..beatless(0, 0.0, 0.0)
+        };
+        let mut hits = HitCounter::default();
+        let mut times = Vec::new();
+        // An onset on every frame (every 0.05 s), all strong.
+        for i in 0..400usize {
+            let t = 1.0 + i as f64 * DT;
+            state.latest[0] = LatestOnset {
+                count: i + 1,
+                time: t,
+                strength: 0.9,
+            };
+            let (n, _) = hits.tick(&HitInput {
+                beats: u32::from(i % 10 == 0),
+                trusted: true,
+                chart: Some(&state),
+                rhythm: &rhythm,
+                song_time: t,
+                wall_dt: DT,
+            });
+            times.extend(std::iter::repeat_n(t, n as usize));
+        }
+        assert!(times.len() > 40, "{}", times.len());
+        for w in times.windows(5) {
+            assert!(
+                w[4] - w[0] >= 1.0 - 1e-9,
+                "five hits within a second: {w:?}"
+            );
+        }
+        assert!(times.windows(2).all(|w| w[1] - w[0] >= HIT_GAP - 1e-9));
+    }
+
+    #[test]
+    fn the_clock_locked_beats_and_bars_do_not_change_when_hits_come_from_notes() {
+        let drummed = play(&crate::test_songs::drum_chart(), 90.0, true);
+        let drumless = play(&crate::test_songs::drumless_chart(), 90.0, true);
+        assert_eq!(drummed.len(), drumless.len());
+        for (a, b) in drummed.iter().zip(&drumless) {
+            assert_eq!(
+                (a.beats, a.bars, a.locked, a.clock, a.tempo, a.beat_tempo),
+                (b.beats, b.bars, b.locked, b.clock, b.tempo, b.beat_tempo)
+            );
+        }
+        assert!(drumless.iter().any(|m| m.locked > 0.5));
+        // The drummed song hits on its grid, 2 a second; the piano piece on its notes (every
+        // 0.75 s), and its first grid beat at 0.5 s is not one.
+        let grid = hit_times(&drummed);
+        let notes = hit_times(&drumless);
+        assert!(grid.len() > 150, "{}", grid.len());
+        assert!(!notes.is_empty() && notes.len() < grid.len());
+        assert!(!drumless.iter().zip(&drummed).all(|(a, b)| a.hits == b.hits));
+    }
+
+    #[test]
+    fn a_drum_entry_in_a_played_song_hits_on_its_beats_only_there() {
+        let frames = play(&crate::test_songs::drum_entry_chart(), 60.0, true);
+        let times = hit_times(&frames);
+        let inside = times.iter().filter(|t| (31.0..39.0).contains(*t)).count();
+        assert!(inside >= 14, "{inside}");
+        // Two beats a second there, on the grid; outside it the notes (one every 0.75 s) hit,
+        // fewer than the grid would.
+        let before = times.iter().filter(|t| (10.0..20.0).contains(*t)).count();
+        assert!((1..=14).contains(&before), "{before}");
+    }
+
+    #[test]
+    fn cues_do_not_change_when_hits_come_from_notes() {
+        let drummed = play(&crate::test_songs::drummed_twin_chart(), 90.0, true);
+        let drumless = play(&crate::test_songs::drumless_chart(), 90.0, true);
+        assert!(drummed.iter().zip(&drumless).any(|(a, b)| a.hits != b.hits));
+        let cues = |frames: &[MusicValues]| -> Vec<(u32, u32)> {
+            frames.iter().map(|m| (m.cues, m.cue.to_bits())).collect()
+        };
+        assert_eq!(cues(&drummed), cues(&drumless));
+        assert!(drummed.iter().map(|m| m.cues).sum::<u32>() >= 3);
     }
 }

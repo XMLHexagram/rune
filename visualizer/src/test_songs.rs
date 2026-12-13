@@ -78,3 +78,52 @@ pub(crate) fn analyzer_chart() -> Chart {
 pub(crate) fn drum_chart() -> crate::Chart {
     crate::Chart::from_analysis(analyzer_chart())
 }
+
+/// [`analyzer_chart`] as a piano piece with the beat grid the tracker found: no drum streams, a
+/// drum weight of 0 (song and curve), and its notes on the harmonic stream, which leads all
+/// through.
+pub(crate) fn drumless_analyzer_chart() -> Chart {
+    let mut chart = analyzer_chart();
+    chart.streams.low.events.clear();
+    chart.streams.mid.events.clear();
+    chart.streams.high.events.clear();
+    chart.lead = vec![LeadSpan {
+        start: 0.0,
+        end: 90.0,
+        stream: Some("harmonic".to_string()),
+    }];
+    let frames = chart.curves.drum_weight.len();
+    chart.curves.drum_weight = vec![0.0; frames];
+    chart.drum_weight = 0.0;
+    chart
+}
+
+/// [`drumless_analyzer_chart`] as the visualizer reads it.
+pub(crate) fn drumless_chart() -> crate::Chart {
+    crate::Chart::from_analysis(drumless_analyzer_chart())
+}
+
+/// [`drumless_chart`] with drums from 30 s to 40 s (the drum curve is 1 there, so
+/// `Chart::drum_at` reads 1) and none before or after.
+pub(crate) fn drum_entry_chart() -> crate::Chart {
+    let mut chart = drumless_analyzer_chart();
+    let hop = chart.curves.hop;
+    for (i, w) in chart.curves.drum_weight.iter_mut().enumerate() {
+        let t = i as f64 * hop;
+        if (30.0..40.0).contains(&t) {
+            *w = 1.0;
+        }
+    }
+    crate::Chart::from_analysis(chart)
+}
+
+/// [`drumless_analyzer_chart`] with the drums of [`analyzer_chart`] given back to the weight and
+/// the curve only: the same grid, streams and sections, so that a plan over it and one over the
+/// drumless chart differ by what the drum weight changes.
+pub(crate) fn drummed_twin_chart() -> crate::Chart {
+    let mut chart = drumless_analyzer_chart();
+    let frames = chart.curves.drum_weight.len();
+    chart.curves.drum_weight = vec![1.0; frames];
+    chart.drum_weight = 1.0;
+    crate::Chart::from_analysis(chart)
+}

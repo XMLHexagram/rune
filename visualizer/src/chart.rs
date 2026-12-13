@@ -2137,6 +2137,36 @@ mod tests {
     }
 
     #[test]
+    fn city_craft_reads_the_same_events_from_a_v3_and_a_v4_chart() {
+        // City Craft reads `events_in` and the state's grid and levels, none of which version 4
+        // moves: the same song over either wire gives the same.
+        let v3 = Chart::decode(&from_hex(V3_CHART)).unwrap();
+        let v4 = Chart::decode(&v3.encode().unwrap()).unwrap();
+        let (mut a, mut b) = (vec![], vec![]);
+        for (from, to) in [(0.0, 25.0), (4.0, 6.0), (-1.0, 0.5)] {
+            v3.events_in(from, to, &mut a);
+            v4.events_in(from, to, &mut b);
+            assert!(!a.is_empty());
+            assert_eq!(a, b, "{from} {to}");
+        }
+        for t in [0.0, 1.0, 5.2, 8.5, 19.0] {
+            assert_eq!(v3.at(t), v4.at(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_drumless_chart_stays_drumless_over_the_version_4_wire_and_keeps_its_grid() {
+        let chart = crate::test_songs::drumless_chart();
+        let back = Chart::decode(&chart.encode().unwrap()).unwrap();
+        assert!(back.drumless());
+        assert!(back.at(10.0).drum_local.is_some_and(|w| w < DRUMLESS_BELOW));
+        let mut events = vec![];
+        back.events_in(0.0, 20.0, &mut events);
+        assert!(events.iter().any(|e| e.kind == ChartEventKind::Beat));
+        assert!(!events.iter().any(|e| e.kind == ChartEventKind::Low));
+    }
+
+    #[test]
     fn a_decoder_of_version_3_refuses_a_version_4_chart() {
         let v4 = announcing().encode().unwrap();
         assert!(decode_as_version_3(&v4).is_err());

@@ -1596,6 +1596,17 @@ mod tests {
     }
 
     #[test]
+    fn aquarium_and_subway_play_no_grid_kick_on_a_drumless_v4_chart() {
+        // The gate is the same through the named `DRUMLESS_BELOW` and the version 4 wire.
+        let chart = grid_chart(120.0, 10.0, 0.0, &[]);
+        let back = Chart::decode(&chart.encode().unwrap()).unwrap();
+        assert!(back.drumless());
+        assert!(kicks_fired(&back, 120.0, 8.0).is_empty());
+        let drums = Chart::decode(&grid_chart(120.0, 10.0, 1.0, &[]).encode().unwrap()).unwrap();
+        assert!(kicks_fired(&drums, 120.0, 8.0).len() >= 14);
+    }
+
+    #[test]
     fn real_low_onsets_are_kicks_in_a_drumless_chart_too() {
         // Drum weight under one half but real low events (a piano that gets a kit): its kicks play.
         let low: Vec<f64> = (0..10).map(|i| 1.0 + i as f64 * 0.5).collect();

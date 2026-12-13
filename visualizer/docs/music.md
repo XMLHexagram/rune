@@ -172,12 +172,12 @@ Without a chart, `music()` fills in as follows: `has_chart` is 0, `beats_per_bar
 | `has_chart` | u32, 1 when the values come from a chart | 1 | 1 | 0 | no | Scenes do not check this |
 | `feel` | How fast it sounds now, in Hz: about 3 for a ballad, 7 for drum and bass; 0 until measured | Chart's curve when the chart has one, else live | same as A | Live | no | `tempo` |
 | `song_feel` | `feel` over the whole song | Chart's when it has one, else live | same as A | Live, over the song so far | no | `tempo` |
-| `hits` | u32, moments to move on since the last frame | Every trusted beat, strength 1 | Onsets of the leading stream (the harmonic one if none leads) and phrase starts, at least 0.3 | Live kick, snare or hat onsets rising above 0.5 | yes | |
+| `hits` | u32, moments to move on since the last frame | Every trusted beat, strength 1, where the song has drums here (the drum weight at that time is 0.5 or more); where it has none, the onsets of the leading stream (the harmonic one if none leads) and phrase starts, at least 0.3 | Onsets of the leading stream (the harmonic one if none leads) and phrase starts, at least 0.3 | Live kick, snare or hat onsets rising above 0.5 | yes | |
 | `hit` | Envelope of the last hit: jumps to its strength (0 to 1), decays with a time constant of 0.2 s | same | same | same | yes | |
 
 Notes on the table:
 
-- Two hits made of onsets are at least 0.25 s apart, and a seek, a stall or the chart arriving fires none. `hits - beats` is the number of hits that were not beats.
+- Two hits made of onsets are at least 0.25 s apart, and a seek, a stall or the chart arriving fires none. Where the song has drums, `hits - beats` is the number of hits that were not beats. Where it has none (a piano piece with a beat grid: the chart's drum weight at that time is under 0.5, `ChartState.drum_local`), a grid beat is not a hit: the notes are, so `hits` and `beats` are independent there, and a note never comes within 0.25 s after a beat that hit on the frame the drums left. This is the only thing the rule changes: `beats`, `bars`, `locked`, `clock`, `tempo`, `cues` (which read the beat's hits where the beat is trusted) and `impacts` are as before, and so is a song whose drum weight is 0.5 or more all through. A scene drives on `hits` and need not know which.
 - The chart's `bar` is derived from its beats, so in B it is 0.
 - `pulse`, `section_time`, `section_confidence` and `meter_confidence` were once "not restricted". They are legacy now like the rest: the table says what to read instead (`locked` for the first and the last, `cue_in` and `bar_clock` for the time in a section, `cues` for how sure a section start is).
 - Fields that no case fills (a 0 in the table) stay 0 for the whole song, so a scene that reads one of them in a case that does not fill it gets a constant.

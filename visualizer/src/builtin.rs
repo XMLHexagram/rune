@@ -548,4 +548,57 @@ mod tests {
         }
         assert_eq!(DRUM_PLANS.len(), now.len());
     }
+
+    /// What a plan over `chart` decides and every column of its series, by column id.
+    fn plan_parts(chart: &crate::Chart, scene: &str) -> (String, Vec<(String, Vec<u32>)>, usize) {
+        let (plan, columns) =
+            crate::plan_builtin(chart, scene, 1, crate::Chances::default()).unwrap();
+        let decided = format!(
+            "{:?}",
+            (&plan.sections, &plan.cuts, &plan.looks, &plan.moments)
+        );
+        let series = plan.series.as_ref().expect("the plan has its series");
+        let cols = columns
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(c, column)| {
+                (
+                    column.id.clone(),
+                    series.column(c).iter().map(|v| v.to_bits()).collect(),
+                )
+            })
+            .collect();
+        (decided, cols, plan.hits.len())
+    }
+
+    #[test]
+    fn every_builtin_scene_changes_only_hits_on_a_drumless_chart_with_a_beat() {
+        let drummed = crate::test_songs::drummed_twin_chart();
+        let drumless = crate::test_songs::drumless_chart();
+        for scene in scenes() {
+            let (d_plan, d_cols, d_hits) = plan_parts(&drummed, &scene.name);
+            let (l_plan, l_cols, l_hits) = plan_parts(&drumless, &scene.name);
+            assert_eq!(
+                d_plan, l_plan,
+                "{}: sections, cuts, looks and moments",
+                scene.name
+            );
+            let differing: Vec<&str> = d_cols
+                .iter()
+                .zip(&l_cols)
+                .filter(|(a, b)| a != b)
+                .map(|(a, _)| a.0.as_str())
+                .collect();
+            assert!(l_hits < d_hits, "{}: {d_hits} -> {l_hits}", scene.name);
+            // What the hits move: the hit columns and the inputs a scene binds to them. The
+            // director, the cues, the bands and the clock stay.
+            let moved: Vec<&str> = differing
+                .iter()
+                .copied()
+                .filter(|id| !matches!(*id, "hits" | "hit") && !id.starts_with("input:"))
+                .collect();
+            assert!(moved.is_empty(), "{}: {moved:?}", scene.name);
+        }
+    }
 }
