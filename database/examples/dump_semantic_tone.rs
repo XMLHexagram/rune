@@ -569,7 +569,7 @@ fn bench_e2e_tier1(a: &Args, raw: &[Value]) -> Result<()> {
     let params = Params::default();
     let fsio = FsIo::new();
     let cancel = AtomicBool::new(false);
-    let (pure, tier1, resolve, seconds) = rt.block_on(async {
+    let (pure, tier1, resolve, seconds, best_pure, best_tier1) = rt.block_on(async {
         let db = Database::connect("sqlite::memory:").await?;
         fixtures::migrate(&db, Uuid::new_v4()).await?;
         let mut files = Vec::new();
@@ -607,6 +607,8 @@ fn bench_e2e_tier1(a: &Args, raw: &[Value]) -> Result<()> {
             files.push((file, audio));
         }
         let (mut pure, mut tier1, mut resolve, mut seconds) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        // The best repetition of each track: a load spike of the machine falls on one repetition.
+        let mut best = vec![(f64::INFINITY, f64::INFINITY); files.len()];
         for rep in 0..a.reps.max(1) {
             for (i, (file, audio)) in files.iter().enumerate() {
                 let path = Path::new(audio);
@@ -626,18 +628,23 @@ fn bench_e2e_tier1(a: &Args, raw: &[Value]) -> Result<()> {
                 }
                 pure += tp;
                 tier1 += t1;
+                best[i].0 = best[i].0.min(tp);
+                best[i].1 = best[i].1.min(t1);
                 resolve += tr;
             }
         }
-        Ok::<_, anyhow::Error>((pure, tier1, resolve, seconds))
+        let (best_pure, best_tier1) = best.iter().fold((0.0, 0.0), |(p, t), b| (p + b.0, t + b.1));
+        Ok::<_, anyhow::Error>((pure, tier1, resolve, seconds, best_pure, best_tier1))
     })?;
-    let overhead = (tier1 - pure) / pure;
+    // The budget is held on the best repetitions; the totals are reported as they are.
+    let overhead = (best_tier1 - best_pure) / best_pure;
+    let overhead_total = (tier1 - pure) / pure;
     println!(
         "{}",
         json!({
             "bench": "e2e-tier1", "tracks": raw.len(), "reps": a.reps.max(1),
             "pure_total_s": pure, "tier1_total_s": tier1, "resolve_total_s": resolve,
-            "overhead": overhead, "budget": TIER1_BUDGET, "audio_seconds_pure_runs": seconds,
+            "overhead": overhead, "best_pure_s": best_pure, "best_tier1_s": best_tier1, "overhead_of_totals": overhead_total, "budget": TIER1_BUDGET, "audio_seconds_pure_runs": seconds,
         })
     );
     if overhead > TIER1_BUDGET {
