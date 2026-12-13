@@ -6,6 +6,7 @@
 //! dump_semantic_tone --mode priors --raw RAW --priors-out PRIORS
 //! dump_semantic_tone --mode quant  --manifest M --split-file S --split dev --model W --out OUT --sample N
 //! dump_semantic_tone --mode bench  --bench pure|tier1|tier2 --raw RAW --sample N [--model W]
+//! dump_semantic_tone --mode bench  --bench e2e-tier1 --raw RAW --sample N [--reps R]
 //! ```
 //!
 //! `extract` runs, per track, the pipeline the library scan runs (`analysis::analyze_audio(1024,
@@ -15,7 +16,16 @@
 //! `semantic_prior_from_probs`, the one function the database path uses, so the offline evaluation
 //! and the runtime cannot drift apart. `quant` compares a fresh 285-D prediction with the one made
 //! from a `rune_61` that went through `Decimal::from_f32`. `bench` times the pure analysis and
-//! Tier 1 / Tier 2 end to end over an evenly spaced sample, one thread, for `/usr/bin/time -l`.
+//! Tier 1 / Tier 2 over an evenly spaced sample, one thread, for `/usr/bin/time -l`. `e2e-tier1`
+//! writes the `full_285d` rows into a real (in-memory) SQLite library and times the real
+//! `resolve_semantic_prior` plus `analyze_file_with_prior` against the pure analysis, the two
+//! interleaved per track; it exits non-zero when Tier 1 costs more than 2 %.
+//!
+//! The raw lines are read as strictly as the database path reads a row (`semantic_prior_from_json`):
+//! `probs` and `tones` must be JSON objects of numbers (`{}` is a valid empty map; a missing field, a
+//! `null` or a non-number value is a rejected row, as it is online). A resumed `extract` checks the
+//! split, the model and the vocabulary of the lines already written, and the file must hold exactly
+//! the tracks of the split before it is used.
 //!
 //! The tracks are the assignments of `split.json` with the given split; the manifest names the
 //! dataset of the ones it knows (the prototype corpus is not in it).
@@ -33,16 +43,23 @@ use anyhow::{Context, Result, bail};
 use chart_analyzer::{
     Params, PriorValue, SemanticPrior, analyze_file_with_prior, compat_v1, decode,
 };
+use database::actions::semantic_prior::{PriorTier, resolve_semantic_prior};
 use database::actions::semantic_tone::{
-    assemble_285_from_extract, decode_and_predict_285, logits_to_thresholded_probs,
+    CALIBRATED_MODEL_SHA256, ExtractionMode, SemanticToneFilePrediction, assemble_285_from_extract,
+    decode_and_predict_285, default_vocab_fingerprint, logits_to_thresholded_probs,
     prediction_from_student, semantic_prior_from_json, semantic_prior_from_probs, to_rune_61,
+    upsert_semantic_tone_prediction,
 };
+use database::entities::media_files;
+use database::test_fixtures::{causal_library::local_file, fixtures};
 use fsio::FsIo;
 use rayon::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use sea_orm::{ActiveModelTrait, ActiveValue, Database, DatabaseConnection, IntoActiveModel};
 use semantic_tone::{SemanticToneStudentModel, default_vocab, is_finite_285};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 #[derive(Default)]
 struct Args {
@@ -57,6 +74,7 @@ struct Args {
     threads: usize,
     limit: Option<usize>,
     sample: Option<usize>,
+    reps: usize,
     bench: String,
 }
 
@@ -64,6 +82,7 @@ fn parse_args() -> Result<Args> {
     let mut a = Args {
         mode: "extract".into(),
         threads: 4,
+        reps: 3,
         ..Args::default()
     };
     let mut it = std::env::args().skip(1);
@@ -81,6 +100,7 @@ fn parse_args() -> Result<Args> {
             "--threads" => a.threads = val()?.parse()?,
             "--limit" => a.limit = Some(val()?.parse()?),
             "--sample" => a.sample = Some(val()?.parse()?),
+            "--reps" => a.reps = val()?.parse()?,
             "--bench" => a.bench = val()?,
             other => bail!("unknown flag {other}"),
         }
@@ -125,6 +145,14 @@ fn load_model(path: &Path) -> Result<SemanticToneStudentModel> {
     if model.input_dim != 285 {
         bail!("{} is not a 285-D model", path.display());
     }
+    // The prior calibration was fitted on one model; priors of another are not comparable.
+    if model.sha256 != CALIBRATED_MODEL_SHA256 {
+        bail!(
+            "{} has SHA-256 {}, the calibration is of {CALIBRATED_MODEL_SHA256}",
+            path.display(),
+            model.sha256
+        );
+    }
     Ok(model)
 }
 
@@ -137,27 +165,32 @@ fn lines(path: &Path) -> Result<Vec<Value>> {
         .collect()
 }
 
-fn prior_line(
-    audio: &str,
-    probs: &HashMap<String, f64>,
-    tones: &HashMap<String, f64>,
-) -> Option<String> {
-    let prior = semantic_prior_from_probs(probs, tones);
-    // The resolver treats the empty prior as no prior: no line, the track runs with none.
-    (prior != SemanticPrior::default()).then(|| json!({"audio": audio, "prior": prior}).to_string())
+/// A field of a raw line as a map of numbers, as strictly as the row of the database is read
+/// (`semantic_prior_from_json`): a missing field, a `null`, a non-object or a non-number value is an
+/// error; `{}` is a valid empty map.
+fn strict_map(row: &Value, key: &str) -> Result<HashMap<String, f64>> {
+    let v = row.get(key).with_context(|| format!("{key} is missing"))?;
+    serde_json::from_value(v.clone())
+        .with_context(|| format!("{key} is not an object of numbers: {v}"))
 }
 
-fn f64_map(v: &Value) -> HashMap<String, f64> {
-    v.as_object()
-        .map(|o| {
-            o.iter()
-                .filter_map(|(k, x)| Some((k.clone(), x.as_f64()?)))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The prior of a raw line, through the function the database path calls on the JSON of a row.
+/// A line the database would reject is an error here.
+fn row_prior(row: &Value) -> Result<SemanticPrior> {
+    strict_map(row, "probs")?;
+    strict_map(row, "tones")?;
+    Ok(semantic_prior_from_json(
+        &row["probs"].to_string(),
+        &row["tones"].to_string(),
+    ))
 }
 
-fn extract_one(fsio: &FsIo, model: &SemanticToneStudentModel, t: &Track) -> Result<Value> {
+fn extract_one(
+    fsio: &FsIo,
+    model: &SemanticToneStudentModel,
+    split: &str,
+    t: &Track,
+) -> Result<Value> {
     let start = Instant::now();
     let raw =
         analyze_audio(fsio, &t.audio, 1024, 512, None)?.context("analyze_audio returned None")?;
@@ -172,6 +205,9 @@ fn extract_one(fsio: &FsIo, model: &SemanticToneStudentModel, t: &Track) -> Resu
     Ok(json!({
         "audio": t.audio,
         "dataset": t.dataset,
+        "split": split,
+        "model_sha256": model.sha256,
+        "vocab_fingerprint": default_vocab_fingerprint(),
         "probs": p.tags,
         "tones": p.tones,
         "channels": p.channels,
@@ -199,14 +235,39 @@ fn extract(a: &Args) -> Result<()> {
         tracks.truncate(n);
     }
     let tracks = sample(tracks, a.sample.unwrap_or(0));
+    let expected: HashSet<&str> = tracks.iter().map(|t| t.audio.as_str()).collect();
+    let vocab = default_vocab_fingerprint();
     let done: HashSet<String> = if out.exists() {
-        lines(out)?
-            .iter()
-            .filter_map(|v| v["audio"].as_str().map(str::to_owned))
-            .collect()
+        let mut done = HashSet::new();
+        for r in lines(out)? {
+            let audio = r["audio"].as_str().context("a line has no audio")?;
+            for (field, want) in [
+                ("split", split),
+                ("model_sha256", model.sha256.as_str()),
+                ("vocab_fingerprint", vocab),
+            ] {
+                if r[field].as_str() != Some(want) {
+                    bail!(
+                        "{}: {audio} has {field} {}, this run has {want:?}: not resuming",
+                        out.display(),
+                        r[field]
+                    );
+                }
+            }
+            if !done.insert(audio.to_owned()) {
+                bail!("{}: {audio} is there twice", out.display());
+            }
+        }
+        done
     } else {
         HashSet::new()
     };
+    if let Some(extra) = done.iter().find(|d| !expected.contains(d.as_str())) {
+        bail!(
+            "{} has {extra}, which is not a track of this run",
+            out.display()
+        );
+    }
     let todo: Vec<&Track> = tracks.iter().filter(|t| !done.contains(&t.audio)).collect();
     eprintln!(
         "{} tracks of {split}, {} done, {} to do",
@@ -225,13 +286,14 @@ fn extract(a: &Args) -> Result<()> {
     pool.install(|| {
         todo.par_iter().for_each(|t| {
             let fsio = FsIo::new();
-            match extract_one(&fsio, &model, t) {
-                Ok(row) => {
-                    let mut w = sink.lock().unwrap();
-                    let _ = writeln!(w, "{row}");
-                    let _ = w.flush();
-                }
-                Err(e) => failed.lock().unwrap().push(format!("{}: {e:#}", t.audio)),
+            let result = extract_one(&fsio, &model, split, t).and_then(|row| {
+                let mut w = sink.lock().unwrap();
+                writeln!(w, "{row}")?;
+                w.flush()?;
+                Ok(())
+            });
+            if let Err(e) = result {
+                failed.lock().unwrap().push(format!("{}: {e:#}", t.audio));
             }
             let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
             if n.is_multiple_of(25) {
@@ -239,15 +301,33 @@ fn extract(a: &Args) -> Result<()> {
             }
         });
     });
+    sink.into_inner().unwrap().flush()?;
     let failed = failed.into_inner().unwrap();
     for f in &failed {
         eprintln!("FAILED {f}");
     }
-    if let Some(p) = &a.priors_out {
-        write_priors(out, p)?;
-    }
     if !failed.is_empty() {
         bail!("{} tracks failed", failed.len());
+    }
+    // The file must hold exactly the tracks of the split.
+    let rows = lines(out)?;
+    let got: HashSet<&str> = rows.iter().filter_map(|r| r["audio"].as_str()).collect();
+    if rows.len() != expected.len() || got != expected {
+        bail!(
+            "{} has {} lines for {} tracks of {split}: not complete",
+            out.display(),
+            rows.len(),
+            expected.len()
+        );
+    }
+    eprintln!(
+        "{} of {} tracks of {split} in {}",
+        rows.len(),
+        expected.len(),
+        out.display()
+    );
+    if let Some(p) = &a.priors_out {
+        write_priors(out, p)?;
     }
     Ok(())
 }
@@ -256,14 +336,21 @@ fn write_priors(raw: &Path, out: &Path) -> Result<()> {
     let mut rows: BTreeMap<String, String> = BTreeMap::new();
     for r in lines(raw)? {
         let audio = r["audio"].as_str().context("audio")?.to_owned();
-        if let Some(l) = prior_line(&audio, &f64_map(&r["probs"]), &f64_map(&r["tones"])) {
-            rows.insert(audio, l);
+        let prior =
+            row_prior(&r).with_context(|| format!("{audio}: the database would reject it"))?;
+        // The resolver treats the empty prior as no prior: no line, the track runs with none.
+        if prior != SemanticPrior::default() {
+            rows.insert(
+                audio.clone(),
+                json!({"audio": audio, "prior": prior}).to_string(),
+            );
         }
     }
     let mut w = BufWriter::new(File::create(out)?);
     for l in rows.values() {
         writeln!(w, "{l}")?;
     }
+    w.flush()?;
     eprintln!("{} priors in {}", rows.len(), out.display());
     Ok(())
 }
@@ -303,24 +390,33 @@ fn sample<T>(v: Vec<T>, n: usize) -> Vec<T> {
         .collect()
 }
 
-/// Two priors agree when the same heads are there and the values and confidences are
-/// within `1e-4` of each other: stored `Decimal` values move a probability by about `1e-7`, which
-/// is no reason to call the priors different, but a head that appears or goes is (the confidence is held to the same `1e-4`).
+/// Two priors agree when the same heads are there, their values and confidences are within `1e-4`
+/// of each other (stored `Decimal` values move a probability by about `1e-7`, no reason to call the
+/// priors different) and the analysis would believe the same heads: a head that crosses
+/// `prior_min_conf` between the two (`0.7999999` against `0.8000001`) is a difference, however small.
 fn priors_agree(a: &SemanticPrior, b: &SemanticPrior) -> bool {
-    let head = |x: &Option<PriorValue>, y: &Option<PriorValue>| match (x, y) {
+    let near = |x: &Option<PriorValue>, y: &Option<PriorValue>| match (x, y) {
         (None, None) => true,
         (Some(x), Some(y)) => {
             (x.confidence - y.confidence).abs() <= 1e-4 && (x.value - y.value).abs() <= 1e-4
         }
         _ => false,
     };
-    head(&a.drum_presence, &b.drum_presence)
-        && head(&a.acoustic_solo, &b.acoustic_solo)
-        && head(&a.instrumental, &b.instrumental)
-        && head(&a.tempo_hint_bpm, &b.tempo_hint_bpm)
-        && head(&a.beatless_hint, &b.beatless_hint)
-        && head(&a.odd_meter_hint, &b.odd_meter_hint)
+    let params = Params::default();
+    let (sa, sb) = (a.sanitize(&params), b.sanitize(&params));
+    near(&a.drum_presence, &b.drum_presence)
+        && near(&a.acoustic_solo, &b.acoustic_solo)
+        && near(&a.instrumental, &b.instrumental)
+        && near(&a.tempo_hint_bpm, &b.tempo_hint_bpm)
+        && near(&a.beatless_hint, &b.beatless_hint)
+        && near(&a.odd_meter_hint, &b.odd_meter_hint)
         && a.key_hint == b.key_hint
+        && sa.drum_presence.is_some() == sb.drum_presence.is_some()
+        && sa.acoustic_solo.is_some() == sb.acoustic_solo.is_some()
+        && sa.instrumental.is_some() == sb.instrumental.is_some()
+        && sa.tempo_hint_bpm.is_some() == sb.tempo_hint_bpm.is_some()
+        && sa.beatless_hint.is_some() == sb.beatless_hint.is_some()
+        && sa.odd_meter_hint.is_some() == sb.odd_meter_hint.is_some()
 }
 
 /// The thresholded tags, the tones and the head of one prediction.
@@ -437,9 +533,129 @@ fn quant(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// One Tier 1 analysis through the real resolver: the seconds of the resolution (SQL and JSON) and
+/// of the whole. The row must be read as Tier 1, or the measurement is of something else.
+async fn tier1_once(
+    db: &DatabaseConnection,
+    fsio: &FsIo,
+    file: &media_files::Model,
+    path: &Path,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<(f64, f64)> {
+    let t = Instant::now();
+    let resolved = resolve_semantic_prior(db, fsio, file, path).await?;
+    let resolve = t.elapsed().as_secs_f64();
+    anyhow::ensure!(
+        resolved.tier == PriorTier::Cached285d && resolved.prior.is_some(),
+        "{} was not resolved as Tier 1",
+        path.display()
+    );
+    analyze_file_with_prior(fsio, path, cancel, resolved.prior.as_ref(), params)?;
+    Ok((resolve, t.elapsed().as_secs_f64()))
+}
+
+/// The largest Tier 1 cost over the pure analysis the budget allows.
+const TIER1_BUDGET: f64 = 0.02;
+
+/// Tier 1 end to end: the `full_285d` rows go into a real SQLite library, and per track the real
+/// `resolve_semantic_prior` plus `analyze_file_with_prior` is timed against the pure analysis. The two
+/// run one after the other on the same track, in the order alternating, `--reps` times, so that the
+/// page cache and the clock drift fall on both. Exits non-zero beyond [`TIER1_BUDGET`].
+fn bench_e2e_tier1(a: &Args, raw: &[Value]) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let params = Params::default();
+    let fsio = FsIo::new();
+    let cancel = AtomicBool::new(false);
+    let (pure, tier1, resolve, seconds) = rt.block_on(async {
+        let db = Database::connect("sqlite::memory:").await?;
+        fixtures::migrate(&db, Uuid::new_v4()).await?;
+        let mut files = Vec::new();
+        for (i, r) in raw.iter().enumerate() {
+            let id = i32::try_from(i)? + 1;
+            let audio = r["audio"].as_str().context("audio")?.to_owned();
+            let model = local_file(&db, id, Uuid::new_v4(), &format!("e2e-{id}.flac")).await?;
+            let (hash, size) = (format!("hash-{id}"), 1_000 + i64::from(id));
+            let mut active = model.into_active_model();
+            active.content_hash = ActiveValue::Set(Some(hash.clone()));
+            active.content_size = ActiveValue::Set(Some(size));
+            let file = active.update(&db).await?;
+            let pred = SemanticToneFilePrediction {
+                bpm: 0.0,
+                bpm_confidence: 0.0,
+                feel_hz: 0.0,
+                key_id: 0,
+                tones: strict_map(r, "tones")?,
+                channels: strict_map(r, "channels")?,
+                tags: strict_map(r, "probs")?,
+                embedding: vec![0.0; 64],
+            };
+            upsert_semantic_tone_prediction(
+                &db,
+                id,
+                &hash,
+                size,
+                &file.source_uuid,
+                CALIBRATED_MODEL_SHA256,
+                default_vocab_fingerprint(),
+                ExtractionMode::Full285d,
+                &pred,
+            )
+            .await?;
+            files.push((file, audio));
+        }
+        let (mut pure, mut tier1, mut resolve, mut seconds) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for rep in 0..a.reps.max(1) {
+            for (i, (file, audio)) in files.iter().enumerate() {
+                let path = Path::new(audio);
+                let run_pure = |seconds: &mut f64| -> Result<f64> {
+                    let t = Instant::now();
+                    let chart = analyze_file_with_prior(&fsio, path, &cancel, None, &params)?;
+                    *seconds += chart.duration;
+                    Ok(t.elapsed().as_secs_f64())
+                };
+                let (tp, tr, t1);
+                if (rep + i) % 2 == 0 {
+                    tp = run_pure(&mut seconds)?;
+                    (tr, t1) = tier1_once(&db, &fsio, file, path, &cancel, &params).await?;
+                } else {
+                    (tr, t1) = tier1_once(&db, &fsio, file, path, &cancel, &params).await?;
+                    tp = run_pure(&mut seconds)?;
+                }
+                pure += tp;
+                tier1 += t1;
+                resolve += tr;
+            }
+        }
+        Ok::<_, anyhow::Error>((pure, tier1, resolve, seconds))
+    })?;
+    let overhead = (tier1 - pure) / pure;
+    println!(
+        "{}",
+        json!({
+            "bench": "e2e-tier1", "tracks": raw.len(), "reps": a.reps.max(1),
+            "pure_total_s": pure, "tier1_total_s": tier1, "resolve_total_s": resolve,
+            "overhead": overhead, "budget": TIER1_BUDGET, "audio_seconds_pure_runs": seconds,
+        })
+    );
+    if overhead > TIER1_BUDGET {
+        bail!(
+            "Tier 1 costs {:.2} %, the budget is {:.0} %",
+            overhead * 100.0,
+            TIER1_BUDGET * 100.0
+        );
+    }
+    Ok(())
+}
+
 fn bench(a: &Args) -> Result<()> {
     let raw = lines(a.raw.as_deref().context("--raw")?)?;
     let raw = sample(raw, a.sample.unwrap_or(0));
+    if a.bench == "e2e-tier1" {
+        return bench_e2e_tier1(a, &raw);
+    }
     let params = Params::default();
     let fsio = FsIo::new();
     let cancel = AtomicBool::new(false);
@@ -503,5 +719,112 @@ fn main() -> Result<()> {
         "quant" => quant(&a),
         "bench" => bench(&a),
         other => bail!("--mode extract|priors|quant|bench, not {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pv(v: f64) -> Option<PriorValue> {
+        Some(PriorValue {
+            value: v,
+            confidence: v,
+        })
+    }
+
+    /// What the database does with the JSON of a row, line by line: whatever it rejects the offline
+    /// path rejects, and whatever it reads the offline path reads the same.
+    #[test]
+    fn a_raw_line_is_read_as_strictly_as_a_database_row() {
+        let tones = json!({"acousticness": 0.5});
+        let good = json!({"probs": {"instrument:piano": 0.9}, "tones": tones});
+        let cases = [
+            // (line, rejected)
+            (good.clone(), false),
+            (json!({"probs": {}, "tones": {}}), false),
+            (json!({"probs": {}, "tones": tones}), false),
+            (
+                json!({"probs": {"genre:classical": 0.9, "instrument:drums": null}, "tones": tones}),
+                true,
+            ),
+            (
+                json!({"probs": {"genre:classical": "0.9"}, "tones": tones}),
+                true,
+            ),
+            (json!({"probs": [], "tones": tones}), true),
+            (json!({"probs": null, "tones": tones}), true),
+            (json!({"tones": tones}), true),
+            (json!({"probs": {"genre:classical": 0.9}}), true),
+            (json!({"probs": {"genre:classical": 0.9}, "tones": 3}), true),
+        ];
+        for (line, rejected) in cases {
+            let offline = row_prior(&line);
+            assert_eq!(offline.is_err(), rejected, "{line}");
+            let online = semantic_prior_from_json(
+                &line.get("probs").map_or("null".into(), Value::to_string),
+                &line.get("tones").map_or("null".into(), Value::to_string),
+            );
+            match offline {
+                // A rejected row is the empty prior online.
+                Err(_) => assert_eq!(online, SemanticPrior::default(), "{line}"),
+                Ok(prior) => assert_eq!(prior, online, "{line}"),
+            }
+        }
+        // A partial map is not rejected: the head it cannot make is `None`, as online.
+        let partial = row_prior(&json!({"probs": {"instrument:piano": 0.9}, "tones": {}})).unwrap();
+        assert!(partial.acoustic_solo.is_none());
+    }
+
+    /// A head that crosses `prior_min_conf` between the fresh and the stored value is a difference,
+    /// though the two values are 2e-7 apart.
+    #[test]
+    fn priors_across_the_confidence_floor_do_not_agree() {
+        let min = Params::default().prior_min_conf;
+        let below = SemanticPrior {
+            acoustic_solo: pv(min - 1e-7),
+            ..SemanticPrior::default()
+        };
+        let above = SemanticPrior {
+            acoustic_solo: pv(min + 1e-7),
+            ..SemanticPrior::default()
+        };
+        assert!(!priors_agree(&below, &above));
+        assert!(priors_agree(&above, &above));
+        // Both on one side, a little apart, still agree; a head that goes does not.
+        let above2 = SemanticPrior {
+            acoustic_solo: pv(min + 5e-5),
+            ..SemanticPrior::default()
+        };
+        assert!(priors_agree(&above, &above2));
+        assert!(!priors_agree(&above, &SemanticPrior::default()));
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dump_st_{}_{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn priors_mode_fails_on_a_line_the_database_would_reject() {
+        let dir = tmp("priors");
+        let raw = dir.join("raw.jsonl");
+        let ok = json!({"audio": "a.wav", "probs": {"instrument:piano": 0.9}, "tones": {"acousticness": 0.5}});
+        let bad = json!({"audio": "b.wav", "probs": {"instrument:piano": null}, "tones": {"acousticness": 0.5}});
+        fs::write(&raw, format!("{ok}\n{bad}\n")).unwrap();
+        let err = write_priors(&raw, &dir.join("p.jsonl")).unwrap_err();
+        assert!(format!("{err:#}").contains("b.wav"), "{err:#}");
+        fs::write(&raw, format!("{ok}\n")).unwrap();
+        write_priors(&raw, &dir.join("p.jsonl")).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("p.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }

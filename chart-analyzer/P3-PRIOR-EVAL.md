@@ -30,12 +30,13 @@ The only truth of the evaluation about drums is the cell tag (`chart-analyzer/ex
 1. **The `no` class is classical and piano music.** Any signal that says "classical or piano" separates it,
    and a drumless pop or ambient track is not in the set. A head that does well here is shown to find
    solo piano and classical music, not drumlessness in general.
-2. **The `yes` label is noisy.** Ballroom tags every track of a cell as drums; several "Tango" albums
-   (`StrictlyDancing_Tango`, `Step_By_Step`, `Ballroom_Classics`) sound like accordion or string
-   recordings with no kit, and the model agrees (probability of no kit 0.9 or more). The "yes-loss"
-   below is therefore partly label noise. The hard gate of section 5 is the one that uses the labels as
-   given.
-3. There is **no beatless positive** in dev: 851 of 864 tracks have a beat or onset truth.
+2. **The `yes` label may be noisy.** Ballroom tags every track of a cell as drums; for several "Tango"
+   tracks (`StrictlyDancing_Tango`, `Step_By_Step`, `Ballroom_Classics`) the model gives a no-kit
+   probability of 0.9 or more. Either the label or the model is wrong for them; nobody listened to them for
+   this report, so the "yes-loss" below may be partly label noise and may be partly the model's error. The
+   hard gate of section 5 is the one that uses the labels as given.
+3. There is **no labelled beatless positive** in dev: 13 of 864 tracks have neither a beat nor an onset
+   reference, and none of them is marked beatless.
 
 ## 3. Grouped five-fold protocol
 
@@ -55,111 +56,135 @@ The only truth of the evaluation about drums is the cell tag (`chart-analyzer/ex
 
 ## 4. Heads
 
-The prior has seven heads. The analysis reads three of them (drum presence, acoustic solo, instrumental,
-the last with weight 0) for the drum weight, the tempo hint and the beatless hint.
+`SemanticPrior` has seven heads. After phase 3b only `acoustic_solo` is made; the other six are `None`
+(`semantic_prior_from_probs`). `prior_w_drum_presence` stays 1 and `prior_w_instrumental` 0, and no head
+feeds them.
 
-## folds (grouped; GTZAN pseudo-groups = genre + index//10)
+### 4.1 Out-of-fold results of the `acoustic_solo` head
+
+Five grouped folds (section 3), fitted on the labelled tracks of four folds, scored on the fifth; the
+loss `L` is the song-level weight loss of section 4.2 at the shipped parameters (attenuation 0.7, floor 0.3,
+minimum confidence 0.8). 633 of 864 dev tracks are labelled (`yes` or `no`).
+
 | fold | tracks | labelled | no-drum | AUC | ECE | L |
+|---:|---:|---:|---:|---:|---:|---:|
 | 0 | 171 | 104 | 20 | 0.991 | 0.070 | 0.124 |
 | 1 | 208 | 158 | 11 | 1.000 | 0.025 | 0.113 |
 | 2 | 164 | 133 | 22 | 0.986 | 0.047 | 0.352 |
 | 3 | 151 | 137 | 25 | 0.997 | 0.055 | 0.324 |
 | 4 | 170 | 101 | 20 | 0.990 | 0.065 | 0.295 |
-overall L(OOF, final params) 0.258 yes-loss 0.009 no-w 0.249 ; no prior L=0.551
-## fold coefficients
-[-1.201  0.48   1.369  1.849 -1.11 ]
-[-2.655  0.417  1.222  3.429 -1.116]
-[-3.548  0.65   1.235  4.511 -1.06 ]
-[-2.986  0.341  1.254  4.163 -1.111]
-[-3.335  0.097  1.384  4.263 -1.185]
-full -2.488096666087074 [ 0.39482128  1.35300651  3.30129561 -1.18773039]
-## reliability (OOF P(no kit), labelled)
-| [0.0,0.1) | 464 | 0.00 | 0.01 |
-| [0.1,0.3) | 38 | 0.08 | 0.18 |
-| [0.3,0.5) | 16 | 0.12 | 0.38 |
-| [0.5,0.7) | 10 | 0.30 | 0.64 |
-| [0.7,0.9) | 19 | 0.32 | 0.81 |
-| [0.9,1.0) | 86 | 0.98 | 0.99 |
-## per dataset
-ballroom n 265 n_no 1 AUC 0.992 ECE 0.110
-gtzan n 309 n_no 51 AUC 0.999 ECE 0.025
-corpus n 15 n_no 2 AUC 1.0 ECE 0.055
-asap n 19 n_no 19 AUC one class ECE 0.001
-smd n 25 n_no 25 AUC one class ECE 0.004
-band: n 113 AUC 0.974 ECE 0.163
-drum-tag head: AUC(max drum tag -> drums) all 0.646 band 0.696; absent tag: yes 31 no 8
-instrumentalness vs no-drum, all labelled: n=633 n_no=98 AUC 0.883
-instrumentalness vs no-drum, gtzan labelled non-classical: n=261 n_no=3 AUC 0.391
-## song-level weight by cell, band tracks only (final params, OOF heads)
-('asap', 'no') 11 mean w 0.30
-('ballroom', 'unknown') 52 mean w 0.71
-('ballroom', 'yes') 55 mean w 0.92
-('corpus', 'unknown') 3 mean w 0.55
-('corpus', 'yes') 1 mean w 0.98
-('gtzan/blues', 'unknown') 5 mean w 0.97
-('gtzan/classical', 'no') 22 mean w 0.41
-('gtzan/country', 'unknown') 13 mean w 0.97
-('gtzan/jazz', 'unknown') 16 mean w 0.89
-('gtzan/pop', 'yes') 1 mean w 1.00
-('gtzan/reggae', 'yes') 1 mean w 0.97
-('gtzan/rock', 'yes') 9 mean w 0.96
-('smd', 'no') 13 mean w 0.31
+| all (OOF) | 864 | 633 | 98 | 0.994 | 0.044 | 0.258 |
 
+With no prior `L` is 0.551; at the shipped parameters the OOF prior has yes-loss 0.009 and no-drum
+weight 0.249 (the two terms of `L`).
 
-### acoustic_solo: kept, rebuilt
+Coefficients of the logistic (raw scale: intercept, logit of the strongest solo tag, logit of
+`genre:classical`, `acousticness`, logit of the strongest drum tag). The shipped row is the fit on all
+labelled dev tracks:
+
+| fit | intercept | solo | classical | acousticness | drum |
+|---|---:|---:|---:|---:|---:|
+| fold 0 | -1.201 | 0.480 | 1.369 | 1.849 | -1.110 |
+| fold 1 | -2.655 | 0.417 | 1.222 | 3.429 | -1.116 |
+| fold 2 | -3.548 | 0.650 | 1.235 | 4.511 | -1.060 |
+| fold 3 | -2.986 | 0.341 | 1.254 | 4.163 | -1.111 |
+| fold 4 | -3.335 | 0.097 | 1.384 | 4.263 | -1.185 |
+| **all (shipped)** | **-2.488** | **0.395** | **1.353** | **3.301** | **-1.188** |
+
+The classical and drum weights are stable over the folds; the intercept, solo and acousticness weights move
+by a wide margin, which is why the head is only trusted at the top of its range.
+
+Reliability (OOF probability of no kit against the labelled outcome):
+
+| OOF P(no kit) | tracks | share with no kit | mean probability |
+|---|---:|---:|---:|
+| [0.0, 0.1) | 464 | 0.00 | 0.01 |
+| [0.1, 0.3) | 38 | 0.08 | 0.18 |
+| [0.3, 0.5) | 16 | 0.12 | 0.38 |
+| [0.5, 0.7) | 10 | 0.30 | 0.64 |
+| [0.7, 0.9) | 19 | 0.32 | 0.81 |
+| [0.9, 1.0] | 86 | 0.98 | 0.99 |
+
+By dataset (labelled tracks):
+
+| dataset | tracks | no kit | AUC | ECE |
+|---|---:|---:|---|---:|
+| Ballroom | 265 | 1 | 0.992 | 0.110 |
+| GTZAN | 309 | 51 | 0.999 | 0.025 |
+| corpus | 15 | 2 | 1.000 | 0.055 |
+| ASAP | 19 | 19 | one class | 0.001 |
+| SMD | 25 | 25 | one class | 0.004 |
+| in the ambiguous band | 113 | | 0.974 | 0.163 |
+
+Mean song-level drum weight of the tracks in the ambiguous band, by cell and label (shipped parameters,
+OOF heads): ASAP `no` 0.30 (11 tracks), GTZAN classical `no` 0.41 (22), SMD `no` 0.31 (13); drum-labelled:
+Ballroom `yes` 0.92 (55), GTZAN rock `yes` 0.96 (9), corpus `yes` 0.98 (1); `unknown`: Ballroom 0.71 (52),
+GTZAN jazz 0.89 (16), GTZAN country 0.97 (13), GTZAN blues 0.97 (5), corpus 0.55 (3).
+
+### 4.2 acoustic_solo: kept, rebuilt
 
 The placeholder made the head from the strongest of piano / acoustic guitar / classical guitar times
 `1 - drum`, with a fixed confidence of 0.7. Rebuilt as the probability of no drum kit, a logistic of four
 named signals (logit of the strongest solo-instrument tag, of `genre:classical`, of the strongest drum tag,
 and the `acousticness` tone; missing tag = 0.02 floor, since a tag under 0.05 is not stored), class balanced,
-L2 with C = 1, and a confidence of `max(p, 1 - p)`. OOF, 633 labelled tracks:
+L2 with C = 1, and a confidence of `max(p, 1 - p)`. Ablation, OOF, 633 labelled tracks, **every row at the
+shipped parameters** (attenuation 0.7, floor 0.3, minimum confidence 0.8):
 
-| signals | AUC all | AUC in the ambiguous band | ECE all | weight-loss L |
-|---|---:|---:|---:|---:|
-| solo tag only | 0.952 | 0.928 | 0.121 | 0.287 |
-| + classical genre | 0.987 | 0.961 | 0.061 | 0.211 |
-| + acousticness | 0.990 | 0.970 | 0.057 | 0.204 |
-| **+ drum tag (shipped)** | 0.994 | 0.974 | 0.044 | 0.196 |
-| + instrumentalness | 0.990 | 0.969 | 0.050 | 0.203 |
-| + energy | 0.993 | 0.972 | 0.043 | 0.194 |
-| + danceability | 0.994 | 0.969 | 0.037 | 0.210 |
+| signals | AUC all | AUC in the ambiguous band | ECE all | L | yes-loss | no-drum weight |
+|---|---:|---:|---:|---:|---:|---:|
+| solo tag only | 0.952 | 0.928 | 0.121 | 0.333 | 0.008 | 0.325 |
+| + classical genre | 0.987 | 0.960 | 0.061 | 0.271 | 0.014 | 0.257 |
+| + acousticness | 0.990 | 0.970 | 0.057 | 0.265 | 0.015 | 0.250 |
+| **+ drum tag (shipped)** | 0.994 | 0.974 | 0.044 | **0.258** | 0.009 | 0.249 |
+| shipped + instrumentalness | 0.994 | 0.973 | 0.044 | 0.259 | 0.009 | 0.249 |
+| shipped + energy | 0.995 | 0.971 | 0.039 | 0.255 | 0.008 | 0.247 |
+| shipped + danceability | 0.995 | 0.971 | 0.034 | 0.265 | 0.010 | 0.256 |
+| no prior | | | | 0.551 | | |
 
-`L` is `mean over drum tracks (1 - w) + mean over no-drum tracks w` of the song-level fused weight
-(`w`), at the shipped parameters; no prior gives 0.551, the placeholder 0.417. Energy and danceability
-were not taken: the gain is within noise and they would learn the corpus. The drum tag was taken because it
-lowers the damage on drum tracks (yes-loss 0.019 to 0.011) and is the head's original idea (solo and no
-kit). The ECE of the ambiguous band stays high (0.16) because of the noisy Ballroom labels.
+`L` is the song-level weight loss: the mean over drum-labelled tracks of `1 - w` plus the mean over
+no-drum tracks of `w`, `w` the fused `drum_weight` (reproduced offline exactly for 864 of 864 tracks). The
+same shipped signals at the parameters that were in use earlier give other values and are not comparable: 0.196 at
+(attenuation 0.85, floor 0.15, minimum confidence 0.8, a point that fails the gate, section 5), and 0.264 at
+(0.7, 0.25, 0.5). The placeholder head has confidence 0.7, which the minimum confidence of 0.8 rejects, so at
+the shipped parameters it does nothing (L 0.551).
 
-Reliability is poor in the middle (table above: probability 0.5 to 0.9 is right in 30 % of the labelled
-tracks) and excellent at the top (0.9 and above: 98 %), which is why `prior_min_conf` is 0.8: the analysis
-believes a head only when it is at least 80 % sure either way.
+Energy lowers `L` by 0.003 and was not taken: that is within the spread of the folds (0.11 to 0.35) and the
+signal is not tied to drums. The drum tag was taken because it lowers the damage on drum-labelled tracks
+(yes-loss 0.015 to 0.009 with `acousticness` already in) and is the head's original idea (solo and no kit).
+The ECE of the ambiguous band stays high (0.16) because of the noisy Ballroom labels.
 
-### drum_presence: dropped (head is `None`)
+Reliability is poor in the middle (probability 0.5 to 0.9 is right in 30 % to 32 % of the labelled tracks)
+and excellent at the top (0.9 and above: 98 %), which is why `prior_min_conf` is 0.8: the analysis believes
+a head only when it is at least 80 % sure either way.
+
+### 4.3 drum_presence: dropped (head is `None`)
 
 The strongest drum tag has an AUC of 0.646 for drums on dev (0.696 in the band); `drum_machine`, `808`
 and `percussion` are at chance (a classical orchestra gets "percussion"). A missing drum tag is no sign of
 no drums: of the 39 labelled tracks with no drum tag at all, 31 have drums and 8 have none (the base rate).
 So the old "no tag" confidence (`PRIOR_CONF_ABSENT`, 0.45, rejected on purpose) is removed with the head.
-Adding the head to the fusion at any weight (0.25 to 1) raised the loss L at every parameter point
-(0.275 → 0.327 → 0.395 at weights 0 → 0.25 → 1, attenuation 0.7).
+Adding the head (the strongest drum tag, confidence 0.8) to the fusion raised the loss `L`: at the shipped
+parameters 0.258 with no weight, 0.297 at weight 0.25 and 0.335 at weight 1.
 
-### instrumental: dropped (`prior_w_instrumental = 0`, head `None`)
+### 4.4 instrumental: dropped (`prior_w_instrumental = 0`, head `None`)
 
 Instrumentalness has an AUC of 0.883 for "no drums" on all labelled tracks, which is only the
 classical/piano confound. Within-genre, where a drum label could differ, there is nothing to test:
 among the non-classical GTZAN tracks only 3 are `no` (AUC 0.39, wrong way). Adding it to the head changes
-L by 0.001. No net gain is shown: not enabled.
+`L` by 0.001 (0.259 against 0.258). No net gain is shown: not enabled.
 
-### beatless_hint: dropped (`None`)
+### 4.5 beatless_hint: dropped (`None`)
 
-There is no beatless track in dev, so there is no benefit to measure. The candidate signal (the strongest of
+There is no labelled beatless track in dev (13 of 864 tracks have neither a beat nor an onset reference, none
+is marked beatless), so there is no benefit to measure. The candidate signal (the strongest of
 `genre:ambient`, `genre:drone`, `mood:soundscape`, `mood:meditative`, `mood:ambiental`, `genre:new_age`)
-at 0.5 or more fires on 44 of the 864 beat-annotated tracks (5.1 %: Ballroom 24, GTZAN 11, corpus 5, ASAP 2,
-SMD 2; 6 GTZAN classical); at 0.3, on 144 (16.7 %). Each would have lost beat confidence for nothing. The
-beatless sweep of the visualizer tests stays a synthetic check of the fade; `prior_beatless_atten` stays
-class E and inert.
+at 0.5 or more fires on 44 of the 864 tracks (5.1 %): Ballroom 24, GTZAN 11 and ASAP 2, all with a
+beat annotation in the manifest, and corpus 5 and SMD 2, which the manifest does not annotate with beats
+(their reference comes from the corpus loader and the SMD onsets, not checked here per track). At 0.3 it fires
+on 144 (16.7 %). Each would have lost beat confidence for nothing. The beatless sweep of the visualizer tests
+stays a synthetic check of the fade; `prior_beatless_atten` stays class E and inert.
 
-### tempo_hint_bpm: dropped (`None`)
+### 4.6 tempo_hint_bpm: dropped (`None`)
 
 Hint = the OOF median true tempo of the track's top model genre (genres with at least 8 training tracks).
 Of 214 tracks with an octave-wrong tempo and a hint, the hint is nearer the true octave in 108 and the wrong
@@ -174,25 +199,49 @@ The ambiguous band is `drum_b = 0.0458 <= m <= drum_clear_upper = 0.1176`; 113 l
 (67 `yes`, 46 `no`). The fusion can only lower the weight there.
 
 The hard gate that decided the parameters is the one of `eval compare`: no drum-tagged track may keep less
-than 50 % of its low+mid+high events per second (plan-v4). Runs (priors fitted on all dev; attenuation,
-floor, minimum confidence):
+than 50 % of its low+mid+high events per second (plan-v4). All runs below are `--split dev` against
+`base/eval`, in `/Volumes/SSD2T2/tmp/viz-arch/p3b/runs/<run>`; a run's attenuation and floor are what its
+script (`sweep1.sh`, `sweep2.sh`, `gate2.sh`) passed with `--set`. The minimum confidence is **not** in
+`run_meta.json` and no script sets it: it was the default of the build of that day. Runs:
 
-| attenuation | floor | min conf | clear upper | gate | ASAP phantom low Δ | GTZAN classical phantom low Δ |
-|---|---:|---:|---:|---|---:|---:|
-| 0.7 (3a) | 0.25 | 0.5 | 0.1176 | pass (placeholder head) | -0.28 | -0.03 |
-| 1.0 | 0.0 | 0.5 (a) | 0.1176 | FAIL, 9 tracks | -4.11 | -2.67 |
-| 0.85 | 0.1 | 0.5 (a) | 0.15 | FAIL, 6 | -4.11 | -2.63 |
-| 0.85 | 0.15 | 0.8 | 0.1176 | FAIL, 2 (Tango) | -4.11 | -2.41 |
-| 0.85 | 0.5 | 0.8 | 0.1176 | pass | -0.47 | -0.24 |
-| 0.6 | 0.4 | 0.8 | 0.1176 | pass | -1.06 | -0.52 |
-| **0.7** | **0.3** | **0.8** | 0.1176 | **pass** | **-2.10** | **-1.08** |
+| run | priors | attenuation | floor | clear upper | gate | drum tracks under 50 % | ASAP phantom low Δ | GTZAN classical phantom low Δ | SMD phantom low Δ |
+|---|---|---:|---:|---:|---|---:|---:|---:|---:|
+| `placeholder` | 3a placeholder head | default | default | default | pass | 0 | -0.28 | -0.03 | -0.33 |
+| `oof_solo_default` | OOF, three signals | default | default | default | pass | 0 | -2.02 | -0.99 | -1.29 |
+| `s1` | OOF, three signals | 1.0 | 0.0 | default | FAIL | 9 | -4.11 | -2.67 | -2.58 |
+| `s2` | OOF, three signals | 0.85 | 0.1 | 0.15 | FAIL | 6 | -4.11 | -2.63 | -2.59 |
+| `s3` | OOF, three signals | 1.0 | 0.0 | 0.15 | FAIL | 14 | -4.16 | -3.16 | -2.74 |
+| `s4` | OOF, three signals | 0.85 | 0.1 | default | FAIL | 4 | -4.06 | -2.31 | -2.44 |
+| `g1` | all-dev fit, four signals | 0.6 | 0.4 | default | pass | 0 | -1.06 | -0.52 | -0.88 |
+| **`g2` = `f_some`** | all-dev fit, four signals | **0.7** | **0.3** | default | **pass** | 0 | **-2.10** | **-1.08** | **-1.39** |
+| `g3` | all-dev fit, four signals | 0.85 | 0.4 | default | pass | 0 | -1.06 | -0.61 | -0.89 |
+| `g4` | all-dev fit, four signals | 0.85 | 0.5 | default | pass | 0 | -0.47 | -0.24 | -0.53 |
+| `f_oof` | OOF, four signals | 0.7 | 0.3 | default | pass | 0 | -2.09 | -1.05 | -1.38 |
 
-(a) rows fitted before the minimum confidence was raised: OOF priors of the three-signal head, 0.5.
+"default" is the default of that build: for `placeholder` and `oof_solo_default` the 3a values (0.7, 0.25,
+0.1176, minimum confidence 0.5); `s1` to `s4` carry their own attenuation, floor and clear upper (the
+unset ones are the 3a defaults, the minimum confidence is not recorded); `g1` to `g4` and `f_*` are taken to have run with the
+shipped minimum confidence 0.8 (the same build family; not recorded either). The Tango
+runs that failed an earlier first attempt (attenuation 0.85, floor 0.15, minimum confidence 0.8: two Tango
+tracks, `Albums-Step_By_Step-05` and `Albums-StrictlyDancing_Tango-05`) were overwritten by `gate2.sh` into
+`f_some` and are not kept as a run; the sweeps `s2` and `s4` show the same floor failing. `f_some` and `g2` make the
+same chart (equal `chart_fnv` for 864 of 864 tracks).
+
+The shipped point is the strongest no-drum gain of those that pass the gate; `g3` (0.85 / 0.4) also passes
+and gains as little as `g1`, so with a floor of 0.4 the attenuation does not matter, and with 0.3 the
+attenuation of 0.7 already keeps the weight of a track whose evidence is a coin toss above 0.3. Attenuation
+and floor were chosen together; neither was swept alone. The minimum confidence of 0.8 was set from the
+reliability table (section 4.1), not from a sweep of it.
 
 `drum_clear_upper` stays 0.1176: about 88 % of the drum-tagged dev tracks measure above it, and 0.15 or 0.2
-touched more drum tracks for a small gain. The shipped point is the strongest of the grid that passes the
-gate; the two Tango tracks that fail at floors 0.1 and 0.15 (`StrictlyDancing_Tango-05`,
-`Step_By_Step-05`) are the noisy-label tracks of section 2, and the report does not claim they have drums.
+touched more drum tracks for a small gain (`s2` and `s3`, with floors that fail the gate, so the effect of 0.15
+alone was not separated). The two Tango tracks that fail at low floors are tracks the model calls drumless (section 2); the report
+does not claim whether they have drums.
+
+A side effect of the confidence: the head's confidence is `max(p, 1 - p)`, so even a track the head thinks
+has a kit (`p` of no kit = 0.2, confidence 0.8, just accepted) has its weight lowered in the ambiguous band
+by `0.7 * 0.8 * 0.2 = 11 %`. That is what moved the dev Ballroom Tango cell from a mean weight of 1.000 to
+0.912 (section 8): no phantom-event gain, only a small loss in a cell the labels say has drums.
 
 ## 6. Tier 2 quantisation (decides `TIER2_QUANTIZATION_VERIFIED`)
 
@@ -208,13 +257,22 @@ corpora (52 GTZAN, 40 Ballroom, 4 corpus, 2 ASAP, 2 SMD; `dump_semantic_tone --m
 | worst `rune_61` relative change | 3.5e-7 |
 | worst tag probability change | 5.4e-7 |
 | worst tone change | 2.1e-7 |
+| priors not bit-identical (`quant_dev100.jsonl`, `prior_exactly_equal` false) | 99 of 100, all inside 1e-4 (largest tag probability change 5.4e-7) |
 
 `database/tests/semantic_prior.rs::tier2_decimal_quantisation_keeps_thresholded_predictions` repeats it
 through real SQLite (`media_analysis` written and read by `complete_rune_61`) on 40 dev tracks when the
 weights are there (`SEMANTIC_TONE_MODEL_PATH`, or the Git LFS file) and the eval data are (`RUNE_EVAL_DATA`,
 `SEMANTIC_TONE_QUANT_TRACKS`); it fails if the switch is on and the check does not hold, and skips without
-them. `TIER2_QUANTIZATION_VERIFIED = true`. A probability that sits within 1e-6 of 0.05 can still flip a
-tag: none of the 100 did.
+them: a checkout without the Git LFS weights does not re-check it. The offline `quant` mode also compares
+what the analysis would believe (`sanitize` with `prior_min_conf`), so a head crossing 0.8 between the two
+is a difference however small. `TIER2_QUANTIZATION_VERIFIED = true` records this fact only. A probability
+that sits within 1e-6 of 0.05 can still flip a tag: none of the 100 did.
+
+**Tier 2 is off at runtime: `TIER2_RUNTIME_ENABLED = false`.** The app scan writes only `fallback_61d`
+rows, so Tier 2 would apply to nearly every track, at +100 % CPU and 4 to 6 times the peak memory (section 7),
+and its prediction is not stored. Turning it on needs a background write of the `full_285d` row (then it is
+Tier 1) or a decode shared with the scan. Tier 2 also needs the model to be the calibrated one
+(`CALIBRATED_MODEL_SHA256`, as Tier 1 does).
 
 ## 7. Cost (release build, one thread, `/usr/bin/time -l`, 60 dev tracks spread over the corpora, 3057 s of audio)
 
@@ -228,10 +286,26 @@ tag: none of the 100 did.
 | the three longest dev tracks (about 12 min each), no prior / Tier 1 / Tier 2 | RSS 60 / 60 / 347 MB |
 
 Tier 1 meets the "backend cost at most +2 %" condition. Tier 2 does not: it costs as much CPU again as the
-chart analysis itself, and several times the memory, once per track without a cached row. The Tier 1 row
-lookup was not timed as a SQL query (the cost measured is the JSON parse of the stored row plus the analysis;
-the query is one indexed lookup by `file_id`). The `eval` column `cpu_per_minute` is not a measure of this:
-runs differ by 20 % from machine load alone.
+chart analysis itself, and 4 to 6 times the memory (171 MB on the sample, 347 MB on 12 min tracks), once per
+track without a cached row, and it is off at runtime (section 6).
+
+**Tier 1 end to end, through SQLite** (`dump_semantic_tone --mode bench --bench e2e-tier1 --reps 3`, log
+`/Volumes/SSD2T2/tmp/viz-arch/p3b/perf_e2e_tier1.log`, same 60 tracks, release build). The 60 `full_285d`
+rows are written into an in-memory SQLite library through `upsert_semantic_tone_prediction` (the model SHA of
+the calibration), and per track the real `resolve_semantic_prior` (indexed query, row parse, prior) and
+`analyze_file_with_prior` are timed against the pure analysis, one after the other, the order alternating, 3
+repetitions; every resolution is checked to be Tier 1 with a prior. The example exits non-zero above 2 %.
+
+| measure | result |
+|---|---|
+| pure analysis, 180 runs | 74.80 s |
+| Tier 1 (resolution + analysis with the prior), 180 runs | 74.89 s |
+| **overhead** | **+0.11 %** (budget 2 %, exit code 0) |
+| resolution alone (SQL query + parse), 180 runs | 22.8 ms total, 0.13 ms per track |
+| process peak RSS | 51 MB |
+
+The earlier bench (`--bench tier1`, 24.82 s against 24.87 s) skipped the SQL query; the two agree. The `eval` column
+`cpu_per_minute` is not a measure of this: runs differ by 20 % from machine load alone.
 
 ## 8. Dev gate of the final configuration (864 dev, `--split dev`)
 
@@ -316,9 +390,9 @@ run was byte-identical to the base, section 8). Priors come from `dump_semantic_
 | ballroom/Rumba-Misc | `Media-103911.wav` | 3.71 / 2.71 / 1.45 | 1.23 / 1.38 / 0.98 (33 % / 51 % / 68 %) | 0.391 |
 
 The model says no kit with probability 0.93 (`genre:classical` 0.83, piano 0.64, acousticness 0.79); the track
-measures inside the ambiguous band. It is the same case as the noisy Ballroom labels of section 2: the
-label is `yes` (the cell is tagged with drums), and the recording may well have none, but the gate takes
-the label as given. The prior cost this one track more than half of its low events. The other tracks that lost
+measures inside the ambiguous band. The label is `yes` (the cell is tagged with drums). Either the label is
+wrong or the model is: nobody listened to this track for this report, so the FAIL is not put down to label
+noise. The gate takes the label as given, and the prior cost this one track more than half of its low events. The other tracks that lost
 events (7 Waltz, 1 Viennese Waltz, 1 GTZAN country, 1 GTZAN jazz) are in cells with no drum label and do not
 decide the gate; the Waltz cells are tagged `unknown`.
 
@@ -359,20 +433,25 @@ Per cell (`*`: the bootstrap interval excludes 0; plan columns are paired differ
 
 No-drum cells gain as on dev: ASAP phantom low -2.10, mid -1.53, high -0.59; SMD -1.55, -1.09, -0.44 with the
 harmonic onset F +0.057; GTZAN classical -1.25, -0.64, -0.55 (all `*`). Drum cells: beat F is unchanged
-everywhere; the only drum cell with a loss that is not noise is Ballroom Tango (phantom -0.47 / -0.54 / -0.28,
-no interval excludes 0).
+everywhere; the one drum cell whose weight moves visibly is Ballroom Tango (mean weight 0.972 to 0.922, 6 of 36 tracks
+changed, phantom -0.47 / -0.54 / -0.28, no interval excludes 0), for the reason given at the end of section 5.
+Two drum cells have too few paired tracks to be gated: Rumba-American (n = 2) and corpus rubato (n = 2, a
+no-drum cell).
 
 ## 10. Limitations
 
 - Training-corpus overlap is `unknown`; the numbers are not a claim of generalisation to other music.
-- Drum labels come from the cell, not from listening. `no` is classical or piano only; `yes` is noisy in the
-  Ballroom Tango and Waltz cells. The 888-test failure is such a track, and also shows the labels cannot
-  settle the cases near the gate.
+- Drum labels come from the cell, not from listening. `no` is classical or piano only; `yes` may be wrong in the
+  Ballroom Tango and Rumba cells for tracks the model calls drumless. The 888-test failure is such a track:
+  whether its label or the model is wrong is not known, and the labels cannot settle the cases near the gate.
 - GTZAN has no reliable group; its folds are pseudo-groups.
 - Parameters are chosen on dev with the hard gate; only the head coefficients are cross-validated.
 - The no-drum evidence is classical/piano-shaped. Drumless pop, ambient and a-cappella music have no label in
   any split, so the benefit for them is not measured; the head may also lower the drum weight of an
   acoustic recording with a soft kit (the 888-test track).
-- Tier 2 costs +100 % CPU and 4x memory (section 7); only Tier 1 meets the +2 % bound.
+- Tier 2 costs +100 % CPU and 4 to 6 times the memory (section 7), is not stored, and is off at runtime
+  (`TIER2_RUNTIME_ENABLED = false`); only Tier 1 meets the +2 % bound.
+- Tier 1 and Tier 2 read a row only if it is of the calibrated model (`CALIBRATED_MODEL_SHA256`); another
+  model with the same vocabulary gets no prior.
 - Only the `acoustic_solo` head is on. `prior_w_instrumental`, the tempo and beatless parameters stay class E
   and inert.

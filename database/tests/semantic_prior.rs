@@ -7,11 +7,11 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 use chart_analyzer::{PriorValue, SemanticPrior};
 use database::actions::semantic_prior::{
-    PRIOR_RUNTIME_ENABLED, PriorTier, TIER2_QUANTIZATION_VERIFIED, complete_rune_61,
-    resolve_semantic_prior, resolve_semantic_prior_with, semantic_prior_key,
+    PRIOR_RUNTIME_ENABLED, PriorTier, TIER2_QUANTIZATION_VERIFIED, TIER2_RUNTIME_ENABLED,
+    complete_rune_61, resolve_semantic_prior, resolve_semantic_prior_with, semantic_prior_key,
 };
 use database::actions::semantic_tone::{
-    ExtractionMode, SemanticToneFilePrediction, assemble_285_from_extract,
+    CALIBRATED_MODEL_SHA256, ExtractionMode, SemanticToneFilePrediction, assemble_285_from_extract,
     default_vocab_fingerprint, list_files_pending_semantic_tone,
     load_current_semantic_tone_records, logits_to_thresholded_probs, prediction_from_student,
     semantic_prior_from_json, semantic_prior_from_prediction, semantic_prior_from_probs,
@@ -32,7 +32,8 @@ use semantic_tone::{
 use seq_macro::seq;
 use uuid::Uuid;
 
-const MODEL: &str = "test-model-sha";
+/// The model the prior calibration was fitted on: only its rows are read as priors.
+const MODEL: &str = CALIBRATED_MODEL_SHA256;
 
 async fn setup() -> Result<DatabaseConnection> {
     let db = Database::connect("sqlite::memory:").await?;
@@ -521,7 +522,9 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
     assert_eq!(on.prior_key, r.prior_key);
     let off = resolve_semantic_prior_with(&db, &fsio, &full, path, false).await?;
     assert!(off.prior.is_none() && off.prior_key == "t3|hash-1|50001");
-    // The key moves when the row is upgraded to another model: a retained chart is then stale.
+    // A row of another model with the same vocabulary is not read: the calibration was fitted on one
+    // model. Tier 2 is off at runtime, so the file has no prior and keeps its content key.
+    const { assert!(!TIER2_RUNTIME_ENABLED && TIER2_QUANTIZATION_VERIFIED) };
     upsert_semantic_tone_prediction(
         &db,
         full.id,
@@ -535,7 +538,25 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
     )
     .await?;
     let r2 = resolve_semantic_prior_with(&db, &fsio, &full, path, true).await?;
-    assert_ne!(r2.prior_key, r.prior_key);
+    assert_eq!(r2.tier, PriorTier::PureDsp);
+    assert!(r2.prior.is_none());
+    assert_eq!(r2.prior_key, "t3|hash-1|50001");
+    // The calibrated model's run replaces it, and then the row is read again.
+    upsert_semantic_tone_prediction(
+        &db,
+        full.id,
+        "hash-1",
+        50_001,
+        &full.source_uuid,
+        MODEL,
+        default_vocab_fingerprint(),
+        ExtractionMode::Full285d,
+        &prediction(0.0, &tags),
+    )
+    .await?;
+    let r3 = resolve_semantic_prior_with(&db, &fsio, &full, path, true).await?;
+    assert_eq!(r3.tier, PriorTier::Cached285d);
+    assert_eq!(r3.prior_key, r.prior_key);
     Ok(())
 }
 

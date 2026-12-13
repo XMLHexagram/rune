@@ -146,6 +146,11 @@ pub fn default_vocab_fingerprint() -> &'static str {
     static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     FINGERPRINT.get_or_init(|| vocab_fingerprint(default_vocab()))
 }
+/// The model the calibration of `semantic_prior_from_probs` was fitted on (phase 3b): the SHA-256 of
+/// `semantic_tone_285d_fp16.bin`, the same as the embedded default in `semantic-tone`. A row made by
+/// another model with the same vocabulary does not carry the meaning the coefficients assume.
+pub const CALIBRATED_MODEL_SHA256: &str =
+    "5bd74a8b3148c5cb6f4cfb1a7e203f8fb65d7e07a705dc3fff80fa073061cdd0";
 /// The version of the calibration of `semantic_prior_from_probs` (in the prior key).
 pub const PRIOR_CALIBRATION_VERSION: &str = "p3b-solo-1";
 

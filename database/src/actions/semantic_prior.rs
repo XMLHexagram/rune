@@ -15,26 +15,35 @@ use seq_macro::seq;
 
 use crate::actions::analysis::current_analysis_condition;
 use crate::actions::semantic_tone::{
-    ExtractionMode, PRIOR_CALIBRATION_VERSION, current_semantic_tone_condition,
-    decode_and_predict_285, default_vocab_fingerprint, resolve_default_model,
-    semantic_prior_from_json, semantic_prior_from_prediction,
+    CALIBRATED_MODEL_SHA256, ExtractionMode, PRIOR_CALIBRATION_VERSION,
+    current_semantic_tone_condition, decode_and_predict_285, default_vocab_fingerprint,
+    resolve_default_model, semantic_prior_from_json, semantic_prior_from_prediction,
 };
 use crate::entities::{media_analysis, media_analysis_semantic_tone, media_files};
 
-/// Whether Tier 2 (a 285-D prediction made on the fly from the stored `rune_61` row) may be used.
-/// Phase 3b measured it on real audio: stored `Decimal` values change no thresholded tag set and no
-/// prior (`tier2_decimal_quantisation_keeps_thresholded_predictions` checks it again where the
-/// weights are there, they are Git LFS and not in every checkout, and fails if this is `true` and
-/// the check does). Tier 2 costs about as much CPU again as the chart analysis itself, and its peak
-/// memory is several times higher (`chart-analyzer/P3-PRIOR-EVAL.md`).
+/// Whether the quantisation of Tier 2 (a 285-D prediction made from the stored `rune_61` row, whose
+/// values went through `Decimal`) is shown to change nothing. Phase 3b measured it on real audio: no
+/// thresholded tag set and no prior changed on 100 dev tracks (offline) and 40 tracks through SQLite
+/// (`tier2_decimal_quantisation_keeps_thresholded_predictions`). That test needs the model weights
+/// (Git LFS) and the eval audio; a checkout without them skips it, so CI without LFS does not
+/// re-check this. This records a fact; it does not turn Tier 2 on, see [`TIER2_RUNTIME_ENABLED`].
 pub const TIER2_QUANTIZATION_VERIFIED: bool = true;
 
-/// Whether the runtime resolver reads semantic priors at all. Phase 3b turned it on: on the 864-dev
-/// split the combined `None`/`Some` protocol passes the zero-regression gates (no drum-tagged track
-/// loses events, no byte changes with no prior), the no-drum cells gain and the backend cost is
-/// under 2 % (`chart-analyzer/P3-PRIOR-EVAL.md`). While it is `false`, [`resolve_semantic_prior`]
-/// returns the pure signal analysis (still keyed by the file's content). The tiers themselves are
-/// tested through [`resolve_semantic_prior_with`].
+/// Whether the runtime resolver may use Tier 2. It is **off**: the app scan writes only
+/// `fallback_61d` rows, so Tier 2 would apply to nearly every track, at about twice the CPU of the
+/// chart analysis and 4 to 6 times its peak memory (up to 347 MB on a 12 min track), and its result is
+/// not stored. Neither fits the +2 % backend budget. Turning it on needs the 285-D row to be written
+/// in the background (then it is Tier 1) or the decode to be shared with the scan
+/// (`chart-analyzer/P3-PRIOR-EVAL.md`, sections 6 and 7).
+pub const TIER2_RUNTIME_ENABLED: bool = false;
+
+/// Whether the runtime resolver reads semantic priors at all. On the 864-dev split the `None`
+/// protocol is byte-identical to the base and the `Some` protocol has no drum-cell regression, the
+/// no-drum cells gain, and the Tier 1 cost is within +2 % (an end-to-end SQLite measurement,
+/// `P3-PRIOR-EVAL.md`, section 7). That budget holds for Tier 1 only. The 888-test split has one
+/// drum-tagged track that fails the event-keeping gate (section 9), so this switch is the owner's
+/// call. While it is `false`, [`resolve_semantic_prior`] returns the pure signal analysis (still
+/// keyed by the file's content). The tiers are tested through [`resolve_semantic_prior_with`].
 pub const PRIOR_RUNTIME_ENABLED: bool = true;
 
 /// Which way a prior was resolved.
@@ -131,7 +140,7 @@ pub fn complete_rune_61(m: &media_analysis::Model) -> Option<[f32; 61]> {
 ///
 /// 1. A current `full_285d` row of this content (its `source_hash`/`source_size` are the file's
 ///    `content_hash`/`content_size`): the prior of the row, no audio decoded.
-/// 2. Only when [`TIER2_QUANTIZATION_VERIFIED`]: a complete, current `media_analysis` row, the
+/// 2. Only when [`TIER2_QUANTIZATION_VERIFIED`] and [`TIER2_RUNTIME_ENABLED`]: a complete, current `media_analysis` row, the
 ///    default model and a file to decode: a 285-D prediction made now from the stored 61-D summary.
 /// 3. Anything else, `None`: the pure signal analysis.
 ///
@@ -148,13 +157,27 @@ pub async fn resolve_semantic_prior(
 }
 
 /// [`resolve_semantic_prior`] with the switch given: `enabled == false` is the pure signal
-/// analysis keyed by the file's content.
+/// analysis keyed by the file's content. Tier 2 follows [`TIER2_RUNTIME_ENABLED`].
 pub async fn resolve_semantic_prior_with(
     db: &impl ConnectionTrait,
     fsio: &FsIo,
     file: &media_files::Model,
     audio_path: &Path,
     enabled: bool,
+) -> Result<ResolvedSemanticPrior> {
+    resolve_semantic_prior_with_tiers(db, fsio, file, audio_path, enabled, TIER2_RUNTIME_ENABLED)
+        .await
+}
+
+/// [`resolve_semantic_prior_with`] with the Tier 2 switch given as well (for tests of Tier 2, which
+/// is off at runtime). Tier 2 also needs [`TIER2_QUANTIZATION_VERIFIED`].
+pub async fn resolve_semantic_prior_with_tiers(
+    db: &impl ConnectionTrait,
+    fsio: &FsIo,
+    file: &media_files::Model,
+    audio_path: &Path,
+    enabled: bool,
+    tier2_enabled: bool,
 ) -> Result<ResolvedSemanticPrior> {
     let (Some(content_hash), Some(content_size)) = (&file.content_hash, file.content_size) else {
         return Ok(ResolvedSemanticPrior::pure_dsp());
@@ -182,6 +205,8 @@ pub async fn resolve_semantic_prior_with(
         // A row of another vocabulary (a sidecar beside a custom model) is not read: its tag names
         // do not mean what the default calibration's do.
         && row.vocab_version == default_vocab_fingerprint()
+        // ... and neither is a row of another model: the calibration was fitted on one.
+        && row.model_sha256 == CALIBRATED_MODEL_SHA256
     {
         let prior = semantic_prior_from_json(&row.tags_json, &row.tones_json);
         if prior == SemanticPrior::default() {
@@ -202,13 +227,13 @@ pub async fn resolve_semantic_prior_with(
     }
 
     // Tier 2.
-    if !TIER2_QUANTIZATION_VERIFIED {
+    if !(TIER2_QUANTIZATION_VERIFIED && tier2_enabled) {
         return Ok(dsp());
     }
     let Some(model) = resolve_default_model() else {
         return Ok(dsp());
     };
-    if model.input_dim == 187 {
+    if model.input_dim != 285 || model.sha256 != CALIBRATED_MODEL_SHA256 {
         return Ok(dsp());
     }
     let analysis_row = media_analysis::Entity::find()
