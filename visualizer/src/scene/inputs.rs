@@ -398,6 +398,80 @@ mod tests {
     use super::*;
     use crate::chart::trusted_rhythm;
 
+    /// A steady 7/8 at 120 quarter notes a minute as a bundle holds it (a beat every eighth note,
+    /// 0.25 s), through the chart, the rhythm the scenes get, `struct Music` and the inspector:
+    /// they all tell the same meter, tempo and beat of the bar.
+    #[test]
+    fn a_seven_eight_chart_reads_alike_in_the_scene_clock_and_the_inspector() {
+        use crate::inspect::InspectMusic;
+        use chart_analyzer::bundle::MeterSegment;
+        use chart_analyzer::chart::Beat;
+
+        let mut bundle = chart_analyzer::analyze_bundle(&[0.0; 4410]);
+        bundle.duration = 30.0;
+        // Not a silent song, which has no beat to follow.
+        bundle.curves.hop = 0.5;
+        bundle.curves.loudness = vec![0.8; 60];
+        bundle.motion.meter.beats_per_bar = 7;
+        bundle.motion.beats = (0..110)
+            .map(|k| Beat {
+                t: 1.0 + 0.25 * f64::from(k),
+                bar: i64::from(k / 7),
+                pos: i64::from(k % 7),
+                strength: 1.0,
+                confidence: 0.9,
+            })
+            .collect();
+        bundle.motion.meter_segments = vec![MeterSegment {
+            start: 0.0,
+            end: 30.0,
+            numerator: 7,
+            denominator: 8,
+            beats_per_bar: 7,
+            beat_quarter_num: 1,
+            beat_quarter_den: 2,
+            confidence: 0.9,
+        }];
+        let chart = crate::chart::Chart::decode(
+            &crate::chart::Chart::from_bundle(&bundle).encode().unwrap(),
+        )
+        .unwrap();
+
+        let live = Rhythm::default();
+        let mut events = EventCounter::default();
+        let dt = 1.0 / 60.0;
+        let mut previous: Option<f64> = None;
+        for frame in 0..1500 {
+            let t = 2.0 + dt * f64::from(frame);
+            let state = chart.at(t);
+            let rhythm = trusted_rhythm(live, Some(&state));
+            let m = music(
+                &rhythm,
+                Some(&state),
+                Levels::default(),
+                (t, true),
+                &mut events,
+                dt,
+            );
+            let read = InspectMusic::of(&m);
+            assert!((f64::from(m.bpm) - 120.0).abs() < 1e-3, "{t}: {}", m.bpm);
+            assert_eq!((m.meter, read.meter), (7.0, 7.0), "{t}");
+            // The beat of the bar of the grid: the beat that began at or before `t`, from 1.
+            let k = ((t - 1.0) / 0.25 + 1e-9).floor() as i64;
+            let into = (t - 1.0) / 0.25 - k as f64;
+            if (1e-4..1.0 - 1e-4).contains(&into) {
+                assert_eq!(i64::from(read.beat_in_bar), k % 7 + 1, "{t}");
+                assert_eq!(i64::from(read.bar), k / 7, "{t}");
+            }
+            assert!((1..=7).contains(&read.beat_in_bar), "{t}");
+            // The scene's beat is in quarter notes: 2 a second.
+            if let Some(before) = previous {
+                assert!(((state.beat - before) / dt - 2.0).abs() < 1e-6, "{t}");
+            }
+            previous = Some(state.beat);
+        }
+    }
+
     #[test]
     fn the_wall_clock_counts_the_time_between_frames_and_caps_a_long_pause() {
         let start = Instant::now();

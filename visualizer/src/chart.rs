@@ -136,6 +136,66 @@ pub struct Chart {
     /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
     /// not measured.
     lra: f64,
+    /// The meters the song passes through, in order and with no gap (version 3 of the feed
+    /// layout; a chart of an older version has one segment of quarter-note beats).
+    meter_segments: Vec<MeterSeg>,
+    /// The quarter notes before each beat, from the first (see [`Chart::finish`]); not in the
+    /// feed layout, made again by whoever makes or decodes the chart.
+    #[serde(skip)]
+    quarter_pos: Vec<f64>,
+}
+
+/// A stretch of the song in one meter, as `chart_analyzer::bundle::MeterSegment` has it but for
+/// the note values the scenes do not read. Segments are half open, `[start, end)` (the last
+/// closed), and each beat belongs to the segment its time is in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct MeterSeg {
+    start: f64,
+    end: f64,
+    /// How many beats a bar of the segment has, 2 to 7.
+    beats_per_bar: u32,
+    /// How long one beat of the segment is in quarter notes, as a ratio: 1/1 for a quarter-note
+    /// beat, 1/2 for the eighth-note beat of 5/8 and 7/8, 3/2 for the dotted-quarter beat of 6/8,
+    /// 9/8 and 12/8.
+    beat_quarter_num: u16,
+    beat_quarter_den: u16,
+    confidence: f64,
+}
+
+impl MeterSeg {
+    /// The length of one beat in quarter notes.
+    fn quarters(&self) -> f64 {
+        f64::from(self.beat_quarter_num) / f64::from(self.beat_quarter_den)
+    }
+}
+
+/// Version 2 of the feed layout (the prefix, no meter segments), frozen: [`Chart`] before the
+/// meter segments. A chart written then still decodes through it (see the byte-pinned `V2_CHART`
+/// of the tests).
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct ChartV2 {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    /// The sections as the director learns them ahead (`ChartState::song`), made once.
+    song: Arc<[SongSection]>,
+    /// `(time, strength)` per stream, in the order of [`STREAMS`].
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: Curves,
+    song_feel: f64,
+    /// How sure the analysis is of the tempo, 0 to 1.
+    tempo_confidence: f64,
+    /// The scene's motion speed is `bpm * 2^motion_octave` (see `Tempo::motion_octave` of the
+    /// analyzer); 0 where the grid and the motion are the same.
+    motion_octave: i32,
+    /// How much the song sounds like it has drums, 0 to 1; 1 where it was not measured.
+    drum_weight: f64,
+    /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
+    /// not measured.
+    lra: f64,
 }
 
 /// The magic that opens a feed chart of version 2 and later. 0xFF is never the first byte of a
@@ -143,7 +203,7 @@ pub struct Chart {
 /// mistaken, and an old decoder fails on a new chart at once.
 const MAGIC: [u8; 4] = *b"\xFFRCH";
 /// The version of the feed layout [`Chart::encode`] writes, the byte after [`MAGIC`].
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 /// The motion octave a decoded chart may hold; the analyzer writes -1, 0 or 1.
 const MOTION_OCTAVE_MAX: i32 = 3;
 
@@ -225,7 +285,35 @@ impl From<ChartV1> for Chart {
             motion_octave: 0,
             drum_weight: 1.0,
             lra: 0.0,
+            meter_segments: vec![],
+            quarter_pos: vec![],
         }
+        .finish()
+    }
+}
+
+impl From<ChartV2> for Chart {
+    /// A version 2 chart reads as one meter all through, of quarter-note beats and as many beats
+    /// to the bar as it said: what the song was drawn with then.
+    fn from(v2: ChartV2) -> Self {
+        Self {
+            beats: v2.beats,
+            beats_per_bar: v2.beats_per_bar,
+            meter_confidence: v2.meter_confidence,
+            sections: v2.sections,
+            song: v2.song,
+            streams: v2.streams,
+            lead: v2.lead,
+            curves: v2.curves,
+            song_feel: v2.song_feel,
+            tempo_confidence: v2.tempo_confidence,
+            motion_octave: v2.motion_octave,
+            drum_weight: v2.drum_weight,
+            lra: v2.lra,
+            meter_segments: vec![],
+            quarter_pos: vec![],
+        }
+        .finish()
     }
 }
 
@@ -266,14 +354,16 @@ pub struct LatestOnset {
 /// The chart at one moment, for the scenes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartState {
-    /// Tempo over the beats around now; 0 without beats.
+    /// Tempo in quarter notes a minute over the beats around now; 0 without beats.
     pub bpm: f64,
-    /// Beats since the first one, with the phase as the fraction. Grows linearly between beats
-    /// and is extrapolated before the first and after the last.
+    /// Quarter notes since the first beat, with the phase as the fraction (a beat of 7/8 is half
+    /// a quarter note, one of 9/8 three halves). Grows linearly between beats and is
+    /// extrapolated before the first and after the last.
     pub beat: f64,
     pub beat_confidence: f64,
     /// Bars since the first, with the phase within the bar as the fraction.
     pub bar: f64,
+    /// How many beats the bar has at this beat (the meter segment's).
     pub beats_per_bar: f64,
     pub meter_confidence: f64,
     /// Index of the section, its label (0 for "A") and how many earlier sections had the label.
@@ -331,7 +421,7 @@ pub struct ChartState {
 }
 
 impl Chart {
-    /// Encode a completed analysis for the renderer feed: the version 2 layout, which opens with
+    /// Encode a completed analysis for the renderer feed: the version 3 layout, which opens with
     /// [`MAGIC`] and [`VERSION`].
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
         let mut bytes = MAGIC.to_vec();
@@ -340,9 +430,10 @@ impl Chart {
         Ok(bytes)
     }
 
-    /// Decode a chart supplied by the renderer feed: version 2 (with the prefix), or version 1
-    /// (without), which reads with the defaults of what it lacks. A prefix with another version
-    /// is an error.
+    /// Decode a chart supplied by the renderer feed: version 3 (with the prefix), version 2 (with
+    /// it, without meter segments) or version 1 (without it), which read with the defaults of
+    /// what they lack. A prefix with another version is an error, and so is a chart whose meter
+    /// segments cannot be used: the scenes divide by them.
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
         let chart = if bytes.first() == Some(&MAGIC[0]) {
             let body = bytes
@@ -351,8 +442,18 @@ impl Chart {
             let (&version, body) = body
                 .split_first()
                 .ok_or_else(|| anyhow::anyhow!("chart has no version"))?;
-            anyhow::ensure!(version == VERSION, "chart has unknown version {version}");
-            decode_whole::<Self>(body)?
+            match version {
+                3 => {
+                    let chart = decode_whole::<Self>(body)?;
+                    anyhow::ensure!(
+                        valid_segments(&chart.meter_segments),
+                        "chart has invalid meter segments"
+                    );
+                    chart.finish()
+                }
+                2 => decode_whole::<ChartV2>(body)?.into(),
+                _ => anyhow::bail!("chart has unknown version {version}"),
+            }
         } else {
             decode_whole::<ChartV1>(bytes)?.into()
         };
@@ -461,7 +562,79 @@ impl Chart {
             motion_octave: chart.tempo.motion_octave,
             drum_weight: chart.drum_weight,
             lra: chart.lra,
+            meter_segments: vec![],
+            quarter_pos: vec![],
         }
+        .finish()
+    }
+
+    /// The chart of an analysis bundle, with the meter segments of its beats: what a song in an
+    /// odd or changing meter needs for a tempo, a beat clock and a bar that hold across it. A
+    /// bundle whose segments cannot be used reads as one meter of quarter-note beats, as
+    /// [`Chart::from_analysis`] does.
+    pub fn from_bundle(bundle: &chart_analyzer::AnalysisBundle) -> Self {
+        let mut chart = Self::from_analysis(bundle.to_chart());
+        let segments: Vec<MeterSeg> = bundle
+            .motion
+            .meter_segments
+            .iter()
+            .map(|s| MeterSeg {
+                start: s.start,
+                end: s.end,
+                beats_per_bar: s.beats_per_bar,
+                beat_quarter_num: s.beat_quarter_num,
+                beat_quarter_den: s.beat_quarter_den,
+                confidence: s.confidence,
+            })
+            .collect();
+        if valid_segments(&segments) {
+            chart.meter_segments = segments;
+            chart = chart.finish();
+        }
+        chart
+    }
+
+    /// The chart with what is made from the rest of it: one meter of quarter-note beats if it has
+    /// no meter segments, and the quarter notes before each beat. Every way to a chart ends here.
+    fn finish(mut self) -> Self {
+        if self.meter_segments.is_empty() {
+            let end = self
+                .beats
+                .last()
+                .map_or(0.0, |b| b.t)
+                .max(self.length())
+                .max(0.0);
+            self.meter_segments = vec![MeterSeg {
+                start: 0.0,
+                end: if end.is_finite() { end } else { 0.0 },
+                // The analyzer's meters are 2 to 7 beats to the bar.
+                beats_per_bar: self.beats_per_bar.round().clamp(2.0, 7.0) as u32,
+                beat_quarter_num: 1,
+                beat_quarter_den: 1,
+                confidence: if self.meter_confidence.is_finite() {
+                    self.meter_confidence.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+            }];
+        }
+        let mut quarters = 0.0;
+        self.quarter_pos = Vec::with_capacity(self.beats.len());
+        for beat in &self.beats {
+            self.quarter_pos.push(quarters);
+            quarters += self.meter_at(beat.t).quarters();
+        }
+        self
+    }
+
+    /// The meter segment that owns song time `t`: the last that starts at or before it, the first
+    /// for a time before the song. There is always one.
+    fn meter_at(&self, t: f64) -> &MeterSeg {
+        let i = self
+            .meter_segments
+            .partition_point(|s| s.start <= t)
+            .saturating_sub(1);
+        &self.meter_segments[i]
     }
 
     /// The sections of the song, for a readout.
@@ -574,9 +747,14 @@ impl Chart {
         state
     }
 
+    /// The beat clock, the tempo, the bar and the beats to the bar at `t`. The beat is counted in
+    /// quarter notes (a beat adds its own length, so a steady 7/8 at 120 quarter notes a minute
+    /// runs at 2 a second), the tempo is the quarter notes over the time they took, and the bar
+    /// and the beats to it are the grid of the segment the beat is in.
     fn beats_at(&self, t: f64, state: &mut ChartState) {
         let beats = &self.beats;
         if beats.len() < 2 {
+            state.beats_per_bar = f64::from(self.meter_at(t).beats_per_bar);
             return;
         }
         // The beat at or before `t`, or the first one; the next one bounds the phase.
@@ -585,13 +763,16 @@ impl Chart {
             .saturating_sub(1)
             .min(beats.len() - 2);
         let (a, b) = (&beats[i], &beats[i + 1]);
+        let seg = self.meter_at(a.t);
         let phase = (t - a.t) / (b.t - a.t).max(1e-3);
-        state.beat = i as f64 + phase;
+        state.beat = self.quarter_pos[i] + phase * seg.quarters();
         // Tempo over up to 8 beats around now.
         let (lo, hi) = (i.saturating_sub(4), (i + 4).min(beats.len() - 1));
-        state.bpm = 60.0 * (hi - lo) as f64 / (beats[hi].t - beats[lo].t).max(1e-3);
+        state.bpm = 60.0 * (self.quarter_pos[hi] - self.quarter_pos[lo])
+            / (beats[hi].t - beats[lo].t).max(1e-3);
         state.beat_confidence = a.confidence;
-        state.bar = a.bar as f64 + (a.pos as f64 + phase) / self.beats_per_bar;
+        state.beats_per_bar = f64::from(seg.beats_per_bar);
+        state.bar = a.bar as f64 + (a.pos as f64 + phase) / state.beats_per_bar;
     }
 
     fn section_at(&self, t: f64, state: &mut ChartState) {
@@ -645,6 +826,23 @@ fn ranked(mut sections: Vec<Section>) -> Vec<Section> {
         s.rank = (below + 0.5 * same) / total;
     }
     sections
+}
+
+/// Whether `segments` can be used: some, each of 2 to 7 beats to the bar and a beat of a length
+/// in quarter notes, finite and in order with no gap between them, so that every beat has one.
+fn valid_segments(segments: &[MeterSeg]) -> bool {
+    !segments.is_empty()
+        && segments.iter().enumerate().all(|(i, s)| {
+            s.start.is_finite()
+                && s.end.is_finite()
+                && s.end >= s.start
+                && (0.0..=1.0).contains(&s.confidence)
+                && (2..=7).contains(&s.beats_per_bar)
+                && s.beat_quarter_num > 0
+                && s.beat_quarter_den > 0
+                && i.checked_sub(1)
+                    .is_none_or(|j| s.start == segments[j].end && s.start > segments[j].start)
+        })
 }
 
 /// Decodes `T` from the whole of `bytes`.
@@ -1281,21 +1479,33 @@ mod tests {
 
     #[test]
     fn the_version_2_layout_is_pinned_byte_by_byte() {
+        // The frozen `ChartV2` writes the same bytes it reads, and `Chart` reads them as one
+        // meter of quarter-note beats.
         let bytes = from_hex(V2_CHART);
-        assert_eq!(chart().encode().unwrap(), bytes);
+        let v2: ChartV2 = decode_whole(&bytes[MAGIC.len() + 1..]).unwrap();
+        let mut again = MAGIC.to_vec();
+        again.push(2);
+        again.extend(bincode_serde::encode_to_vec(&v2, config::standard()).unwrap());
+        assert_eq!(again, bytes);
         let back = Chart::decode(&bytes).unwrap();
-        assert_eq!(back.encode().unwrap(), bytes);
         assert_eq!(back.at(1.75), chart().at(1.75));
+        assert_eq!(back.meter_segments.len(), 1);
+        let seg = back.meter_segments[0];
+        assert_eq!((seg.beats_per_bar, seg.quarters()), (4, 1.0));
+        // Every beat is a quarter note: the beat clock is the beat count, as it was.
+        assert_eq!(back.quarter_pos, [0.0, 1.0, 2.0, 3.0, 4.0]);
+        // It is the same chart as `chart()` but for the segments the version 3 layout writes.
+        assert_eq!(back.encode().unwrap(), chart().encode().unwrap());
     }
 
     #[test]
-    fn a_chart_of_version_2_round_trips_with_its_prefix() {
+    fn a_chart_of_version_3_round_trips_with_its_prefix() {
         let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
         json["tempo"]["motion_octave"] = 1.into();
         json["drum_weight"] = 0.25.into();
         let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
         let bytes = chart.encode().unwrap();
-        assert_eq!(&bytes[..5], b"\xFFRCH\x02");
+        assert_eq!(&bytes[..5], b"\xFFRCH\x03");
         let back = Chart::decode(&bytes).unwrap();
         assert_eq!(back.encode().unwrap(), bytes);
         let state = back.at(1.75);
@@ -1304,15 +1514,180 @@ mod tests {
         assert_eq!(state.tempo_confidence, 0.9);
     }
 
+    /// `changing()` as the version 3 layout writes it, pinned byte by byte: a bar of 4/4 and then
+    /// 7/8. A change to `MeterSeg` (or to a field of `Chart`) changes these bytes and needs a
+    /// version bump with a frozen copy of this layout, as `ChartV2` is.
+    const V3_CHART: &str = concat!(
+        "ff524348030c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f",
+        "9a9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000",
+        "f03f9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f0000000000001640020200000000",
+        "0000f03f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a4002060000",
+        "00000000f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a",
+        "000000000000f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f0000000000002140",
+        "0400000000000000f03f9a9999999999e93f0000000000001040666666666666e63f02000000000000000000000000000020",
+        "400000000000000000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f000000000000204000",
+        "00000000003440000000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f020000",
+        "0000000000410000803e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000",
+        "000000e03f0000010000000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f",
+        "000000000000204000000000000034400000000000000000000000000000e03f030000000000000000000000000000f03f00",
+        "0000000000e03f01000000000000000001000000000000000001000000000000000002000000000000104000000000000018",
+        "40000000000000000000001440cdccccccccccec3f00000000000000f03f0000000000000000020000000000000000000000",
+        "0000001440040101000000000000e83f00000000000014400000000000003440070102000000000000e83f",
+    );
+
+    /// The four beats of a bar of 4/4 and the beats of 7/8 that come after it, with the segments
+    /// of the two.
+    fn changing() -> Chart {
+        let mut chart = chart();
+        let beat = |t: f64, bar: i64, pos: i64| Beat {
+            t,
+            bar,
+            pos,
+            strength: 1.0,
+            confidence: 0.8,
+        };
+        chart.beats = vec![
+            beat(1.0, 0, 0),
+            beat(2.0, 0, 1),
+            beat(3.0, 0, 2),
+            beat(4.0, 0, 3),
+            beat(5.0, 1, 0),
+            beat(5.5, 1, 1),
+            beat(6.0, 1, 2),
+            beat(6.5, 1, 3),
+            beat(7.0, 1, 4),
+            beat(7.5, 1, 5),
+            beat(8.0, 1, 6),
+            beat(8.5, 2, 0),
+        ];
+        let seg = |start, end, beats_per_bar, num, den| MeterSeg {
+            start,
+            end,
+            beats_per_bar,
+            beat_quarter_num: num,
+            beat_quarter_den: den,
+            confidence: 0.75,
+        };
+        chart.meter_segments = vec![seg(0.0, 5.0, 4, 1, 1), seg(5.0, 20.0, 7, 1, 2)];
+        chart.finish()
+    }
+
+    #[test]
+    fn the_version_3_layout_is_pinned_byte_by_byte() {
+        let bytes = from_hex(V3_CHART);
+        assert_eq!(changing().encode().unwrap(), bytes);
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.encode().unwrap(), bytes);
+        assert_eq!(back.meter_segments, changing().meter_segments);
+        assert_eq!(back.quarter_pos, changing().quarter_pos);
+        for t in [0.0, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
+            assert_eq!(back.at(t), changing().at(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_chart_of_version_3_holds_its_tempo_and_bar_across_a_change_of_meter() {
+        let chart = changing();
+        // 1 quarter a second all through, a beat of 1 quarter in 4/4 and of half a quarter in
+        // 7/8: the quarter notes before each beat.
+        assert_eq!(
+            chart.quarter_pos,
+            [0.0, 1.0, 2.0, 3.0, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5]
+        );
+        // The quarter clock is continuous across the cut and the bar is a whole one at it.
+        let (before, at, after) = (chart.at(4.999), chart.at(5.0), chart.at(5.001));
+        assert!(before.beat < at.beat && at.beat < after.beat);
+        assert!((at.beat - 4.0).abs() < 1e-9);
+        assert!((after.beat - before.beat) < 0.01);
+        assert_eq!(
+            (before.beats_per_bar, at.beats_per_bar, after.beats_per_bar),
+            (4.0, 7.0, 7.0)
+        );
+        assert!((at.bar - 1.0).abs() < 1e-9);
+        assert!(before.bar < at.bar && (1.0 - before.bar) < 0.01);
+        // The tempo is 60 quarter notes a minute before, across and after the cut, though the
+        // beats are a second apart in 4/4 and half a second in 7/8.
+        for t in [2.5, 4.5, 5.0, 5.2, 7.2] {
+            assert!((chart.at(t).bpm - 60.0).abs() < 1e-9, "{t}");
+        }
+        // The beat of a bar is read from the segment the beat is in, however far into it.
+        for t in [0.5, 4.99, 5.0, 8.4, 8.5, 8.6, 12.0] {
+            let s = chart.at(t);
+            let beat_in_bar = (s.bar.max(0.0).fract() * s.beats_per_bar) as u32 + 1;
+            assert!((1..=s.beats_per_bar as u32).contains(&beat_in_bar), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_chart_with_no_beats_has_the_meter_of_the_segment_at_hand() {
+        let mut chart = changing();
+        chart.beats.clear();
+        let chart = chart.finish();
+        assert!(chart.quarter_pos.is_empty());
+        assert_eq!(chart.at(1.0).beats_per_bar, 4.0);
+        assert_eq!(chart.at(6.0).beats_per_bar, 7.0);
+        let state = chart.at(6.0);
+        assert_eq!((state.bpm, state.beat, state.bar), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn meter_segments_that_cannot_be_used_are_refused() {
+        let good = changing();
+        let refuse = |name: &str, edit: &dyn Fn(&mut Vec<MeterSeg>)| {
+            let mut bad = good.clone();
+            edit(&mut bad.meter_segments);
+            assert!(Chart::decode(&bad.encode().unwrap()).is_err(), "{name}");
+        };
+        refuse("none", &|s| s.clear());
+        refuse("a beat of no length (den)", &|s| s[1].beat_quarter_den = 0);
+        refuse("a beat of no length (num)", &|s| s[1].beat_quarter_num = 0);
+        refuse("no beats to a bar", &|s| s[0].beats_per_bar = 0);
+        refuse("one beat to a bar", &|s| s[0].beats_per_bar = 1);
+        refuse("eight beats to a bar", &|s| s[1].beats_per_bar = 8);
+        refuse("a start that is not a number", &|s| s[0].start = f64::NAN);
+        refuse("an end that is not finite", &|s| s[1].end = f64::INFINITY);
+        refuse("a confidence that is not a number", &|s| {
+            s[1].confidence = f64::NAN
+        });
+        refuse("a confidence over 1", &|s| s[1].confidence = 1.5);
+        refuse("an end before the start", &|s| s[1].end = 4.0);
+        refuse("a gap", &|s| s[1].start = 6.0);
+        refuse("an overlap", &|s| s[1].start = 4.0);
+        refuse("out of order", &|s| s.swap(0, 1));
+        refuse("the same start twice", &|s| {
+            s[0].end = 0.0;
+            s[1].start = 0.0;
+        });
+        // Truncated and over-long payloads are errors, not panics.
+        let bytes = good.encode().unwrap();
+        for n in 0..bytes.len() {
+            let _ = Chart::decode(&bytes[..n]);
+        }
+        let mut long = bytes;
+        long.push(0);
+        assert!(Chart::decode(&long).is_err());
+        // The good one decodes.
+        assert!(Chart::decode(&good.encode().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_bundle_without_usable_segments_reads_as_quarter_note_beats() {
+        let mut bundle = chart_analyzer::analyze_bundle(&[0.0; 4410]);
+        bundle.motion.meter_segments.clear();
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.meter_segments.len(), 1);
+        assert_eq!(chart.meter_segments[0].quarters(), 1.0);
+    }
+
     #[test]
     fn an_unknown_version_or_a_bad_prefix_is_refused() {
         let mut bytes = chart().encode().unwrap();
-        bytes[4] = 3;
-        assert!(Chart::decode(&bytes).is_err());
-        bytes[4] = 1;
-        assert!(Chart::decode(&bytes).is_err());
+        for version in [0, 1, VERSION + 1, u8::MAX] {
+            bytes[4] = version;
+            assert!(Chart::decode(&bytes).is_err(), "version {version}");
+        }
         assert!(Chart::decode(b"\xFFRCH").is_err());
-        assert!(Chart::decode(b"\xFFRCX\x02").is_err());
+        assert!(Chart::decode(b"\xFFRCX\x03").is_err());
         assert!(Chart::decode(b"\xFF").is_err());
         // A motion octave out of range is refused, the extremes of `i32` among them.
         for octave in [
@@ -1696,6 +2071,49 @@ mod tests {
             .set_feed_chart(item, &chart().encode().unwrap())
             .unwrap();
         assert_eq!(visualizer.status().inputs, VisualizerInputs::None);
+    }
+
+    /// A chart of a version this build does not know (a newer one, as an older controller meets
+    /// it) is dropped: the controller has no chart for the item, and the scenes have the live
+    /// levels and onsets with no beat grid, as a stream with no chart does.
+    #[test]
+    fn a_feed_chart_of_an_unknown_version_is_dropped_and_leaves_no_beat_grid() {
+        let visualizer = Visualizer::new();
+        let item = ChartItem::LibraryTrack {
+            library_id: "library".into(),
+            track: "track".into(),
+        };
+        visualizer.set_feed_playback(Some(item.clone()), Duration::from_secs(1), false);
+        let tick = |visualizer: &Visualizer| {
+            ChartFollower::new(KeptChart::default())
+                .tick(&crate::lock(&visualizer.shared.playback), Instant::now())
+        };
+        let live = Rhythm {
+            bpm: 120.0,
+            beat: 30.0,
+            confidence: 0.9,
+            kick: 0.4,
+            ..Default::default()
+        };
+
+        let mut bytes = changing().encode().unwrap();
+        bytes[4] = VERSION + 1;
+        assert!(visualizer.set_feed_chart(item.clone(), &bytes).is_err());
+        let state = tick(&visualizer);
+        assert!(state.is_none(), "the chart of an unknown version was used");
+        let r = trusted_rhythm(live, state.as_ref());
+        assert_eq!((r.bpm, r.beat, r.confidence), (0.0, 0.0, 0.0));
+        assert_eq!(r.kick, live.kick);
+
+        // A chart of this version for the same item is used, and a later one of a newer version
+        // leaves it alone.
+        visualizer
+            .set_feed_chart(item.clone(), &changing().encode().unwrap())
+            .unwrap();
+        let state = tick(&visualizer).expect("the chart of this version was not used");
+        assert!(state.bpm > 0.0);
+        assert!(visualizer.set_feed_chart(item, &bytes).is_err());
+        assert_eq!(tick(&visualizer), Some(state));
     }
 
     /// A feed chart is decoded before its item is looked at, so an invalid lead stream is
