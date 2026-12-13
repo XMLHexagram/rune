@@ -84,8 +84,10 @@ pub struct MusicValues {
     /// hit's strength when one happens and fades after.
     pub hits: u32,
     pub hit: f32,
-    /// Tempo in bpm (never 0) and a beat clock in beats that always runs; beats per bar, how
-    /// sure the beat is (0 to 1), and the slow and the faster energy of the music (0 to 1).
+    /// Tempo in bpm (never 0) and a beat clock in beats that always runs; how long a bar is in
+    /// those beats (`meter`: the beats to the bar of 4/4, 3.5 for 7/8 and 4.5 for 9/8, whose
+    /// beat is an eighth and a dotted quarter), how sure the beat is (0 to 1), and the slow and
+    /// the faster energy of the music (0 to 1). `tempo`, `clock` and `meter` count quarter notes.
     pub tempo: f32,
     pub clock: f32,
     pub meter: f32,
@@ -120,6 +122,22 @@ pub struct MusicValues {
 }
 
 impl MusicValues {
+    /// How many beats the bar has on the meter's own grid, which `beats` and `bars` count (2 to
+    /// 7): `beats_per_bar` of the chart, else `meter` rounded.
+    pub fn grid_meter(&self) -> f32 {
+        if self.beats_per_bar.is_finite() && self.beats_per_bar >= 1.0 {
+            self.beats_per_bar.round().clamp(2.0, 7.0)
+        } else {
+            self.meter.round().max(1.0)
+        }
+    }
+
+    /// How long a beat of the grid is in the quarter notes `clock` counts: 1 where the beat is
+    /// a quarter note, 1/2 for an eighth, 3/2 for a dotted quarter.
+    pub fn beat_quarters(&self) -> f32 {
+        self.meter.max(1.0) / self.grid_meter()
+    }
+
     /// Name and value of every field, in the order of `struct Music`. New fields go at the end.
     pub fn fields(&self) -> [(&'static str, Word); 59] {
         use Word::{F, U};
@@ -360,7 +378,14 @@ pub fn music(
             (rhythm.beat / 4.0, 0.0)
         }
     };
-    let beat = if rhythm.bpm > 0.0 { rhythm.beat } else { 0.0 };
+    // The beats counted are those of the meter's grid (every eighth of 7/8, every dotted quarter
+    // of 9/8), where the ear takes them; `beat` and `clock` are in quarter notes. A state that
+    // `Chart::at` did not make (no `bar_quarters`) counts by its beat.
+    let counted = match chart {
+        Some(c) if c.bar_quarters > 0.0 => c.grid_beat,
+        _ => rhythm.beat,
+    };
+    let beat = if rhythm.bpm > 0.0 { counted } else { 0.0 };
     (m.beats, m.bars, m.sections) = events.tick(beat, bar, section);
     // Beats and bars only count where there is a beat to trust; the counters ran on regardless,
     // so that a beat found later does not fire what went by. Nor is an untrusted tempo shown:
@@ -398,77 +423,326 @@ mod tests {
     use super::*;
     use crate::chart::trusted_rhythm;
 
-    /// A steady 7/8 at 120 quarter notes a minute as a bundle holds it (a beat every eighth note,
-    /// 0.25 s), through the chart, the rhythm the scenes get, `struct Music` and the inspector:
-    /// they all tell the same meter, tempo and beat of the bar.
-    #[test]
-    fn a_seven_eight_chart_reads_alike_in_the_scene_clock_and_the_inspector() {
-        use crate::inspect::InspectMusic;
+    /// One stretch of a song in a meter, for [`grid_song`]: bars, beats to the bar, the length of a
+    /// beat in quarter notes (num, den) and the meter's name.
+    #[derive(Clone, Copy)]
+    struct Stretch {
+        bars: u32,
+        beats_per_bar: u32,
+        quarter: (u16, u16),
+        name: (u32, u32),
+    }
+
+    const FOUR_FOUR: Stretch = Stretch {
+        bars: 8,
+        beats_per_bar: 4,
+        quarter: (1, 1),
+        name: (4, 4),
+    };
+    const SEVEN_EIGHT: Stretch = Stretch {
+        bars: 12,
+        beats_per_bar: 7,
+        quarter: (1, 2),
+        name: (7, 8),
+    };
+    const NINE_EIGHT: Stretch = Stretch {
+        bars: 12,
+        beats_per_bar: 3,
+        quarter: (3, 2),
+        name: (9, 8),
+    };
+
+    /// A song of these stretches at 120 quarter notes a minute from 1 s, as the bundle of the
+    /// analysis holds it, and the chart of it over the version 3 wire.
+    fn grid_song(stretches: &[Stretch]) -> (chart_analyzer::AnalysisBundle, crate::chart::Chart) {
         use chart_analyzer::bundle::MeterSegment;
         use chart_analyzer::chart::Beat;
 
         let mut bundle = chart_analyzer::analyze_bundle(&[0.0; 4410]);
-        bundle.duration = 30.0;
-        // Not a silent song, which has no beat to follow.
-        bundle.curves.hop = 0.5;
-        bundle.curves.loudness = vec![0.8; 60];
-        bundle.motion.meter.beats_per_bar = 7;
-        bundle.motion.beats = (0..110)
-            .map(|k| Beat {
-                t: 1.0 + 0.25 * f64::from(k),
-                bar: i64::from(k / 7),
-                pos: i64::from(k % 7),
-                strength: 1.0,
+        let (mut t, mut bar) = (1.0f64, 0i64);
+        let (mut beats, mut segments) = (vec![], vec![]);
+        for s in stretches {
+            let seconds = 0.5 * f64::from(s.quarter.0) / f64::from(s.quarter.1);
+            segments.push((t, *s));
+            for _ in 0..s.bars {
+                for pos in 0..s.beats_per_bar {
+                    beats.push(Beat {
+                        t,
+                        bar,
+                        pos: i64::from(pos),
+                        strength: 1.0,
+                        confidence: 0.9,
+                    });
+                    t += seconds;
+                }
+                bar += 1;
+            }
+        }
+        let duration = t + 2.0;
+        bundle.duration = duration;
+        bundle.motion.beats = beats;
+        bundle.motion.meter.beats_per_bar = stretches[0].beats_per_bar;
+        bundle.motion.meter_segments = segments
+            .iter()
+            .enumerate()
+            .map(|(i, (start, s))| MeterSegment {
+                start: if i == 0 { 0.0 } else { *start },
+                end: segments.get(i + 1).map_or(duration, |next| next.0),
+                numerator: s.name.0,
+                denominator: s.name.1,
+                beats_per_bar: s.beats_per_bar,
+                beat_quarter_num: s.quarter.0,
+                beat_quarter_den: s.quarter.1,
                 confidence: 0.9,
             })
             .collect();
-        bundle.motion.meter_segments = vec![MeterSegment {
-            start: 0.0,
-            end: 30.0,
-            numerator: 7,
-            denominator: 8,
-            beats_per_bar: 7,
-            beat_quarter_num: 1,
-            beat_quarter_den: 2,
-            confidence: 0.9,
-        }];
-        let chart = crate::chart::Chart::decode(
-            &crate::chart::Chart::from_bundle(&bundle).encode().unwrap(),
-        )
-        .unwrap();
+        // Not a silent song, which has no beat to follow; no sections.
+        let frames = (duration / 0.5).ceil() as usize + 1;
+        let c = &mut bundle.curves;
+        c.hop = 0.5;
+        for curve in [
+            &mut c.loudness,
+            &mut c.brightness,
+            &mut c.percussive,
+            &mut c.beat_conf,
+            &mut c.feel,
+            &mut c.harmonic_change,
+            &mut c.note_density,
+            &mut c.swell,
+            &mut c.drum_weight,
+            &mut c.anticipation,
+        ] {
+            *curve = vec![0.8; frames];
+        }
+        bundle.structure.sections.clear();
+        bundle.structure.section_stats.clear();
+        bundle.validate().expect("a whole bundle");
+        let chart = crate::chart::Chart::from_bundle(&bundle);
+        let chart = crate::chart::Chart::decode(&chart.encode().unwrap()).unwrap();
+        (bundle, chart)
+    }
 
-        let live = Rhythm::default();
+    /// What the scenes and the inspector have at song time `t`.
+    fn frame(
+        chart: &crate::chart::Chart,
+        events: &mut EventCounter,
+        t: f64,
+    ) -> (ChartState, MusicValues) {
+        let state = chart.at(t);
+        let rhythm = trusted_rhythm(Rhythm::default(), Some(&state));
+        let m = music(
+            &rhythm,
+            Some(&state),
+            Levels::default(),
+            (t, true),
+            events,
+            1.0 / 60.0,
+        );
+        (state, m)
+    }
+
+    /// The beat (index in the bundle) at or before `t`, and its segment.
+    fn owner(
+        b: &chart_analyzer::AnalysisBundle,
+        t: f64,
+    ) -> (
+        &chart_analyzer::chart::Beat,
+        &chart_analyzer::bundle::MeterSegment,
+    ) {
+        let beats = &b.motion.beats;
+        let a = &beats[beats.partition_point(|x| x.t <= t).saturating_sub(1)];
+        let seg = b
+            .motion
+            .meter_segments
+            .iter()
+            .rev()
+            .find(|s| s.start <= a.t)
+            .unwrap();
+        (a, seg)
+    }
+
+    /// Plays the song from `from` to `to` s in frames of 1/60 s and holds the music of every
+    /// frame to what the bundle says: the meter in the clock's quarter notes, the beats and bars
+    /// counted on the meter's grid at the beats the ear takes, a clock that runs at the quarter
+    /// notes' tempo in phase with the chart's beat, a steady tempo, and an inspector that reads
+    /// the bar and the beat in it of the grid.
+    fn play(b: &chart_analyzer::AnalysisBundle, chart: &crate::chart::Chart, from: f64, to: f64) {
+        use crate::inspect::InspectMusic;
+
         let mut events = EventCounter::default();
         let dt = 1.0 / 60.0;
-        let mut previous: Option<f64> = None;
-        for frame in 0..1500 {
-            let t = 2.0 + dt * f64::from(frame);
-            let state = chart.at(t);
-            let rhythm = trusted_rhythm(live, Some(&state));
-            let m = music(
-                &rhythm,
-                Some(&state),
-                Levels::default(),
-                (t, true),
-                &mut events,
-                dt,
+        let frames = ((to - from) / dt) as usize;
+        let (mut beats, mut bars) = (0u32, 0u32);
+        let mut first: Option<(f64, f32, ChartState)> = None;
+        let mut last = (from, 0.0f32, ChartState::default());
+        let mut previous_clock = f32::NEG_INFINITY;
+        for k in 0..frames {
+            let t = from + dt * k as f64;
+            let (state, m) = frame(chart, &mut events, t);
+            let (a, seg) = owner(b, t);
+            let per_bar = f64::from(seg.beats_per_bar);
+            let quarters = f64::from(seg.beat_quarter_num) / f64::from(seg.beat_quarter_den);
+            // The meter: a bar in quarter notes, the beats to it, the length of a beat.
+            assert!(
+                (f64::from(m.meter) - per_bar * quarters).abs() < 1e-6,
+                "{t}"
             );
-            let read = InspectMusic::of(&m);
+            assert_eq!(m.beats_per_bar, per_bar as f32, "{t}");
+            assert_eq!(m.grid_meter(), per_bar as f32, "{t}");
+            assert!(
+                (f64::from(m.beat_quarters()) - quarters).abs() < 1e-6,
+                "{t}"
+            );
+            // The tempo, in quarter notes.
             assert!((f64::from(m.bpm) - 120.0).abs() < 1e-3, "{t}: {}", m.bpm);
-            assert_eq!((m.meter, read.meter), (7.0, 7.0), "{t}");
-            // The beat of the bar of the grid: the beat that began at or before `t`, from 1.
-            let k = ((t - 1.0) / 0.25 + 1e-9).floor() as i64;
-            let into = (t - 1.0) / 0.25 - k as f64;
-            if (1e-4..1.0 - 1e-4).contains(&into) {
-                assert_eq!(i64::from(read.beat_in_bar), k % 7 + 1, "{t}");
-                assert_eq!(i64::from(read.bar), k / 7, "{t}");
+            // The inspector: the beat of the bar of the grid.
+            let read = InspectMusic::of(&m);
+            let phase = (t - a.t) / (0.5 * quarters);
+            if (1e-3..1.0 - 1e-3).contains(&phase) {
+                assert_eq!(
+                    (i64::from(read.bar), i64::from(read.beat_in_bar)),
+                    (a.bar, a.pos + 1),
+                    "{t}"
+                );
             }
-            assert!((1..=7).contains(&read.beat_in_bar), "{t}");
-            // The scene's beat is in quarter notes: 2 a second.
-            if let Some(before) = previous {
-                assert!(((state.beat - before) / dt - 2.0).abs() < 1e-6, "{t}");
+            assert!((1..=seg.beats_per_bar).contains(&read.beat_in_bar), "{t}");
+            // The clock never goes back.
+            assert!(m.clock >= previous_clock, "{t}");
+            previous_clock = m.clock;
+            if k > 0 {
+                beats += m.beats;
+                bars += m.bars;
+            } else {
+                first = Some((t, m.clock, state.clone()));
             }
-            previous = Some(state.beat);
+            last = (t, m.clock, state);
+        }
+        let (t0, clock0, first) = first.unwrap();
+        let (t1, clock1, end) = last;
+        // The beats and bars counted are those that came: each at its own beat of the grid.
+        let beats_between = b
+            .motion
+            .beats
+            .iter()
+            .filter(|x| x.t > t0 && x.t <= t1)
+            .count();
+        assert_eq!(beats as usize, beats_between, "beats {t0}..{t1}");
+        assert_eq!(
+            beats,
+            (end.grid_beat.floor() - first.grid_beat.floor()) as u32
+        );
+        let downbeats = b
+            .motion
+            .beats
+            .iter()
+            .filter(|x| x.pos == 0 && x.t > t0 && x.t <= t1)
+            .count();
+        assert_eq!(bars as usize, downbeats, "bars {t0}..{t1}");
+        // The clock is the chart's quarter phase, run on at the quarter notes' tempo.
+        assert!(
+            ((f64::from(clock1) - f64::from(clock0)) - (end.beat - first.beat)).abs() < 0.02,
+            "the clock ran {} quarters, the chart's beat {}",
+            clock1 - clock0,
+            end.beat - first.beat
+        );
+    }
+
+    #[test]
+    fn a_seven_eight_song_counts_its_eighth_note_beats_and_runs_its_clock_in_quarters() {
+        let (b, chart) = grid_song(&[SEVEN_EIGHT]);
+        play(&b, &chart, 3.0, 20.0);
+        // 2 quarter notes a second, 3.5 to the bar, and the tempo is steady in the end.
+        let mut events = EventCounter::default();
+        let m = frame(&chart, &mut events, 12.0).1;
+        assert_eq!((m.meter, m.beats_per_bar), (3.5, 7.0));
+        assert!(
+            (f64::from(m.beat_tempo) - 120.0).abs() < 1.2,
+            "{}",
+            m.beat_tempo
+        );
+    }
+
+    #[test]
+    fn a_nine_eight_song_counts_its_dotted_quarters() {
+        let (b, chart) = grid_song(&[NINE_EIGHT]);
+        play(&b, &chart, 3.0, 20.0);
+        let mut events = EventCounter::default();
+        let m = frame(&chart, &mut events, 12.0).1;
+        assert_eq!((m.meter, m.beats_per_bar), (4.5, 3.0));
+    }
+
+    #[test]
+    fn a_song_that_goes_from_four_four_into_seven_eight_holds_one_clock_and_counts_both() {
+        let (b, chart) = grid_song(&[FOUR_FOUR, SEVEN_EIGHT]);
+        let cut = b.motion.meter_segments[1].start;
+        // Across the cut, from well before it to well after.
+        play(&b, &chart, cut - 8.0, cut + 12.0);
+        let mut events = EventCounter::default();
+        let before = frame(&chart, &mut events, cut - 0.01).1;
+        let after = frame(&chart, &mut events, cut + 0.01).1;
+        assert_eq!(
+            (
+                before.meter,
+                before.beats_per_bar,
+                after.meter,
+                after.beats_per_bar
+            ),
+            (4.0, 4.0, 3.5, 7.0)
+        );
+        // The inspector reads the bar of the grid: the cut is the downbeat of the next bar.
+        let (a, _) = owner(&b, cut);
+        let read = crate::inspect::InspectMusic::of(&after);
+        assert_eq!((i64::from(read.bar), read.beat_in_bar), (a.bar, 1));
+    }
+
+    #[test]
+    fn a_seek_anywhere_in_a_changing_meter_reads_what_the_grid_says() {
+        use crate::inspect::InspectMusic;
+
+        let (b, chart) = grid_song(&[FOUR_FOUR, SEVEN_EIGHT, NINE_EIGHT]);
+        let (first, last) = (b.motion.beats[0].t, b.motion.beats.last().unwrap().t);
+        let mut events = EventCounter::default();
+        let mut x = 12345u64;
+        let mut times: Vec<f64> = (0..300)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                first + (x >> 11) as f64 / (1u64 << 53) as f64 * (last - first)
+            })
+            .collect();
+        // The cuts and every beat, to the hair either side.
+        for seg in &b.motion.meter_segments[1..] {
+            times.extend([seg.start - 1e-4, seg.start, seg.start + 1e-4]);
+        }
+        times.extend(
+            b.motion
+                .beats
+                .iter()
+                .flat_map(|x| [x.t - 1e-4, x.t, x.t + 1e-4]),
+        );
+        for t in times {
+            let (state, m) = frame(&chart, &mut events, t);
+            let (a, seg) = owner(&b, t);
+            let quarters = f64::from(seg.beat_quarter_num) / f64::from(seg.beat_quarter_den);
+            assert!(
+                (f64::from(m.meter) - f64::from(seg.beats_per_bar) * quarters).abs() < 1e-6,
+                "{t}"
+            );
+            assert_eq!(m.beats_per_bar, seg.beats_per_bar as f32, "{t}");
+            // Exactly on a beat (and a hair after it) the inspector reads that beat; a hair
+            // before it, the one before.
+            let read = InspectMusic::of(&m);
+            let into = (t - a.t) / (0.5 * quarters);
+            if into < 1e-3 {
+                assert_eq!(
+                    (i64::from(read.bar), i64::from(read.beat_in_bar)),
+                    (a.bar, a.pos + 1),
+                    "{t}"
+                );
+            }
+            assert!((1..=seg.beats_per_bar).contains(&read.beat_in_bar), "{t}");
+            assert!(state.grid_beat >= 0.0 || t < first);
         }
     }
 

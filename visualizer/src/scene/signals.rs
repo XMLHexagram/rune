@@ -417,7 +417,13 @@ impl Signals {
             self.last_chart_note = f64::NEG_INFINITY;
         }
 
+        // How long the bar is in quarter notes, which `clock` counts: the beats to the bar times
+        // the length of a beat, whole in x/4. A state that `Chart::at` did not make has no
+        // length of a beat and counts beats.
         let meter = match input.chart {
+            Some(c) if c.bar_quarters.is_finite() && c.bar_quarters > 0.0 => {
+                c.bar_quarters.clamp(METER_MIN / 2.0, METER_MAX)
+            }
             Some(_) if m.beats_per_bar.is_finite() && m.beats_per_bar > 0.0 => {
                 f64::from(m.beats_per_bar)
                     .round()
@@ -492,9 +498,15 @@ impl Signals {
             // The whole beat nearest the clock that keeps the phase of `beat`.
             let mut whole = (clock - phase).round();
             if !self.clock_trusted || realign {
-                let bar = meter as i64;
-                let ahead = (beat.floor() as i64 - whole as i64).rem_euclid(bar);
-                whole += ahead as f64;
+                if meter.fract() == 0.0 {
+                    let bar = meter as i64;
+                    let ahead = (beat.floor() as i64 - whole as i64).rem_euclid(bar);
+                    whole += ahead as f64;
+                } else {
+                    // A bar of a whole number of quarter notes and a half has no downbeat on
+                    // the whole ones: the clock takes the beat's own whole number.
+                    whole = beat.floor();
+                }
             }
             clock = whole + phase;
             self.clock = clock.max(self.clock);
@@ -1326,6 +1338,57 @@ mod tests {
         let m = rig.step(raw, Some(&chart), &beating(120.0, 11.5));
         assert_eq!(m.meter, 3.0);
         assert_eq!(m.clock.floor() as i64 % 3, 11 % 3);
+    }
+
+    #[test]
+    fn the_meter_of_a_chart_is_its_bar_in_quarter_notes_and_the_clock_keeps_the_beats_whole_number()
+    {
+        let meter = |bar_quarters: f64, beats_per_bar: f64, beat: f64| {
+            let mut rig = Rig::default();
+            let chart = ChartState {
+                beats_per_bar,
+                bar_quarters,
+                ..sectioned()
+            };
+            let raw = MusicValues {
+                bpm: 120.0,
+                beats_per_bar: beats_per_bar as f32,
+                ..Default::default()
+            };
+            rig.step(raw, Some(&chart), &beating(120.0, beat))
+        };
+        // 7/8: 3.5 quarter notes to the bar; the clock is the beat's own, whole and phase.
+        let m = meter(3.5, 7.0, 11.25);
+        assert_eq!((m.meter, m.clock), (3.5, 11.25));
+        // 9/8 is 4.5, 12/8 is 6 (a whole number, where the bar is aligned as before).
+        assert_eq!(meter(4.5, 3.0, 20.5).meter, 4.5);
+        let m = meter(6.0, 4.0, 13.5);
+        assert_eq!(m.meter, 6.0);
+        assert_eq!(m.clock.floor() as i64 % 6, 13 % 6);
+        // Everything of a bar that counts seconds takes quarter notes: the bar of 7/8 at 120 a
+        // minute is 1.75 s, and `drive` starts to ramp 4 bars (7 s) before a section's end.
+        let ramp = |left: f32| {
+            let mut rig = Rig::default();
+            let chart = ChartState {
+                beats_per_bar: 7.0,
+                bar_quarters: 3.5,
+                section_left: f64::from(left),
+                ..sectioned()
+            };
+            let raw = MusicValues {
+                bpm: 120.0,
+                beats_per_bar: 7.0,
+                section_energy: 0.0,
+                next_energy: 1.0,
+                section_left: left,
+                ..Default::default()
+            };
+            rig.hold(raw, Some(&chart), &beating(120.0, 5.0), 20.0)
+                .drive
+        };
+        // 8 s left is out of the ramp; 3.5 s left is half way in (squared, a quarter).
+        assert!(ramp(8.0) < 0.01, "{}", ramp(8.0));
+        assert!((ramp(3.5) - 0.25).abs() < 0.02, "{}", ramp(3.5));
     }
 
     #[test]

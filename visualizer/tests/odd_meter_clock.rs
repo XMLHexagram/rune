@@ -78,7 +78,10 @@ impl From<ChartState> for Clock {
         Self {
             quarter_pos: s.beat,
             bar: s.bar,
-            beat_in_bar: (s.bar.max(0.0).fract() * s.beats_per_bar) as u32 + 1,
+            // As the inspector reads it: a thousandth of a beat is added for the rounding.
+            beat_in_bar: ((s.bar.max(0.0) * s.beats_per_bar + 1e-3).floor() % s.beats_per_bar)
+                as u32
+                + 1,
             local_bpm: s.bpm,
             beats_per_bar: s.beats_per_bar,
         }
@@ -414,5 +417,100 @@ fn a_bundle_of_the_default_analysis_reads_as_a_version_2_chart_did() {
             "{t}"
         );
         assert_eq!(state.beats_per_bar, per_bar);
+    }
+}
+
+/// A bundle of 4/4 whose last beat, at 2 s, is the downbeat of the 7/8 that follows it.
+fn four_four_to_the_last_beat() -> AnalysisBundle {
+    use chart_analyzer::chart::Beat;
+
+    let mut b = chart_analyzer::analyze_bundle(&[0.0; 4410]);
+    let beat = |t: f64, bar: i64, pos: i64| Beat {
+        t,
+        bar,
+        pos,
+        strength: 1.0,
+        confidence: 0.9,
+    };
+    b.duration = 20.0;
+    b.motion.beats = vec![
+        beat(0.0, 0, 0),
+        beat(0.5, 0, 1),
+        beat(1.0, 0, 2),
+        beat(1.5, 0, 3),
+        beat(2.0, 1, 0),
+    ];
+    b.motion.meter.beats_per_bar = 4;
+    let seg = |start, end, numerator, denominator, beats_per_bar, num, den| MeterSegment {
+        start,
+        end,
+        numerator,
+        denominator,
+        beats_per_bar,
+        beat_quarter_num: num,
+        beat_quarter_den: den,
+        confidence: 0.9,
+    };
+    b.motion.meter_segments = vec![seg(0.0, 2.0, 4, 4, 4, 1, 1), seg(2.0, 20.0, 7, 8, 7, 1, 2)];
+    let frames = 41;
+    let c = &mut b.curves;
+    c.hop = 0.5;
+    for curve in [
+        &mut c.loudness,
+        &mut c.brightness,
+        &mut c.percussive,
+        &mut c.beat_conf,
+        &mut c.feel,
+        &mut c.harmonic_change,
+        &mut c.note_density,
+        &mut c.swell,
+        &mut c.drum_weight,
+        &mut c.anticipation,
+    ] {
+        *curve = vec![0.5; frames];
+    }
+    b.structure.sections.clear();
+    b.structure.section_stats.clear();
+    b.validate().expect("a whole bundle");
+    b
+}
+
+#[test]
+fn a_seven_eight_that_starts_at_the_last_beat_is_seven_eight_from_there_on() {
+    let b = four_four_to_the_last_beat();
+    let chart = chart_of(&b);
+    // Before the last beat: 4/4, the bar of four.
+    let before = chart.at(1.75);
+    assert_eq!((before.beats_per_bar, before.bar_quarters), (4.0, 4.0));
+    assert!((before.bar - 3.5 / 4.0).abs() < 1e-9);
+    // From it: 7 beats to the bar of 3.5 quarter notes, at 120 quarter notes a minute (an eighth
+    // note beat is a quarter of a second), and the bar goes on from the downbeat of bar 1.
+    for (t, beat_of_bar) in [(2.0, 0.0), (2.25, 1.0), (2.5, 2.0), (3.5, 6.0)] {
+        let s = chart.at(t);
+        assert_eq!((s.beats_per_bar, s.bar_quarters), (7.0, 3.5), "{t}");
+        assert!(
+            (s.bar - (1.0 + beat_of_bar / 7.0)).abs() < 1e-9,
+            "{t}: {}",
+            s.bar
+        );
+        assert!((s.bpm - 120.0).abs() < 1e-9, "{t}: {}", s.bpm);
+        assert!((s.beat - (4.0 + (t - 2.0) * 2.0)).abs() < 1e-9, "{t}");
+        // The inspector's reading: the beat of the bar.
+        let c = clock_at(&chart, t);
+        assert_eq!(c.beat_in_bar, beat_of_bar as u32 + 1, "{t}: {c:?}");
+    }
+    // Never a beat in a bar out of range, nor a clock that goes back, far past the last beat.
+    let mut prev = clock_at(&chart, 1.9);
+    for i in 0..400 {
+        let c = clock_at(&chart, 1.9 + 0.01 * f64::from(i));
+        assert!(
+            (1..=7).contains(&c.beat_in_bar) || c.beats_per_bar == 4.0,
+            "{c:?}"
+        );
+        assert!(
+            c.quarter_pos >= prev.quarter_pos && c.bar >= prev.bar,
+            "{prev:?} {c:?}"
+        );
+        prev = c;
     }
 }

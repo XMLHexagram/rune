@@ -159,7 +159,12 @@ pub static SOURCES: &[Source] = &[
         "A phase in beats that moves on as much as the music does.",
         |m, _| value(m.flow),
     ),
-    level_source("meter", ALL, "Beats per bar.", |m, _| value(m.meter)),
+    level_source(
+        "meter",
+        ALL,
+        "Length of a bar in the beats of `clock` (quarter notes).",
+        |m, _| value(m.meter),
+    ),
     level_source(
         "locked",
         ALL,

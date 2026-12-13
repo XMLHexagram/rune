@@ -897,7 +897,7 @@ impl Director {
             && tier == Tier::High
             && self.bars_in_section % PHRASE_BARS == PHRASE_BARS - 1
             && let Some(beat) = self.beat_in_bar
-            && let Some(fill) = position(music.meter.round() - beat as f32)
+            && let Some(fill) = position(music.grid_meter() - beat as f32)
         {
             return Some((Burst::Phrase, fill));
         }
@@ -2488,6 +2488,49 @@ mod tests {
         // The phrase starts on the downbeat of beat 32 with a wide shot.
         let at_32 = all.iter().find(|(b, _)| *b == 32).unwrap();
         assert_eq!((at_32.1.size, at_32.1.fill), (ShotSize::Wide, 0));
+    }
+
+    /// In 7/8 a bar has 7 beats of the grid (an eighth each; `meter` is 3.5 quarter notes), and
+    /// the burst that ends a phrase is the last 4 of them.
+    #[test]
+    fn a_phrase_burst_counts_the_beats_of_the_grid_in_seven_eight() {
+        let sections = Camera {
+            pace: Pace::Sections,
+            ..camera(0.3)
+        };
+        let mut director = bursting(sections);
+        director.phrase_bursts = true;
+        let base = MusicValues {
+            meter: 3.5,
+            beats_per_bar: 7.0,
+            ..song(0.9)
+        };
+        let play = |director: &mut Director, from: u32, count: u32, start_it: bool| {
+            (from..from + count)
+                .filter_map(|beat| {
+                    let frame = MusicValues {
+                        beats: 1,
+                        bars: u32::from(beat % 7 == 0),
+                        ..base
+                    };
+                    let frame = if start_it { start(0.0, frame) } else { frame };
+                    director.tick(0.25, &frame).map(|cut| (beat, cut))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut all = play(&mut director, 0, 1, true);
+        all.extend(play(&mut director, 1, 70, false));
+        let burst: Vec<&(u32, Cut)> = all.iter().filter(|(_, c)| c.fill > 0).collect();
+        // The phrase's last bar (the 8th) starts at beat 49; its beats 3 to 6 (from 0) are the burst.
+        assert_eq!(
+            burst.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
+            [52, 53, 54, 55],
+            "{all:?}"
+        );
+        assert_eq!(
+            burst.iter().map(|(_, c)| c.fill).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
     }
 
     #[test]

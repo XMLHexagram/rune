@@ -28,7 +28,7 @@ They are added at the end of `struct Music`, after `hit`; the existing fields ke
 | `tempo` | f32, beats per minute, never 0 | The speed to take motion from. |
 | `beat_tempo` | f32, beats per minute, never 0 | How long a beat is: the tempo of the beat grid. Durations in beats come from it. |
 | `clock` | f32, beats | A beat clock that always runs. |
-| `meter` | f32, 2 to 7, never 0 | Beats per bar. |
+| `meter` | f32, 1 to 7, never 0 | Length of a bar in the quarter notes `clock` counts. |
 | `locked` | f32, 0 to 1 | Whether the music's beat is being followed right now. |
 | `flow` | f32, beats | A phase that moves on as much as the music does, beat or not. |
 
@@ -36,11 +36,11 @@ They are added at the end of `struct Music`, after `hit`; the existing fields ke
 
 **`beat_tempo`.** The length of a beat, so that a beat is `60 / beat_tempo` seconds. With a trusted beat it is `bpm`, the grid's tempo, with no octave. Without one it is worked out from `feel`, as `tempo` is. It glides to a new value as `tempo` does (a time constant of 1 s, on the same source changes and steps), so it does not jump when the beat is lost: it glides to the same target as `tempo` and equals it once both glides are over (at most 5 s). `clock` runs at it, so every beat that `clock`, `beats`, `bars` and `hits` count is `60 / beat_tempo` seconds long. Where the motion octave is 0, which is the case for most songs, `beat_tempo` and `tempo` are equal. Where it is 1, `tempo` is twice `beat_tempo`: a scene that flies a metre a beat of `tempo` flies two metres in each beat of the grid. Drive with it: durations given in beats (convert with `60.0 / music.beat_tempo`: a fade, a slide, a burst, the length of a bar as `meter * 60.0 / music.beat_tempo`), and anything that has to land on `clock`'s beats or bars. In short, a scene author takes `tempo` for how fast and `beat_tempo` for how long.
 
-**`clock`.** With a trusted beat it is in phase with `beat` and runs at `beat_tempo`. Without one it makes up no tempo: each hit moves it on to the next whole beat, easing there with a time constant of 0.08 s, and it rests between hits, so that what steps on it steps on what is heard (several hits in one frame are several steps). It never goes backwards: where the beat's phase is behind it, the clock waits for it. When the beat becomes trusted, and after a seek or when the chart arrives or leaves (the beat then counts from elsewhere), the integer part is also aligned to the bar by moving forward once, by at most `meter - 1` beats, so that `floor(clock) % meter == 0` marks the downbeat; otherwise only the phase is corrected. The fractional part is the phase within the beat. Drive with it: one step or one pose per beat (`floor` for which beat, `fract` for the phase) and `rv_beat_pulse`. Do not keep your own `last_beat` or your own clock.
+**`clock`.** With a trusted beat it is in phase with `beat` and runs at `beat_tempo`. Without one it makes up no tempo: each hit moves it on to the next whole beat, easing there with a time constant of 0.08 s, and it rests between hits, so that what steps on it steps on what is heard (several hits in one frame are several steps). It never goes backwards: where the beat's phase is behind it, the clock waits for it. When the beat becomes trusted, and after a seek or when the chart arrives or leaves (the beat then counts from elsewhere), the integer part is also aligned to the bar by moving forward once, by at most `meter - 1` beats (where `meter` is a whole number), so that `floor(clock) % meter == 0` marks the downbeat; otherwise only the phase is corrected. The fractional part is the phase within the beat. Drive with it: one step or one pose per beat (`floor` for which beat, `fract` for the phase) and `rv_beat_pulse`. Do not keep your own `last_beat` or your own clock.
 
 **`flow`.** A phase in beats that advances at `tempo` (the motion speed, not the grid's) times how loud the three bands are against their average (`band_low`, `band_mid` and `band_high`, about 1 on average, at most 3 counted): it slows in quiet passages, speeds up when the music swells and stops in silence. It is MilkDrop's way of moving with `bass_att`, and it needs no beat. Drive with it: rotation and drift that should breathe with the music. Use `tempo` instead for a steady speed.
 
-**`meter`.** The chart's `beats_per_bar` when there is one, 4 when there is none, limited to 2 to 7. A downbeat is `floor(clock) % u32(meter) == 0`.
+**`meter`.** How long a bar is in the quarter notes `clock` counts: the chart's `beats_per_bar` times the length of its beat when there is a chart (4 in 4/4, 3.5 in 7/8, 4.5 in 9/8, 6 in 12/8), 4 when there is none, limited to 1 to 7. In a meter of quarter-note beats it is the beats to the bar, 2 to 7, and a downbeat is `floor(clock) % u32(meter) == 0`; in others a bar does not start on a whole beat of `clock`, so tell bars by `bar` and `bars`.
 
 **`locked`.** 1 when the beat is trusted (with a chart: not in a silent stretch, see case A below) and a beat arrived within the last 2.5 beats, else 0, smoothed to the output with a time constant of 0.3 s. It replaces the `sure` that scenes used to compute. Use it to fade grid motion (steps on the beat) in and out, so that a scene is quiet when the beat is lost.
 
@@ -123,13 +123,13 @@ Without a chart, `music()` fills in as follows: `has_chart` is 0, `beats_per_bar
 |---|---|---|---|---|---|---|
 | `song_time` | Seconds into the song | same | same | same | not restricted | |
 | `playing` | u32, 1 while the song plays | same | same | same | not restricted | |
-| `bpm` | Tempo in beats per minute; 0 means no trusted beat | Chart's, over the 8 beats around now | 0 | 0 | no | `tempo`, `locked` |
-| `beat` | Beat count; the integer part is which beat, the fraction is the phase (0 on the beat) | Beats since the song's first beat, so it jumps on a seek | 0 | 0 | no | `clock` |
+| `bpm` | Tempo in quarter notes per minute; 0 means no trusted beat | Chart's, over the 8 beats around now | 0 | 0 | no | `tempo`, `locked` |
+| `beat` | Beat count; the integer part is which beat, the fraction is the phase (0 on the beat) | Quarter notes since the song's first beat (a beat of 7/8 is half of one), so it jumps on a seek | 0 | 0 | no | `clock` |
 | `beat_confidence` | 0 to 1, how clearly the music has a beat | Chart's confidence at the nearest beat | 0 | 0 | no | `locked` |
 | `beats_per_bar` | Beats in a bar | Chart's meter | Chart's meter | 4 | no | `meter` |
 | `bar` | Bar count with the phase in the bar as the fraction | Chart's | 0 | 0 | yes | |
 | `meter_confidence` | 0 to 1, how sure the meter is | Chart's | Chart's | 0 | not restricted | |
-| `beats` | u32, beats since the last frame | Counted, 0 unless trusted | 0 | Counted while trusted, else 0 | yes | |
+| `beats` | u32, beats of the meter's own grid since the last frame (every eighth of 7/8, every dotted quarter of 9/8) | Counted, 0 unless trusted | 0 | Counted while trusted, else 0 | yes | |
 | `bars` | u32, bars since the last frame | Counted, 0 unless trusted | 0 | Counted while trusted, else 0 | yes | |
 | `sections` | u32, section starts since the last frame | Counted | Counted | 0 | no | `cues` |
 | `section` | Index of the section | Chart's | Chart's | 0 | yes | |

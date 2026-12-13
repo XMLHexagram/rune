@@ -124,7 +124,14 @@ impl Phrase {
         let seconds = match binds.length(music) {
             Said::Source(_) => {
                 let meter = music.meter.max(1.0);
-                let into = (self.beats as f32 + music.clock.fract()).min(meter - 0.5);
+                // Where in the bar it is, in the quarter notes of `meter`. The beats counted
+                // are those of the grid: where each is a quarter note that count and the
+                // clock's phase tell, else the bar's own phase does.
+                let into = if (music.beat_quarters() - 1.0).abs() < 1e-6 {
+                    (self.beats as f32 + music.clock.fract()).min(meter - 0.5)
+                } else {
+                    (music.bar.max(0.0).fract() * meter).min(meter - 0.5)
+                };
                 let phrase = binds.phrase;
                 let mut bars = phrase - self.bars % phrase;
                 while (bars as f32) * meter - into < (binds.least_bars as f32) * meter {
@@ -394,6 +401,38 @@ pub(crate) mod tests {
             course.tick(1.0 / 60.0, &free);
         }
         assert!(course.is_over());
+    }
+
+    /// In a meter whose beat is not a quarter note a bar is `meter` quarter notes (the unit of the
+    /// clock and of `beat_tempo`), and where in the bar it is comes from the bar's own phase.
+    #[test]
+    fn a_course_counts_bars_of_eighth_and_dotted_quarter_beats_in_quarter_notes() {
+        let m = music(1.0);
+        // 7/8: a bar is 3.5 quarter notes, a phrase of 4 bars 14; half a bar gone is 1.75.
+        let seven = MusicValues {
+            meter: 3.5,
+            beats_per_bar: 7.0,
+            ..m
+        };
+        assert_eq!(Phrase::default().beats_left(&seven), 14.0);
+        let half = MusicValues { bar: 0.5, ..seven };
+        assert_eq!(Phrase::default().beats_left(&half), 12.25);
+        // 9/8: 4.5 a bar, 18 a phrase.
+        let nine = MusicValues {
+            meter: 4.5,
+            beats_per_bar: 3.0,
+            ..m
+        };
+        assert_eq!(Phrase::default().beats_left(&nine), 18.0);
+        // The beats counted since the bar do not matter there: they are beats of the grid.
+        assert_eq!(Phrase { bars: 0, beats: 5 }.beats_left(&seven), 14.0);
+        // In 4/4 it is as it was: the count and the clock's phase.
+        let four = MusicValues {
+            beats_per_bar: 4.0,
+            clock: 0.5,
+            ..m
+        };
+        assert_eq!(Phrase { bars: 0, beats: 1 }.beats_left(&four), 14.5);
     }
 
     /// The amount is the shape times the music's intensity smoothed over about a beat, floored:
