@@ -5,7 +5,7 @@ use database::actions::mixes::query_mix_media_files_with_roaming;
 use database::actions::recommendation::sync_recommendation;
 use database::actions::roaming::{RoamingEngine, RoamingOptions, roam_from_anchor};
 use database::actions::semantic_tone::{
-    SemanticToneFilePrediction, upsert_semantic_tone_prediction,
+    ExtractionMode, SemanticToneFilePrediction, upsert_semantic_tone_prediction,
 };
 use database::connection::RecommendationDbConnection;
 use database::entities::{audio_artists, media_analysis, media_files};
@@ -114,6 +114,8 @@ async fn insert_semantic(
         file.content_size.unwrap(),
         &file.source_uuid,
         TEST_MODEL_SHA,
+        "default-v1",
+        ExtractionMode::Full285d,
         &pred,
     )
     .await?;

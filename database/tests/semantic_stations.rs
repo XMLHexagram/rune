@@ -9,7 +9,7 @@ use database::actions::mixes::{
     visible_mix_group_summaries,
 };
 use database::actions::semantic_tone::{
-    SemanticToneFilePrediction, upsert_semantic_tone_prediction,
+    ExtractionMode, SemanticToneFilePrediction, upsert_semantic_tone_prediction,
 };
 use database::entities::{media_files, mix_queries, mixes};
 use database::test_fixtures::{causal_library::local_file, fixtures};
@@ -62,6 +62,8 @@ async fn insert_analyzed_track(
         file.content_size.unwrap(),
         &file.source_uuid,
         TEST_MODEL_SHA,
+        "default-v1",
+        ExtractionMode::Full285d,
         &pred,
     )
     .await?;

@@ -1643,6 +1643,52 @@ struct ResolvedLibrary {
     implementation: Implementation,
 }
 
+/// The semantic prior of the audio file at `path` of the playing library and the key that names
+/// what it depends on (see `database::actions::semantic_prior`): the pure signal analysis (no
+/// prior, an empty key) for a streamed or hosted track, a service library, a file the catalog does
+/// not know, or any failure.
+async fn resolve_file_prior(
+    node: &Arc<NodeContext>,
+    library: Option<&ResolvedLibrary>,
+    path: Option<&Path>,
+) -> (Option<visualizer::SemanticPrior>, String) {
+    let (Some(library), Some(path)) = (library, path) else {
+        return (None, String::new());
+    };
+    let Some(fsio) = &library.fsio else {
+        return (None, String::new());
+    };
+    if path.as_os_str().is_empty() {
+        return (None, String::new());
+    }
+    let resolved = async {
+        let pooled = node.library_pool.acquire(library.library_id).await?;
+        let relative = path.strip_prefix(&library.media_root).unwrap_or(path);
+        let Some(file) =
+            database::actions::file::get_file_by_path(&pooled.main_db, relative).await?
+        else {
+            return Ok::<_, anyhow::Error>(None);
+        };
+        let resolved = database::actions::semantic_prior::resolve_semantic_prior(
+            &*pooled.main_db,
+            fsio,
+            &file,
+            path,
+        )
+        .await?;
+        Ok(Some(resolved))
+    }
+    .await;
+    match resolved {
+        Ok(Some(resolved)) => (resolved.prior, resolved.prior_key),
+        Ok(None) => (None, String::new()),
+        Err(error) => {
+            log::debug!("No semantic prior for {}: {error:#}", path.display());
+            (None, String::new())
+        }
+    }
+}
+
 /// A playing track's cover that was not cached when the track started.
 struct LateCover {
     item: PlayingItem,
@@ -1989,15 +2035,21 @@ async fn handle_status_event(
             value.position,
             playing,
         ),
-        None => node.visualizer().set_playback(
-            file_path,
-            value.position,
-            playing,
-            item_state
-                .library
-                .as_ref()
-                .and_then(|library| library.fsio.clone()),
-        ),
+        None => {
+            let (prior, prior_key) =
+                resolve_file_prior(node, item_state.library.as_ref(), file_path).await;
+            node.visualizer().set_playback_with_prior(
+                file_path,
+                value.position,
+                playing,
+                item_state
+                    .library
+                    .as_ref()
+                    .and_then(|library| library.fsio.clone()),
+                prior,
+                prior_key,
+            )
+        }
     }
     let ui_library_id = current_ui_library_id(node).await;
     if item_changed || ui_library_id != item_state.request_ui_library {
@@ -2094,9 +2146,13 @@ async fn handle_status_event(
         // A streamed track's path is empty: its chart goes to the controllers from the
         // player's download (above).
         if !path.as_os_str().is_empty() {
+            let (prior, prior_key) =
+                resolve_file_prior(node, item_state.library.as_ref(), Some(path)).await;
             let source = visualizer::ChartSource::LocalFile {
                 path: path.to_path_buf(),
                 fsio: Some(Arc::clone(library_fsio)),
+                prior: prior.clone(),
+                prior_key,
             };
             let chart = node.visualizer().cached_chart(&source).ok().flatten();
             if let Some(chart) = chart {
@@ -2108,9 +2164,10 @@ async fn handle_status_event(
                 let broadcaster = Arc::clone(broadcaster);
                 let weak_node = Arc::downgrade(node);
                 tokio::spawn(async move {
-                    let chart =
-                        task::spawn_blocking(move || visualizer::analyze_chart_file(&fsio, &path))
-                            .await;
+                    let chart = task::spawn_blocking(move || {
+                        visualizer::analyze_chart_file_with_prior(&fsio, &path, prior.as_ref())
+                    })
+                    .await;
                     let Ok(Ok(chart)) = chart else {
                         return;
                     };

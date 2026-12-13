@@ -48,6 +48,7 @@ pub use chart::{
 };
 use chart::{ChartFollower, Playback};
 pub use chart_analyzer::MediaSource;
+pub use chart_analyzer::SemanticPrior;
 pub use engine::{DEFAULT_PRESET_NAME, FrameSnapshot, Transport, probe_gpu};
 use engine::{Engine, SceneBuild};
 pub use inspect::{
@@ -74,8 +75,25 @@ pub const RANDOM_COVERS: usize = 63;
 
 /// Analyse a track once and encode the chart for a renderer feed.
 pub fn analyze_chart_file(fsio: &FsIo, path: &Path) -> anyhow::Result<Vec<u8>> {
+    analyze_chart_file_with_prior(fsio, path, None)
+}
+
+/// [`analyze_chart_file`] with a semantic prior (see [`chart_analyzer::SemanticPrior`]); `None`
+/// is the signal alone.
+pub fn analyze_chart_file_with_prior(
+    fsio: &FsIo,
+    path: &Path,
+    prior: Option<&SemanticPrior>,
+) -> anyhow::Result<Vec<u8>> {
     let cancelled = AtomicBool::new(false);
-    Chart::from_analysis(chart_analyzer::analyze_file(fsio, path, &cancelled)?).encode()
+    Chart::from_analysis(chart_analyzer::analyze_file_with_prior(
+        fsio,
+        path,
+        &cancelled,
+        prior,
+        &chart_analyzer::Params::default(),
+    )?)
+    .encode()
 }
 
 /// [`analyze_chart_file`] of audio that is no file here, such as the whole of a streamed track
@@ -731,6 +749,22 @@ impl Visualizer {
         playing: bool,
         fsio: Option<Arc<FsIo>>,
     ) {
+        self.set_playback_with_prior(path, position, playing, fsio, None, String::new());
+    }
+
+    /// [`Self::set_playback`] with the semantic prior the file's chart is made with, and the key
+    /// that names it (see [`ChartSource::LocalFile`]): a chart kept under another key is not the
+    /// one of this playback, so a track whose semantic record changed is analysed again. An empty
+    /// key and no prior are the signal alone.
+    pub fn set_playback_with_prior(
+        &self,
+        path: Option<&Path>,
+        position: Duration,
+        playing: bool,
+        fsio: Option<Arc<FsIo>>,
+        prior: Option<SemanticPrior>,
+        prior_key: String,
+    ) {
         // The ownership check and the write share one lock acquisition, so a feed report
         // cannot install a remote source between them.
         let playback = lock(&self.shared.playback);
@@ -741,6 +775,8 @@ impl Visualizer {
             Some(path) => ChartSource::LocalFile {
                 path: path.to_path_buf(),
                 fsio,
+                prior,
+                prior_key,
             },
             None => ChartSource::None,
         };
@@ -2013,6 +2049,8 @@ mod tests {
         let source = ChartSource::LocalFile {
             path: path.to_path_buf(),
             fsio: Some(Arc::clone(&fsio)),
+            prior: None,
+            prior_key: String::new(),
         };
         let chart = Arc::new(Chart::decode(&feed_chart_bytes()).unwrap());
         *lock(&visualizer.shared.kept_chart) = Some((source.clone(), chart));
@@ -2022,6 +2060,8 @@ mod tests {
         let other_filesystem = ChartSource::LocalFile {
             path: path.to_path_buf(),
             fsio: Some(Arc::new(FsIo::new())),
+            prior: None,
+            prior_key: String::new(),
         };
         assert!(
             visualizer
@@ -2033,8 +2073,32 @@ mod tests {
         let other_path = ChartSource::LocalFile {
             path: Path::new("/music/other.flac").to_path_buf(),
             fsio: Some(Arc::clone(&fsio)),
+            prior: None,
+            prior_key: String::new(),
         };
         assert!(visualizer.cached_chart(&other_path).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_retained_chart_is_returned_only_for_the_same_prior_key() {
+        let visualizer = Visualizer::new();
+        let fsio = Arc::new(FsIo::new());
+        let local = |key: &str| ChartSource::LocalFile {
+            path: Path::new("/music/song.flac").to_path_buf(),
+            fsio: Some(Arc::clone(&fsio)),
+            prior: (!key.is_empty()).then(SemanticPrior::default),
+            prior_key: key.to_string(),
+        };
+        let chart = Arc::new(Chart::decode(&feed_chart_bytes()).unwrap());
+        *lock(&visualizer.shared.kept_chart) = Some((local(""), chart));
+        assert!(visualizer.cached_chart(&local("")).unwrap().is_some());
+        assert!(
+            visualizer
+                .cached_chart(&local("full_285d:abc"))
+                .unwrap()
+                .is_none(),
+            "a cold, signal-only chart is stale once the track has a prior"
+        );
     }
 
     #[test]

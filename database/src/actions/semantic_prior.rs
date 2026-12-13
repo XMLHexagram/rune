@@ -1,0 +1,210 @@
+//! The shared runtime resolver of a track's semantic prior (viz-arch phase 3a): which prior the
+//! chart analysis of a file may use, and a key that names what the prior depends on so that a
+//! retained chart made without it (or with another one) can be told stale.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use chart_analyzer::SemanticPrior;
+use fsio::FsIo;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QuerySelect, RelationTrait,
+};
+use semantic_tone::default_vocab;
+use seq_macro::seq;
+
+use crate::actions::analysis::current_analysis_condition;
+use crate::actions::semantic_tone::{
+    DEFAULT_VOCAB_VERSION, ExtractionMode, PRIOR_CALIBRATION_VERSION,
+    current_semantic_tone_condition, decode_and_predict_285, resolve_default_model,
+    semantic_prior_from_json, semantic_prior_from_prediction,
+};
+use crate::entities::{media_analysis, media_analysis_semantic_tone, media_files};
+
+/// Whether Tier 2 (a 285-D prediction made on the fly from the stored `rune_61` row) may be used.
+/// It stays off until the stored `Decimal` values are shown to give the same thresholded
+/// predictions as a fresh `analysis::analyze_audio` on the real weights: the test
+/// `tier2_decimal_quantisation_keeps_thresholded_predictions` checks it where the weights are
+/// there (they are Git LFS, not in every checkout) and fails if this is `true` and the check does.
+pub const TIER2_QUANTIZATION_VERIFIED: bool = false;
+
+/// Which way a prior was resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorTier {
+    /// A current `full_285d` row of this content: no audio was decoded.
+    Cached285d,
+    /// A 285-D prediction made now from a complete, current `media_analysis` row.
+    OnTheFly285d,
+    /// No prior: not analysed, no model, an `unknown` or `fallback_61d` row, a stale or
+    /// incomplete row, or JSON that does not parse. The analysis is the pure signal's.
+    PureDsp,
+}
+
+/// A track's resolved semantic prior and what it was made from.
+#[derive(Debug, Clone)]
+pub struct ResolvedSemanticPrior {
+    pub prior: Option<SemanticPrior>,
+    /// Names what the prior depends on: the content (hash and size), the extraction mode, the
+    /// model, the vocabulary and the calibration version; empty with no prior. A retained chart
+    /// made with another key is stale.
+    pub prior_key: String,
+    pub tier: PriorTier,
+}
+
+impl ResolvedSemanticPrior {
+    /// No prior: the pure signal analysis, and an empty key.
+    pub fn pure_dsp() -> Self {
+        Self {
+            prior: None,
+            prior_key: String::new(),
+            tier: PriorTier::PureDsp,
+        }
+    }
+}
+
+/// The prior key of a row (see [`ResolvedSemanticPrior::prior_key`]).
+pub fn semantic_prior_key(
+    tier: &str,
+    content_hash: &str,
+    content_size: i64,
+    mode: ExtractionMode,
+    model_sha256: &str,
+    vocab_version: &str,
+) -> String {
+    format!(
+        "{tier}|{content_hash}|{content_size}|{}|{model_sha256}|{vocab_version}|{PRIOR_CALIBRATION_VERSION}",
+        mode.as_str()
+    )
+}
+
+/// The 61-D `rune_61` vector of a `media_analysis` row, or `None` when any of its 61 values is
+/// missing (NULL) or not finite: unlike `AggregatedAnalysisResult::from`, a missing value is not
+/// read as 0.
+pub fn complete_rune_61(m: &media_analysis::Model) -> Option<[f32; 61]> {
+    use rust_decimal::prelude::ToPrimitive;
+    let mut v: Vec<Option<rust_decimal::Decimal>> = vec![
+        m.rms,
+        m.zcr,
+        m.energy,
+        m.spectral_centroid,
+        m.spectral_flatness,
+        m.spectral_slope,
+        m.spectral_rolloff,
+        m.spectral_spread,
+        m.spectral_skewness,
+        m.spectral_kurtosis,
+    ];
+    seq!(N in 0..12 { v.push(m.chroma~N); });
+    v.push(m.perceptual_spread);
+    v.push(m.perceptual_sharpness);
+    seq!(N in 0..24 { v.push(m.perceptual_loudness~N); });
+    seq!(N in 0..13 { v.push(m.mfcc~N); });
+    let floats: Vec<f32> = v
+        .into_iter()
+        .map(|d| d.and_then(|d| d.to_f64()).map(|x| x as f32))
+        .collect::<Option<Vec<f32>>>()?;
+    let out: [f32; 61] = floats.try_into().ok()?;
+    out.iter().all(|x| x.is_finite()).then_some(out)
+}
+
+/// The semantic prior of the file `file` (at `audio_path`), in three tiers:
+///
+/// 1. A current `full_285d` row of this content (its `source_hash`/`source_size` are the file's
+///    `content_hash`/`content_size`): the prior of the row, no audio decoded.
+/// 2. Only when [`TIER2_QUANTIZATION_VERIFIED`]: a complete, current `media_analysis` row, the
+///    default model and a file to decode: a 285-D prediction made now from the stored 61-D summary.
+/// 3. Anything else, `None`: the pure signal analysis.
+///
+/// A streamed track (no file) never gets here; the caller passes `None`.
+pub async fn resolve_semantic_prior(
+    db: &impl ConnectionTrait,
+    fsio: &FsIo,
+    file: &media_files::Model,
+    audio_path: &Path,
+) -> Result<ResolvedSemanticPrior> {
+    let (Some(content_hash), Some(content_size)) = (&file.content_hash, file.content_size) else {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    };
+    if content_hash.trim().is_empty() || content_size < 0 {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    }
+
+    // Tier 1.
+    let row = media_analysis_semantic_tone::Entity::find()
+        .join(
+            JoinType::InnerJoin,
+            media_analysis_semantic_tone::Relation::MediaFiles.def(),
+        )
+        .filter(current_semantic_tone_condition())
+        .filter(media_analysis_semantic_tone::Column::FileId.eq(file.id))
+        .one(db)
+        .await?;
+    if let Some(row) = row
+        && ExtractionMode::parse(&row.extraction_mode) == ExtractionMode::Full285d
+    {
+        let prior = semantic_prior_from_json(&row.tags_json, &row.tones_json);
+        if prior == SemanticPrior::default() {
+            return Ok(ResolvedSemanticPrior::pure_dsp());
+        }
+        return Ok(ResolvedSemanticPrior {
+            prior_key: semantic_prior_key(
+                "t1",
+                content_hash,
+                content_size,
+                ExtractionMode::Full285d,
+                &row.model_sha256,
+                &row.vocab_version,
+            ),
+            prior: Some(prior),
+            tier: PriorTier::Cached285d,
+        });
+    }
+
+    // Tier 2.
+    if !TIER2_QUANTIZATION_VERIFIED {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    }
+    let Some(model) = resolve_default_model() else {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    };
+    if model.input_dim == 187 {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    }
+    let analysis_row = media_analysis::Entity::find()
+        .join(
+            JoinType::InnerJoin,
+            media_analysis::Relation::MediaFiles.def(),
+        )
+        .filter(current_analysis_condition())
+        .filter(media_analysis::Column::FileId.eq(file.id))
+        .one(db)
+        .await?;
+    let Some(rune_61) = analysis_row.as_ref().and_then(complete_rune_61) else {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    };
+    let (fsio, path) = (fsio.clone(), audio_path.to_path_buf());
+    let predicted = tokio::task::spawn_blocking(move || {
+        let (pred, ..) = decode_and_predict_285(&fsio, &path, &rune_61, model)?;
+        Ok::<_, anyhow::Error>(semantic_prior_from_prediction(&pred, default_vocab()))
+    })
+    .await
+    .context("Semantic prior worker panicked")?;
+    let Ok(prior) = predicted else {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    };
+    if prior == SemanticPrior::default() {
+        return Ok(ResolvedSemanticPrior::pure_dsp());
+    }
+    Ok(ResolvedSemanticPrior {
+        prior_key: semantic_prior_key(
+            "t2",
+            content_hash,
+            content_size,
+            ExtractionMode::Full285d,
+            &model.sha256,
+            DEFAULT_VOCAB_VERSION,
+        ),
+        prior: Some(prior),
+        tier: PriorTier::OnTheFly285d,
+    })
+}

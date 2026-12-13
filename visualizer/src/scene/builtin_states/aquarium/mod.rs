@@ -209,6 +209,29 @@ impl Default for AquariumState {
     }
 }
 
+/// The scene's events for the chart's `events` of one step. A beat is a kick unless a low onset
+/// is near it (that onset is the kick), and unless the chart is `drumless`: the grid that goes on
+/// under a song with no drums is no kick.
+fn chart_pending(events: &[ChartEvent], drumless: bool, pending: &mut Vec<(u8, f64)>) {
+    for ev in events {
+        if ev.kind == ChartEventKind::Beat
+            && (drumless
+                || events
+                    .iter()
+                    .any(|o| o.kind == ChartEventKind::Low && (o.time - ev.time).abs() < 0.14))
+        {
+            continue;
+        }
+        let kind = match ev.kind {
+            ChartEventKind::Beat | ChartEventKind::Low => EV_KICK,
+            ChartEventKind::Mid => EV_SNARE,
+            ChartEventKind::High => EV_HAT,
+            ChartEventKind::Accent => EV_ACCENT,
+        };
+        pending.push((kind, f64::from(ev.strength.clamp(0.1, 1.0))));
+    }
+}
+
 impl AquariumState {
     fn reset_state(&mut self, song_seed: u32, has_chart: bool) {
         self.seed = session_seed();
@@ -348,26 +371,11 @@ impl AquariumState {
             if eval_t > from {
                 self.chart_scratch.clear();
                 ch.events_in(f64::from(from), f64::from(eval_t), &mut self.chart_scratch);
-                for idx in 0..self.chart_scratch.len() {
-                    let ev = self.chart_scratch[idx];
-                    if ev.kind == ChartEventKind::Beat {
-                        let has_low_near = self.chart_scratch.iter().any(|o| {
-                            o.kind == ChartEventKind::Low && (o.time - ev.time).abs() < 0.14
-                        });
-                        if has_low_near {
-                            continue;
-                        }
-                    }
-                    let kind = match ev.kind {
-                        ChartEventKind::Beat | ChartEventKind::Low => EV_KICK,
-                        ChartEventKind::Mid => EV_SNARE,
-                        ChartEventKind::High => EV_HAT,
-                        ChartEventKind::Accent => EV_ACCENT,
-                    };
-                    self.aquarium
-                        .pending
-                        .push((kind, f64::from(ev.strength.clamp(0.1, 1.0))));
-                }
+                chart_pending(
+                    &self.chart_scratch,
+                    ch.drumless(),
+                    &mut self.aquarium.pending,
+                );
             }
         } else {
             self.pump_live_fallback(dt, low, mid, high, impact);
@@ -1076,5 +1084,60 @@ mod tests {
             acc_compose_flip / nf / tot * 100.0
         );
         println!("  TOTAL:             {:6.3}ms", tot);
+    }
+
+    fn ev(time: f32, kind: ChartEventKind) -> ChartEvent {
+        ChartEvent {
+            time,
+            strength: 0.8,
+            kind,
+        }
+    }
+
+    #[test]
+    fn a_drumless_grid_makes_no_phantom_kick() {
+        // Empty percussion, the grid goes on: four beats and nothing else.
+        let beats: Vec<ChartEvent> = (0..4)
+            .map(|i| ev(i as f32 * 0.5, ChartEventKind::Beat))
+            .collect();
+        let mut pending = vec![];
+        chart_pending(&beats, true, &mut pending);
+        assert!(pending.is_empty(), "{pending:?}");
+        // The same grid in a song with drums stays a kick per beat.
+        chart_pending(&beats, false, &mut pending);
+        assert_eq!(pending.len(), 4);
+        assert!(pending.iter().all(|&(k, _)| k == EV_KICK));
+    }
+
+    #[test]
+    fn real_kicks_are_kicks_and_their_beats_are_not_doubled() {
+        let events = [
+            ev(1.0, ChartEventKind::Beat),
+            ev(1.02, ChartEventKind::Low),
+            ev(1.5, ChartEventKind::Beat),
+            ev(1.5, ChartEventKind::Mid),
+        ];
+        // With drums: the low onset's kick, the lone beat's kick, the snare.
+        let mut pending = vec![];
+        chart_pending(&events, false, &mut pending);
+        let kinds: Vec<u8> = pending.iter().map(|p| p.0).collect();
+        assert_eq!(kinds, vec![EV_KICK, EV_KICK, EV_SNARE]);
+        // Without (drum weight under one half): only what was heard, the low onset.
+        let mut pending = vec![];
+        chart_pending(&events, true, &mut pending);
+        let kinds: Vec<u8> = pending.iter().map(|p| p.0).collect();
+        assert_eq!(kinds, vec![EV_KICK, EV_SNARE]);
+    }
+
+    #[test]
+    fn a_fast_song_over_170_bpm_keeps_every_kick() {
+        // 180 BPM: a low onset every 1/3 s, all of them kicks; none is dropped or folded.
+        let events: Vec<ChartEvent> = (0..9)
+            .map(|i| ev(i as f32 * 60.0 / 180.0, ChartEventKind::Low))
+            .collect();
+        let mut pending = vec![];
+        chart_pending(&events, false, &mut pending);
+        assert_eq!(pending.len(), 9);
+        assert!(pending.iter().all(|&(k, _)| k == EV_KICK));
     }
 }

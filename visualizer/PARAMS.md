@@ -227,6 +227,7 @@ Numbers written inside functions, not named constants. Not checked by the ledger
 | name | where | value | in s or Hz | class | source | note |
 |---|---|---|---|---|---|---|
 | beat event strength | chart.rs:822 | clamp(0.1, 1.0) |  | none | none | Strength of a beat event, from the analyzer's `Beat.strength` (which is `onset / strength_full`, `strength_full` having no source). No record of how it was chosen. |
+| drumless chart | chart.rs (`Chart::drumless`) | `drum_weight < 0.5` |  | E (pending hand test) | editorial: the middle of the 0 to 1 drum weight; the analysis writes 0 or 1 unless `drum_a < drum_b` | A chart under this weight has no kick of its own in the beat grid: `Aquarium` and `Endless Subway` make no kick of a beat that no low onset covers. |
 | onset event strength | chart.rs:841 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
 | section accent strength | chart.rs:854 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
 | envelope cut-off | chart.rs:1075 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |

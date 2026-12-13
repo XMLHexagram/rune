@@ -363,6 +363,7 @@ async fn insert_semantic_tone_row(
         embedding_dim: ActiveValue::Set(0),
         embedding_blob: ActiveValue::Set(Vec::new()),
         updated_at: ActiveValue::Set("2026-12-10T00:00:00Z".to_owned()),
+        extraction_mode: ActiveValue::Set("full_285d".to_owned()),
         ..Default::default()
     }
     .insert(db)

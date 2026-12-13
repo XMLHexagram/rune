@@ -952,6 +952,13 @@ impl Chart {
         state.bar = a.bar as f64 + (a.pos as f64 + phase) / state.beats_per_bar;
     }
 
+    /// Whether the chart says the song has no drums: its drum weight is under one half. A beat of
+    /// such a chart is the grid the analysis kept, not a kick that was heard, so a scene that
+    /// plays a kick for a beat should not (a kick it heard is a `Low` event).
+    pub fn drumless(&self) -> bool {
+        self.drum_weight < 0.5
+    }
+
     fn section_at(&self, t: f64, state: &mut ChartState) {
         let sections = &self.sections;
         if sections.is_empty() {
@@ -1139,6 +1146,13 @@ pub enum ChartSource {
     LocalFile {
         path: PathBuf,
         fsio: Option<Arc<FsIo>>,
+        /// The semantic prior the chart is made with (`None`: the signal alone).
+        prior: Option<chart_analyzer::SemanticPrior>,
+        /// Names the prior the chart was made with: the content of the file as the analysis took
+        /// it and the prior, its model and its configuration. Empty for no prior. A chart kept
+        /// under another key is not reused: a track whose semantic record was upgraded gets a
+        /// new chart, not the old one of the signal alone.
+        prior_key: String,
     },
     /// A track this device's player streams: `id` names the track (the same for every download
     /// of it), `audio` is the player's download of it, once the player has one.
@@ -1161,13 +1175,18 @@ impl ChartSource {
                 Self::LocalFile {
                     path: current_path,
                     fsio: current_fsio,
+                    prior_key: current_key,
+                    ..
                 },
                 Self::LocalFile {
                     path: next_path,
                     fsio: next_fsio,
+                    prior_key: next_key,
+                    ..
                 },
             ) => {
                 current_path == next_path
+                    && current_key == next_key
                     && match (current_fsio, next_fsio) {
                         (Some(current), Some(next)) => Arc::ptr_eq(current, next),
                         (None, None) => true,
@@ -1334,12 +1353,15 @@ impl ChartFollower {
             } else if let ChartSource::LocalFile {
                 fsio: Some(fsio),
                 path,
+                prior,
+                ..
             } = &self.source
                 && !path.as_os_str().is_empty()
             {
                 self.loading = Some(self.analyse(Analysis::File {
                     fsio: Arc::clone(fsio),
                     path: path.clone(),
+                    prior: prior.clone(),
                 }));
             }
         }
@@ -1499,6 +1521,7 @@ enum Analysis {
     File {
         fsio: Arc<FsIo>,
         path: PathBuf,
+        prior: Option<chart_analyzer::SemanticPrior>,
     },
     Source {
         reader: Box<dyn MediaSource>,
@@ -1518,7 +1541,13 @@ impl Analysis {
 
     fn run(self, cancel: &AtomicBool) -> anyhow::Result<chart_analyzer::Chart> {
         match self {
-            Self::File { fsio, path } => chart_analyzer::analyze_file(&fsio, &path, cancel),
+            Self::File { fsio, path, prior } => chart_analyzer::analyze_file_with_prior(
+                &fsio,
+                &path,
+                cancel,
+                prior.as_ref(),
+                &chart_analyzer::Params::default(),
+            ),
             Self::Source {
                 reader,
                 extension,
@@ -2306,6 +2335,8 @@ mod tests {
             source: ChartSource::LocalFile {
                 path: path.to_path_buf(),
                 fsio: Some(fsio),
+                prior: None,
+                prior_key: String::new(),
             },
             position: Duration::from_secs_f64(position),
             playing: false,
@@ -2542,6 +2573,8 @@ mod tests {
         without_source.source = ChartSource::LocalFile {
             path: path.clone(),
             fsio: None,
+            prior: None,
+            prior_key: String::new(),
         };
         assert!(follower.tick(&without_source, Instant::now()).is_none());
         assert!(follower.loading.is_none());
@@ -2550,6 +2583,8 @@ mod tests {
             source: ChartSource::LocalFile {
                 path: PathBuf::new(),
                 fsio: Some(Arc::new(FsIo::new())),
+                prior: None,
+                prior_key: String::new(),
             },
             ..playing(&path, 1.0)
         };
@@ -2835,6 +2870,8 @@ mod tests {
         changed_source.source = ChartSource::LocalFile {
             path: long.clone(),
             fsio: Some(Arc::new(FsIo::new())),
+            prior: None,
+            prior_key: String::new(),
         };
         follower.tick(&changed_source, Instant::now());
         assert!(first.load(Ordering::Relaxed));
@@ -2918,6 +2955,75 @@ mod tests {
         assert!(
             kept.lock().unwrap().is_none(),
             "the kept chart was not consumed"
+        );
+    }
+
+    fn playing_with_key(path: &Path, fsio: &Arc<FsIo>, key: &str) -> Playback {
+        let mut playback = playing_with(path, 2.0, Arc::clone(fsio));
+        let ChartSource::LocalFile {
+            prior, prior_key, ..
+        } = &mut playback.source
+        else {
+            unreachable!()
+        };
+        *prior = (!key.is_empty()).then(chart_analyzer::SemanticPrior::default);
+        *prior_key = key.to_string();
+        playback
+    }
+
+    #[test]
+    fn a_chart_of_the_signal_alone_is_not_kept_for_a_semantic_upgrade_of_the_same_file() {
+        // Cold playback (no prior, key ""): the chart of the signal alone is retained. The track's
+        // semantic record is upgraded meanwhile; a controller that attaches now plays it with
+        // another key and must get a new analysis, not the stale chart.
+        let kept = KeptChart::default();
+        let path = Path::new("/music/song.flac");
+        let fsio = Arc::new(FsIo::new());
+        let cold = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
+        follower.chart = Some(Arc::clone(&cold));
+        drop(follower);
+        assert!(kept.lock().unwrap().is_some(), "the cold chart is retained");
+
+        // The same key: the retained chart.
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        assert!(
+            follower
+                .tick(&playing_with_key(path, &fsio, ""), Instant::now())
+                .is_some()
+        );
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &cold))
+        );
+        assert!(follower.loading.is_none());
+        drop(follower);
+
+        // Another key: not the retained chart, and the file is analysed again (with the prior).
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
+        assert!(follower.tick(&upgraded, Instant::now()).is_none());
+        assert!(follower.chart.is_none());
+        assert!(follower.cancel.is_some(), "the upgraded track was analysed");
+        assert!(kept.lock().unwrap().is_none());
+        drop(follower);
+
+        // And the chart made under the new key is retained under it, not for the old one.
+        let upgraded_chart = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&upgraded, Instant::now());
+        follower.chart = Some(Arc::clone(&upgraded_chart));
+        drop(follower);
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        assert!(follower.tick(&upgraded, Instant::now()).is_some());
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &upgraded_chart))
         );
     }
 }

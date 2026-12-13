@@ -123,8 +123,11 @@ impl SubwayTimeline {
                     if ev.time <= self.last_chart_t {
                         continue;
                     }
+                    // The grid under a song with no drums is no kick; a beat with a low onset near
+                    // it is that onset's kick.
                     if ev.kind == ChartEventKind::Beat
-                        && low_times.iter().any(|&lt| (lt - ev.time).abs() < 0.14)
+                        && (ch.drumless()
+                            || low_times.iter().any(|&lt| (lt - ev.time).abs() < 0.14))
                     {
                         continue;
                     }
@@ -313,7 +316,8 @@ impl BeatState {
     }
 
     /// Current effective BPM derived from the 12-sample median of recent kick intervals
-    /// with `[80, 170]` BPM octave folding, falling back to `fallback_bpm` or `110.0`.
+    /// folded into `[80, 220)` BPM (220 is the fastest tempo the scene takes, as for the fallback:
+    /// a real fast kick pattern is not halved), falling back to `fallback_bpm` or `110.0`.
     pub fn bpm_now(&self, fallback_bpm: f32) -> f32 {
         if self.kick_iv.len() >= 4 {
             let mut a = self.kick_iv.clone();
@@ -323,7 +327,7 @@ impl BeatState {
             while b < 80.0 {
                 b *= 2.0;
             }
-            while b > 170.0 {
+            while b >= 220.0 {
                 b /= 2.0;
             }
             return b;
@@ -1512,6 +1516,92 @@ mod tests {
                 gap >= 0.45 - 1e-4,
                 "snare interval {gap:.3}s violates >= 0.45s cooldown ({w:?})"
             );
+        }
+    }
+
+    fn kicks(times: &[f64]) -> Vec<f64> {
+        times.to_vec()
+    }
+
+    /// The `KICK`s that `pump` fires over `secs` seconds of `chart`, as `(time, strength)`.
+    fn kicks_fired(chart: &Chart, bpm: f32, secs: f32) -> Vec<(f32, f32)> {
+        let mut timeline = SubwayTimeline::new();
+        let mut out = vec![];
+        let mut now = 0.0;
+        while now <= secs {
+            for (t, kind, s) in timeline.pump(now, Some(chart), bpm, 0.5, 0.2, 0.2, 0.2, false) {
+                if kind == EV_KICK {
+                    out.push((t, s));
+                }
+            }
+            now += 0.05;
+        }
+        out
+    }
+
+    fn grid_chart(bpm: f64, secs: f64, drum_weight: f64, low: &[f64]) -> Chart {
+        let mut raw = chart_analyzer::Chart::empty(secs);
+        let period = 60.0 / bpm;
+        raw.tempo.bpm = bpm;
+        raw.tempo.confidence = 1.0;
+        raw.drum_weight = drum_weight;
+        raw.beats = (0..(secs / period) as usize)
+            .map(|i| chart_analyzer::chart::Beat {
+                t: i as f64 * period,
+                bar: (i / 4) as i64,
+                pos: (i % 4) as i64,
+                strength: 0.8,
+                confidence: 1.0,
+            })
+            .collect();
+        raw.streams.low.events = low.iter().map(|&t| [t, 0.9]).collect();
+        Chart::from_analysis(raw)
+    }
+
+    #[test]
+    fn an_empty_percussion_chart_with_a_grid_fires_no_phantom_kick() {
+        // A piano or a pad: the analysis kept a grid (drum weight 0) and no low onset.
+        let chart = grid_chart(120.0, 10.0, 0.0, &[]);
+        assert!(chart.drumless());
+        assert!(kicks_fired(&chart, 120.0, 8.0).is_empty());
+        // The same grid of a chart that says it has drums (an old chart reads as weight 1) is
+        // what it always was: a kick on every beat.
+        let drums = grid_chart(120.0, 10.0, 1.0, &[]);
+        assert!(!drums.drumless());
+        assert!(kicks_fired(&drums, 120.0, 8.0).len() >= 14);
+    }
+
+    #[test]
+    fn real_low_onsets_are_kicks_in_a_drumless_chart_too() {
+        // Drum weight under one half but real low events (a piano that gets a kit): its kicks play.
+        let low: Vec<f64> = (0..10).map(|i| 1.0 + i as f64 * 0.5).collect();
+        let chart = grid_chart(120.0, 10.0, 0.0, &low);
+        let fired = kicks_fired(&chart, 120.0, 8.0);
+        let times: Vec<f64> = fired.iter().map(|k| f64::from(k.0)).collect();
+        assert_eq!(times.len(), low.len(), "{times:?}");
+        for (got, want) in kicks(&times).iter().zip(&low) {
+            assert!((got - want).abs() < 0.01, "{got} {want}");
+        }
+        // With a kit all the way (weight 1) the beats that no low onset covers are kicks as well.
+        let drums = grid_chart(120.0, 10.0, 1.0, &low);
+        assert!(kicks_fired(&drums, 120.0, 8.0).len() >= low.len());
+    }
+
+    #[test]
+    fn a_fast_kick_pattern_over_170_bpm_is_not_halved() {
+        let mut beats = BeatState::default();
+        for i in 0..8 {
+            beats.fire(i as f32 * 60.0 / 180.0, EV_KICK, 1.0);
+        }
+        let bpm = beats.bpm_now(110.0);
+        assert!((bpm - 180.0).abs() < 0.5, "{bpm}");
+        // 100 and 140 are as they were, and a slow pattern is still doubled into the range.
+        for (kick_bpm, want) in [(100.0f32, 100.0f32), (140.0, 140.0), (60.0, 120.0)] {
+            let mut b = BeatState::default();
+            for i in 0..8 {
+                b.fire(i as f32 * 60.0 / kick_bpm, EV_KICK, 1.0);
+            }
+            assert!((b.bpm_now(110.0) - want).abs() < 0.5, "{kick_bpm}");
         }
     }
 }
