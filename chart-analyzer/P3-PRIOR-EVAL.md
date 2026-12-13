@@ -304,4 +304,75 @@ Out-of-fold priors (run `f_oof`), the honest dev estimate:
 
 ## 9. Single run on the 888-test split
 
-(see the next section of this file, written after the run)
+Run once, at commit `48bdf814a` (clean tree), with the constants of section 4 to 6 and no change after
+the result. The test has no Phase 0 base, so the `prior = None` run is its own baseline (the dev `None`
+run was byte-identical to the base, section 8). Priors come from `dump_semantic_tone --split test`
+(`test_priors.jsonl`, 888 tracks). Tempo and beat grid: unchanged in 888 of 888 tracks.
+
+**Result: `eval compare` RESULT: FAIL (1 drum-tagged track).** The dev gate passed, the test gate did not:
+
+| cell | track | events/s low/mid/high, none | with prior | drum weight |
+|---|---|---|---|---|
+| ballroom/Rumba-Misc | `Media-103911.wav` | 3.71 / 2.71 / 1.45 | 1.23 / 1.38 / 0.98 (33 % / 51 % / 68 %) | 0.391 |
+
+The model says no kit with probability 0.93 (`genre:classical` 0.83, piano 0.64, acousticness 0.79); the track
+measures inside the ambiguous band. It is the same case as the noisy Ballroom labels of section 2: the
+label is `yes` (the cell is tagged with drums), and the recording may well have none, but the gate takes
+the label as given. The prior cost this one track more than half of its low events. The other tracks that lost
+events (7 Waltz, 1 Viennese Waltz, 1 GTZAN country, 1 GTZAN jazz) are in cells with no drum label and do not
+decide the gate; the Waltz cells are tagged `unknown`.
+
+Not done, by the protocol: changing the floor, the attenuation or the minimum confidence to pass this track
+(the numbers of section 5 say a floor of 0.5 would, at a cost of most of the gain), and re-running. The
+choice is the owner's (see the decision note in the hand-off).
+
+Per cell (`*`: the bootstrap interval excludes 0; plan columns are paired differences per cell):
+
+| cell | tracks | chart bytes differ | mean drum weight base→new | Δ beat F | Δ phantom low | Δ phantom mid | Δ phantom high | Δ onset F harmonic | plan Δ hits/min | plan Δ effects/min |
+|---|---:|---:|---|---|---|---|---|---|---|---|
+| asap/piano-classical | 20 | 20 of 20 | 0.550 → 0.166 | +0.000 | -2.097* | -1.534* | -0.591* | – | -3.106 | +0.000 |
+| ballroom/ChaChaCha | 54 | 1 of 54 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| ballroom/Jive | 29 | 0 of 29 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| ballroom/Quickstep | 40 | 3 of 40 | 1.000 → 0.998 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| ballroom/Rumba-American | 2 | 2 of 2 | 1.000 → 0.992 | +0.000 | – | – | – | – | +0.000 (n<4) | +0.000 (n<4) |
+| ballroom/Rumba-International | 24 | 6 of 24 | 1.000 → 0.988 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| ballroom/Rumba-Misc | 20 | 11 of 20 | 0.950 → 0.901 | +0.000 | +0.000 | +0.000 | +0.000 | – | +0.661 | +0.000 |
+| ballroom/Samba | 42 | 1 of 42 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| ballroom/Tango | 36 | 6 of 36 | 0.972 → 0.922 | +0.000 | -0.472 | -0.535 | -0.283 | – | +0.000 | +0.000 |
+| ballroom/VienneseWaltz | 32 | 15 of 32 | 0.875 → 0.730 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| ballroom/Waltz | 54 | 32 of 54 | 0.537 → 0.385 | +0.000 | – | – | – | – | +0.035 | +0.000 |
+| corpus/built | 11 | 0 of 11 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| corpus/real | 10 | 1 of 10 | 1.000 → 0.939 | – | – | – | – | – | +0.000 | +0.000 |
+| corpus/rubato | 2 | 2 of 2 | 0.000 → 0.000 | – | -0.441 | -0.045 | -0.015 | – | -1.188 (n<4) | +0.000 (n<4) |
+| gtzan/blues | 54 | 14 of 54 | 0.963 → 0.947 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/classical | 51 | 42 of 51 | 0.353 → 0.115 | +0.000 | -1.245* | -0.639* | -0.554* | – | +0.627 | +0.000 |
+| gtzan/country | 53 | 9 of 53 | 0.962 → 0.943 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/disco | 51 | 0 of 51 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/hiphop | 45 | 0 of 45 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/jazz | 44 | 18 of 44 | 0.682 → 0.660 | +0.000 | – | – | – | – | +0.318 | +0.000 |
+| gtzan/metal | 47 | 0 of 47 | 1.000 → 1.000 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/pop | 43 | 1 of 43 | 1.000 → 0.998 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/reggae | 43 | 2 of 43 | 1.000 → 0.998 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| gtzan/rock | 56 | 5 of 56 | 1.000 → 0.996 | +0.000 | – | – | – | – | +0.000 | +0.000 |
+| smd/piano-onsets | 25 | 25 of 25 | 0.520 → 0.157 | – | -1.554* | -1.092* | -0.435* | +0.057* | -0.003 | +0.000 |
+
+
+No-drum cells gain as on dev: ASAP phantom low -2.10, mid -1.53, high -0.59; SMD -1.55, -1.09, -0.44 with the
+harmonic onset F +0.057; GTZAN classical -1.25, -0.64, -0.55 (all `*`). Drum cells: beat F is unchanged
+everywhere; the only drum cell with a loss that is not noise is Ballroom Tango (phantom -0.47 / -0.54 / -0.28,
+no interval excludes 0).
+
+## 10. Limitations
+
+- Training-corpus overlap is `unknown`; the numbers are not a claim of generalisation to other music.
+- Drum labels come from the cell, not from listening. `no` is classical or piano only; `yes` is noisy in the
+  Ballroom Tango and Waltz cells. The 888-test failure is such a track, and also shows the labels cannot
+  settle the cases near the gate.
+- GTZAN has no reliable group; its folds are pseudo-groups.
+- Parameters are chosen on dev with the hard gate; only the head coefficients are cross-validated.
+- The no-drum evidence is classical/piano-shaped. Drumless pop, ambient and a-cappella music have no label in
+  any split, so the benefit for them is not measured; the head may also lower the drum weight of an
+  acoustic recording with a soft kit (the 888-test track).
+- Tier 2 costs +100 % CPU and 4x memory (section 7); only Tier 1 meets the +2 % bound.
+- Only the `acoustic_solo` head is on. `prior_w_instrumental`, the tempo and beatless parameters stay class E
+  and inert.
