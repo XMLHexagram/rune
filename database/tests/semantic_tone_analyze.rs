@@ -1,3 +1,5 @@
+#![allow(clippy::eq_op)] // `seq!` writes `N == 0` with N a literal
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

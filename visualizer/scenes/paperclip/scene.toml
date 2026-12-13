@@ -131,11 +131,11 @@ id = "clock"
 label = "The beat clock"
 range = [0.0, 1000000.0]
 
-# Seconds a beat lasts (60 / tempo) and beats to the bar: the length of a bar, which the camera's
+# Seconds a beat lasts (60 / beat_tempo) and beats to the bar: the length of a bar, which the camera's
 # slow moves and glides are counted in, and the bar a big move is on. Both are read raw.
 [[input]]
 id = "tempo"
-label = "The tempo"
+label = "The length of a beat (`beat_tempo`)"
 range = [0.0, 1000.0]
 
 [[input]]
@@ -219,7 +219,7 @@ when = { clamp = false, to = [0.0, 1.0] }
 
 [[bind]]
 target = "tempo"
-source = "tempo"
+source = "beat_tempo"
 how = "follow"
 when = { clamp = false, to = [0.0, 1.0] }
 

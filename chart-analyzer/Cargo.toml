@@ -20,7 +20,14 @@ serde = { version = "1.0.219", features = ["derive"] }
 symphonia = { version = "0.5.4", features = ["all-codecs", "all-formats"] }
 
 [dev-dependencies]
-serde_json = "1.0.140"
+# For the evaluation examples: the CPU time of a thread and the peak memory of the process.
+libc = "0.2"
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true
+
+# `eval` has tests of its own (the gate, the decision rule, the Front cache): `cargo test` runs them.
+[[example]]
+name = "eval"
+test = true

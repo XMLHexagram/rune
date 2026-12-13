@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Names the Python tools know the analyzer by.
-pub const ANALYZER: &str = "rune-1";
+pub const ANALYZER: &str = "rune-2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Chart {
@@ -23,6 +23,19 @@ pub struct Chart {
     pub streams: Streams,
     pub lead: Vec<LeadSpan>,
     pub curves: Curves,
+    /// How much the song sounds like it has drums, 0 to 1: the drum weight that the analysis
+    /// gives the percussive streams. 1 in a chart made before it was measured.
+    #[serde(default = "full_weight")]
+    pub drum_weight: f64,
+    /// The song's loudness range in LU (EBU Tech 3342, over the K-weighted short-term loudness of
+    /// each coarse frame); 0 in a chart made before it was measured, and for a song with no sound
+    /// above -70 LUFS.
+    #[serde(default)]
+    pub lra: f64,
+}
+
+fn full_weight() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -32,6 +45,12 @@ pub struct Tempo {
     pub confidence: f64,
     /// How fast the whole song sounds, Hz.
     pub feel: f64,
+    /// The octave of the motion against the beat grid: the scene moves at `bpm * 2^motion_octave`.
+    /// 0 in every chart the analyzer writes now: the motion follows the grid, also where the grid
+    /// took the slower of two octaves (owner decision 2026-12-09). A chart made earlier may carry 1
+    /// there (the motion kept the faster octave), and the visualizer still reads it.
+    #[serde(default)]
+    pub motion_octave: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -93,6 +112,23 @@ pub struct Curves {
     pub percussive: Vec<f64>,
     pub beat_conf: Vec<f64>,
     pub feel: Vec<f64>,
+    /// Tonal-centroid distance per second (Harte et al. 2006's harmonic change detection
+    /// function), of the full mix: it peaks where the harmony changes. Empty in a chart made
+    /// before it was measured.
+    #[serde(default)]
+    pub harmonic_change: Vec<f64>,
+    /// Harmonic and mid-band events per second over a 3 s window centred on the frame. On a song
+    /// with drums the mid events are drum hits too.
+    #[serde(default)]
+    pub note_density: Vec<f64>,
+    /// How the K-weighted short-term loudness is changing, LU per second (positive in a
+    /// crescendo); 0 within 1.5 s of the ends.
+    #[serde(default)]
+    pub swell: Vec<f64>,
+    /// The drum weight at each frame, 0 to 1: the weight the analysis gives a percussive event
+    /// there (the larger of the song's and the local one).
+    #[serde(default)]
+    pub drum_weight: Vec<f64>,
 }
 
 impl Chart {
@@ -103,7 +139,7 @@ impl Chart {
             events: vec![],
         };
         Chart {
-            version: 1,
+            version: 2,
             title: String::new(),
             audio: String::new(),
             duration,
@@ -113,6 +149,7 @@ impl Chart {
                 bpm: 0.0,
                 confidence: 0.0,
                 feel: 0.0,
+                motion_octave: 0,
             },
             beats: vec![],
             meter: Meter {
@@ -135,7 +172,13 @@ impl Chart {
                 percussive: vec![],
                 beat_conf: vec![],
                 feel: vec![],
+                harmonic_change: vec![],
+                note_density: vec![],
+                swell: vec![],
+                drum_weight: vec![],
             },
+            drum_weight: 1.0,
+            lra: 0.0,
         }
     }
 }

@@ -85,9 +85,9 @@ pub fn accent_shape(x: f32) -> f32 {
     (1.0 - (-x / ACCENT_RISE).exp()) * (-ACCENT_SETTLE * x).exp() * (1.0 - x) / ACCENT_PEAK
 }
 
-/// Whether the beat is followed, so that the tempo can be used for durations.
+/// Whether the beat is followed, so that `beat_tempo` can be used for durations.
 pub fn followed(music: &MusicValues) -> bool {
-    music.locked > FOLLOWED && music.tempo > 0.0
+    music.locked > FOLLOWED && music.beat_tempo > 0.0
 }
 
 /// Where the music is in its phrase: whole bars since the section started (counted as the camera
@@ -177,7 +177,7 @@ impl Course {
     }
 
     /// Advance by a frame of `dt` seconds with the music of the frame. While the beat is
-    /// followed its beat time runs at the tempo, and a push comes as it passes a whole beat;
+    /// followed its beat time runs at the beat tempo, and a push comes as it passes a whole beat;
     /// without, a hit pushes it on to the next whole beat, which it runs to at a beat of
     /// [`UNFOLLOWED_BEAT_SECONDS`] (faster if hits come faster), so that it eases as a beat does.
     /// A push is as strong as the music's `hit` then, at least [`PUSH_LEAST`].
@@ -185,7 +185,7 @@ impl Course {
         let motion = self.binds.motion(music);
         let followed = matches!(motion, Said::Source(_));
         let beat = if followed {
-            60.0 / music.tempo
+            60.0 / music.beat_tempo
         } else {
             self.binds.beat_seconds
         };
@@ -323,6 +323,7 @@ pub(crate) mod tests {
     fn music(intensity: f32) -> MusicValues {
         MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             locked: 1.0,
             meter: 4.0,
             intensity,
@@ -457,7 +458,11 @@ pub(crate) mod tests {
             let whole = motion[start + 30] - motion[start];
             assert!(early > 0.8 * whole, "{early} {whole}");
         }
-        let fast = MusicValues { tempo: 240.0, ..m };
+        let fast = MusicValues {
+            tempo: 240.0,
+            beat_tempo: 240.0,
+            ..m
+        };
         let mut quick = Course::new(&Phrase::default(), &fast);
         for _ in 0..60 {
             quick.tick(1.0 / 60.0, &fast);

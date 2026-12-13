@@ -105,6 +105,7 @@ const IN_KICK: usize = 6;
 const IN_AUDIBLE: usize = 7;
 const IN_FILL: usize = 8;
 const IN_ROD: usize = 9;
+const IN_BEAT_TEMPO: usize = 10;
 
 // Params order from growth/scene.toml (all 1-float):
 const PM_HITS: usize = 0;
@@ -465,7 +466,9 @@ impl GrowthState {
         let pace = (inp(ctx, IN_TEMPO) / 90.0).clamp(0.25, 3.0);
         self.per_beat = prm(ctx, PM_GROW) * pace * (0.7 + 0.6 * inp(ctx, IN_DRIVE));
 
-        let tick = inp(ctx, IN_TICK) > 0.5 || (onset && self.since_beat > 0.5 / pace);
+        // The lockout between ticks is a length of time in beats of the grid, not of the motion.
+        let beat_pace = (inp(ctx, IN_BEAT_TEMPO) / 90.0).clamp(0.25, 3.0);
+        let tick = inp(ctx, IN_TICK) > 0.5 || (onset && self.since_beat > 0.5 / beat_pace);
         if tick {
             let boost = if inp(ctx, IN_TICK) > 0.5 && inp(ctx, IN_BAR_LINE) > 0.5 {
                 prm(ctx, PM_BAR_BOOST)

@@ -301,6 +301,7 @@ mod tests {
         MusicValues {
             has_chart: 1,
             tempo: 120.0,
+            beat_tempo: 120.0,
             meter: 4.0,
             locked: 1.0,
             section,

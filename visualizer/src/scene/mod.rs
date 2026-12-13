@@ -114,6 +114,35 @@ impl Source {
         Ok(Manifest::parse(&text).context(MANIFEST)?.name)
     }
 
+    /// A fresh decider of the scene, and what a lab shows of it, for a tool that plans songs in
+    /// it (see `crate::plan::plan_builtin`).
+    pub(crate) fn plan_parts(&self) -> Result<(Decider, crate::lab::LabScene)> {
+        let (_, text) = self.read_text(MANIFEST)?;
+        let manifest = Manifest::parse(&text).context(MANIFEST)?;
+        let decider = Decider::new(&manifest);
+        let scene = crate::lab::LabScene {
+            shots: decider
+                .shots()
+                .into_iter()
+                .map(|(name, size, _)| (name, size.name()))
+                .collect(),
+            looks: decider.look_names(),
+            inputs: manifest.inputs.clone(),
+            params: manifest.params.clone(),
+            binds: manifest.binds.clone(),
+            param_values: manifest
+                .params
+                .iter()
+                .map(|p| match p.value() {
+                    Ok(Value::Float(v)) => v,
+                    Ok(Value::Int(v)) => v as f32,
+                    _ => 0.0,
+                })
+                .collect(),
+        };
+        Ok((decider, scene))
+    }
+
     /// The declared inputs of this scene, read from its manifest.
     pub fn required_inputs(&self) -> Result<SceneInputs> {
         let (_, text) = self.read_text(MANIFEST)?;

@@ -318,7 +318,7 @@ impl EndlessSubwayState {
         let fired = rt.timeline.pump(
             eval_t,
             ctx.chart,
-            ctx.music.tempo,
+            ctx.music.beat_tempo,
             inp(ctx, IN_ENERGY),
             inp(ctx, IN_LOW),
             inp(ctx, IN_MID),
@@ -349,7 +349,7 @@ impl EndlessSubwayState {
             eval_t,
             rt.wall,
             walk_speed,
-            ctx.music.tempo,
+            ctx.music.beat_tempo,
             &rt.beats,
             &mut rt.world,
             &rt.atlas,
@@ -516,6 +516,7 @@ mod tests {
     ) -> (Vec<f32>, CpuSurface) {
         let music = MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             ..Default::default()
         };
         let inputs = [0.65, 0.75, 0.5, 0.45, if index == 3 { 1.0 } else { 0.0 }];
@@ -889,6 +890,7 @@ mod tests {
             let mut pc = PixelCityState::default();
             let music = MusicValues {
                 tempo: 120.0,
+                beat_tempo: 120.0,
                 ..Default::default()
             };
             let inputs = [0.65, 0.75, 0.5, 0.45, 0.0];

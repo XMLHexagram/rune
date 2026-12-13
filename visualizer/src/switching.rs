@@ -6,7 +6,7 @@
 use crate::scene::MusicValues;
 use crate::transition::{CUTIN_BAND_SECONDS, CUTIN_MIN_HOLD_SECONDS, Durations, Transition};
 
-/// `locked` above this means the beat is followed, so that the tempo can be used for durations.
+/// `locked` above this means the beat is followed, so that `beat_tempo` can be used for durations.
 pub const FOLLOWED: f32 = 0.5;
 /// Without a followed beat: how long a fade takes out, and in, in seconds.
 pub const UNFOLLOWED_FADE_SECONDS: f64 = 0.4;
@@ -43,7 +43,7 @@ pub const DRESSED_FLASH_RISE_BEATS: f64 = 0.25;
 
 /// How long a beat is, if the beat is followed.
 fn beat_seconds(music: &MusicValues) -> Option<f64> {
-    (music.locked > FOLLOWED && music.tempo > 0.0).then(|| 60.0 / f64::from(music.tempo))
+    (music.locked > FOLLOWED && music.beat_tempo > 0.0).then(|| 60.0 / f64::from(music.beat_tempo))
 }
 
 /// The option a section's label picks among `options`: the same label gets the same one, so a
@@ -173,6 +173,7 @@ mod tests {
     fn a_lab_override_replaces_the_choice_and_none_restores_it() {
         let music = MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             locked: 1.0,
             has_chart: 1,
             ..MusicValues::default()
@@ -273,6 +274,7 @@ mod tests {
     fn a_requested_strong_switch_is_that_transition_with_its_durations() {
         let music = MusicValues {
             tempo: 100.0,
+            beat_tempo: 100.0,
             ..song(1.0)
         };
         assert_eq!(
@@ -292,6 +294,7 @@ mod tests {
     fn a_dressed_cut_is_short() {
         let music = MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             ..song(1.0)
         };
         // A beat is 0.5 s: the flash rises for a quarter of it and falls for twice as long.
@@ -349,6 +352,7 @@ mod tests {
         MusicValues {
             has_chart: 1,
             tempo: 120.0,
+            beat_tempo: 120.0,
             locked: 1.0,
             loudness: 0.5,
             section_label: label,
@@ -360,6 +364,7 @@ mod tests {
     fn no_chart() -> MusicValues {
         MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             loudness: 0.5,
             ..MusicValues::default()
         }

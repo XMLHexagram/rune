@@ -142,6 +142,12 @@ pub static SOURCES: &[Source] = &[
         |m, _| value(m.tempo),
     ),
     level_source(
+        "beat_tempo",
+        ALL,
+        "How long a beat is, in beats per minute, never 0: the speed's beat. Equals `tempo` unless the song's motion is an octave from its beat.",
+        |m, _| value(m.beat_tempo),
+    ),
+    level_source(
         "clock",
         ALL,
         "A beat clock that always runs; the fraction is the phase in the beat.",
@@ -385,6 +391,7 @@ mod tests {
     fn a_source_reads_its_field_and_an_event_its_count() {
         let music = MusicValues {
             tempo: 128.0,
+            beat_tempo: 128.0,
             hits: 2,
             hit: 0.7,
             bars: 1,

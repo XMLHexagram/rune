@@ -629,6 +629,7 @@ mod tests {
     fn every_source_is_read_as_the_bindings_read_it() {
         let music = MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             hit: 0.75,
             hits: 2,
             has_chart: 0,

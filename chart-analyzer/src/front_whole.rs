@@ -3,15 +3,24 @@
 //! it lives only in the tests, which compare the two with several block sizes.
 
 use crate::front::{
-    CHOP, CHROMA_COMPRESSION, CHROMA_RANGE, CN, COMPRESSION, ChromaTimbre, EPS32, Front, HOP,
-    LOUD_FLOOR, MEDIAN_SIZE, N, SR, TIMBRE_BANDS, TIMBRE_COEFFS, TIMBRE_FLOOR, TIMBRE_RANGE,
-    band_ranges, energy_sums, hz_bin, mean_f32, power_sums,
+    CHOP, CN, ChromaTimbre, EPS32, Front, HOP, N, SR, TIMBRE_BANDS, TIMBRE_COEFFS, band_ranges,
+    energy_sums, hz_bin, mean_f32, power_sums,
 };
 use crate::ndimage::{maximum_filter1d, median_filter1d};
 use crate::np::{geomspace, hanning, pairwise_sum, round_half_even};
 use realfft::RealFftPlanner;
 use std::array;
 use std::f64::consts::PI;
+
+// The Python's numbers, written out here so that the streaming front end, which takes its from
+// `Params::default()`, is held to them.
+const MEDIAN_SIZE: usize = 17;
+const COMPRESSION: f32 = 1000.0;
+const CHROMA_RANGE: (f64, f64) = (80.0, 5000.0);
+const CHROMA_COMPRESSION: f32 = 100.0;
+const TIMBRE_RANGE: (f64, f64) = (60.0, 10000.0);
+const TIMBRE_FLOOR: f32 = 1e-8;
+const LOUD_FLOOR: f32 = 1e-10;
 
 /// A magnitude spectrogram, `frames` rows of `bins` values.
 pub struct Spectrogram {
@@ -99,6 +108,9 @@ struct Energies {
     low: Vec<f64>,
     mid: Vec<f64>,
     high: Vec<f64>,
+    h_low: Vec<f64>,
+    h_mid: Vec<f64>,
+    h_high: Vec<f64>,
 }
 
 /// The median of each bin over `MEDIAN_SIZE` frames (the harmonic part stands out).
@@ -156,6 +168,9 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
         low: vec![0.0; s.frames],
         mid: vec![0.0; s.frames],
         high: vec![0.0; s.frames],
+        h_low: vec![0.0; s.frames],
+        h_mid: vec![0.0; s.frames],
+        h_high: vec![0.0; s.frames],
     };
     for t in 0..s.frames {
         let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
@@ -169,7 +184,20 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
             hm.data[i] = (COMPRESSION * h).ln_1p();
             pm.data[i] = (COMPRESSION * p).ln_1p();
         }
-        [e.p[t], e.h[t], e.low[t], e.mid[t], e.high[t]] = energy_sums(&energy_p, &energy_h);
+        [
+            e.p[t],
+            e.h[t],
+            e.low[t],
+            e.mid[t],
+            e.high[t],
+            e.h_low[t],
+            e.h_mid[t],
+            e.h_high[t],
+        ] = energy_sums(
+            &energy_p,
+            &energy_h,
+            [hz_bin(160.0, N), hz_bin(4000.0, N), hz_bin(5000.0, N)],
+        );
     }
     (s, pm, hm, e)
 }
@@ -236,11 +264,34 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
     out
 }
 
+/// The K-weighted mean square of each of `frames` coarse frames, by index arithmetic over the
+/// whole signal (frame `t` holds the samples `t * CHOP - CHOP / 2 ..< t * CHOP + CHOP / 2`) and a
+/// filter run over all of it at once, not through `KPower`'s stages.
+pub fn k_power(x: &[f32], frames: usize) -> Vec<f64> {
+    let mut filter = crate::loudness::KWeighting::new(SR as f64);
+    let y: Vec<f64> = x.iter().map(|&s| filter.process(f64::from(s))).collect();
+    let out: Vec<f64> = (0..frames)
+        .map(|t| {
+            let (lo, hi) = (
+                (t * CHOP).saturating_sub(CHOP / 2),
+                (t * CHOP + CHOP / 2).min(y.len()),
+            );
+            if lo >= hi {
+                return 0.0;
+            }
+            y[lo..hi].iter().map(|v| v * v).sum::<f64>() / (hi - lo) as f64
+        })
+        .collect();
+    out
+}
+
 /// `front(x)` of the Python.
 pub fn front_whole(x: &[f32]) -> Front {
     let s = stft(x, N, HOP);
     let (l, lp, lh, e) = hpss(s);
     let coarse = chroma_timbre(&stft(x, CN, CHOP));
+    // The K-weighted power, whole: one pass over the song, the frames' sums taken per sample.
+    let k_power = k_power(x, coarse.loud.len());
     Front {
         samples: x.len(),
         raw_low: superflux(&lp, 30.0, 160.0, 2),
@@ -255,10 +306,34 @@ pub fn front_whole(x: &[f32]) -> Front {
         timbre: coarse.timbre,
         loud: coarse.loud,
         cent: coarse.cent,
+        k_power,
         energy_p: e.p,
         energy_h: e.h,
         share_low: e.low,
         share_mid: e.mid,
         share_high: e.high,
+        h_low: e.h_low,
+        h_mid: e.h_mid,
+        h_high: e.h_high,
+    }
+}
+
+/// The harmonic part's magnitudes `h = v * mask` of every frame (the spectrogram's own scale,
+/// magnitudes divided by `n / 4`), as `hpss` forms them before the log: what the diagnostics'
+/// SuperFlux over the harmonic part reads.
+pub fn harmonic_magnitudes(x: &[f32]) -> Spectrogram {
+    let s = stft(x, N, HOP);
+    let hm = median_over_time(&s);
+    let pm = median_over_bins(&s);
+    let data = s
+        .data
+        .iter()
+        .zip(hm.data.iter().zip(&pm.data))
+        .map(|(&v, (&h, &p))| v * (h * h / (h * h + p * p + EPS32)))
+        .collect();
+    Spectrogram {
+        frames: s.frames,
+        bins: s.bins,
+        data,
     }
 }

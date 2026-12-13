@@ -59,6 +59,7 @@ const IN_PACE: usize = 3;
 const IN_AUDIBLE: usize = 4;
 const IN_SECTION_LEVEL: usize = 5;
 const IN_ENERGY: usize = 6;
+const IN_BEAT_PACE: usize = 7;
 
 // Params order from crt-wall/scene.toml (40 params -> 41 floats).
 const P_SHARE: usize = 0;
@@ -752,7 +753,7 @@ impl CrtWallState {
         let pace = i_at(ctx.inputs, IN_PACE);
         let audible = i_at(ctx.inputs, IN_AUDIBLE);
         let energy = i_at(ctx.inputs, IN_ENERGY);
-        let beat_len = 60.0 / (90.0 * pace.max(1e-3));
+        let beat_len = 60.0 / (90.0 * i_at(ctx.inputs, IN_BEAT_PACE).max(1e-3));
         self.step_age = (self.step_age + dt).min(1000.0);
         let heard = audible > 0.3;
         let stepped = i_at(ctx.inputs, IN_BEAT) > 0.5 && heard && self.step_age >= 0.5 * beat_len;

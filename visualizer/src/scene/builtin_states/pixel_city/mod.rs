@@ -263,7 +263,7 @@ impl PixelCityState {
         self.timeline.pump(
             eval_t,
             ctx.chart,
-            ctx.music.tempo,
+            ctx.music.beat_tempo,
             inp(ctx, IN_ENERGY),
             inp(ctx, IN_LOW),
             inp(ctx, IN_MID),
@@ -441,6 +441,7 @@ mod tests {
             Self {
                 music: MusicValues {
                     tempo: 122.0,
+                    beat_tempo: 122.0,
                     ..Default::default()
                 },
                 inputs: [0.6, 0.7, 0.5, 0.4, 0.0, hour],

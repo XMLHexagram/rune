@@ -6,12 +6,20 @@
 
 pub mod back;
 pub mod chart;
+pub mod compat_v1;
+pub mod curves;
 pub mod decode;
+pub mod diag;
+pub mod drum;
 pub mod front;
 #[cfg(test)]
 mod front_whole;
+pub mod loudness;
 pub mod ndimage;
 pub mod np;
+pub mod onset_diag;
+pub mod params;
+pub mod pulse;
 pub mod sections;
 pub mod streams;
 pub mod tempo;
@@ -26,10 +34,28 @@ use fsio::FsIo;
 pub use symphonia::core::io::MediaSource;
 
 pub use chart::Chart;
+pub use params::Params;
 
 /// The chart of mono samples at 22050 Hz.
 pub fn analyze(samples: &[f32]) -> Chart {
-    back::back(&front::front(samples), None)
+    let params = Params::default();
+    back::back_with(&front::front_with(samples, &params), None, &params)
+}
+
+/// [`analyze`] and the [`diag::Diagnostics`] of the analysis; the chart is the same one.
+pub fn analyze_diag(samples: &[f32]) -> (Chart, diag::Diagnostics) {
+    let params = Params::default();
+    back::back_with_diag(&front::front_with(samples, &params), None, &params)
+}
+
+/// [`analyze`] with `params` in place of the defaults. Fails when [`Params::validate`] does.
+pub fn analyze_with(samples: &[f32], params: &Params) -> Result<Chart> {
+    params.validate()?;
+    Ok(back::back_with(
+        &front::front_with(samples, params),
+        None,
+        params,
+    ))
 }
 
 /// The chart of the audio file at `path`: its title is the file's stem, its `audio` the path
@@ -37,10 +63,22 @@ pub fn analyze(samples: &[f32]) -> Chart {
 /// another thread) stops it at the next decoded packet with [`decode::Cancelled`], so that an
 /// analysis nobody waits for any more does not run to its end.
 pub fn analyze_file(fsio: &FsIo, path: &Path, cancel: &AtomicBool) -> Result<Chart> {
+    analyze_file_with(fsio, path, cancel, &Params::default())
+}
+
+/// [`analyze_file`] with `params` in place of the defaults. Fails when [`Params::validate`] does,
+/// before anything is read.
+pub fn analyze_file_with(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<Chart> {
+    params.validate()?;
     let start = Instant::now();
-    let mut front = front::FrontBuilder::new();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
-    let mut chart = finish(front, cancel, start)?;
+    let mut chart = finish(front, cancel, start, params)?;
     chart.title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -48,6 +86,31 @@ pub fn analyze_file(fsio: &FsIo, path: &Path, cancel: &AtomicBool) -> Result<Cha
     // As given: on Android it can be a content URI, which is no real path.
     chart.audio = path.display().to_string();
     Ok(chart)
+}
+
+/// [`analyze_file_with`] and the [`diag::Diagnostics`] of the analysis. The chart is the one
+/// [`analyze_file_with`] gives, to the byte (but for `analysis_seconds`).
+pub fn analyze_file_diag(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<(Chart, diag::Diagnostics)> {
+    params.validate()?;
+    let start = Instant::now();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
+    decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(decode::Cancelled.into());
+    }
+    let (mut chart, diag) = back::back_with_diag(&front.finish(), None, params);
+    chart.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
+    chart.title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    chart.audio = path.display().to_string();
+    Ok((chart, diag))
 }
 
 /// The chart of audio that is no file at a path, such as the whole of a streamed track (see
@@ -59,24 +122,42 @@ pub fn analyze_source(
     name: &str,
     cancel: &AtomicBool,
 ) -> Result<Chart> {
+    analyze_source_with(source, extension, name, cancel, &Params::default())
+}
+
+/// [`analyze_source`] with `params` in place of the defaults. Fails when [`Params::validate`]
+/// does, before anything is read.
+pub fn analyze_source_with(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    name: &str,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<Chart> {
+    params.validate()?;
     let start = Instant::now();
-    let mut front = front::FrontBuilder::new();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_source_with(source, extension, cancel, &mut |samples| {
         front.push(samples)
     })?;
-    let mut chart = finish(front, cancel, start)?;
+    let mut chart = finish(front, cancel, start, params)?;
     chart.title = name.to_owned();
     chart.audio = name.to_owned();
     Ok(chart)
 }
 
 /// The back end of an analysis whose samples `front` took, unless it was cancelled meanwhile.
-fn finish(front: front::FrontBuilder, cancel: &AtomicBool, start: Instant) -> Result<Chart> {
+fn finish(
+    front: front::FrontBuilder,
+    cancel: &AtomicBool,
+    start: Instant,
+    params: &Params,
+) -> Result<Chart> {
     // The back end takes a good part of a second and cannot be stopped half way.
     if cancel.load(Ordering::Relaxed) {
         return Err(decode::Cancelled.into());
     }
-    let mut chart = back::back(&front.finish(), None);
+    let mut chart = back::back_with(&front.finish(), None, params);
     chart.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
     Ok(chart)
 }

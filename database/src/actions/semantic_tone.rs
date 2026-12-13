@@ -9,7 +9,7 @@ use std::sync::{Arc, Once};
 
 use analysis::analysis::{NormalizedAnalysisResult, analyze_audio, normalize_analysis_result};
 use anyhow::{Context, Result, ensure};
-use chart_analyzer::{back, decode, front};
+use chart_analyzer::{compat_v1, decode, front};
 use chrono::Utc;
 use fsio::FsIo;
 use rayon::prelude::*;
@@ -149,6 +149,60 @@ fn coarse_subband_energy(coarse_mag: &[&[f32]]) -> (f64, f64, f64) {
     (lo, mid, hi)
 }
 
+/// The 285-D Semantic Tone feature vector of one song, from its `rune_61` summary, its 22,050 Hz
+/// samples and what `compat_v1` made of them in one pass.
+pub fn assemble_285_from_extract(
+    rune_61: &[f32; 61],
+    pcm_22k: &[f32],
+    extract: &compat_v1::SemanticToneExtract,
+) -> semantic_tone::SemanticToneV2Output {
+    let f = &extract.front;
+    let coarse_refs: Vec<&[f32]> = extract.coarse_mag.iter().map(Vec::as_slice).collect();
+    let perc_band_sums = [
+        f.share_low.iter().sum::<f64>(),
+        f.share_mid.iter().sum::<f64>(),
+        f.share_high.iter().sum::<f64>(),
+    ];
+    // Preserve exact 1:1 parity with offline 285-D training feature extraction.
+    let eh_total: f64 = f.energy_h.iter().sum();
+    let (h_lo, h_mid, h_hi) = coarse_subband_energy(&coarse_refs);
+    let h_sum = h_lo + h_mid + h_hi + 1e-12;
+    let harm_band_sums = [
+        eh_total * (h_lo / h_sum),
+        eh_total * (h_mid / h_sum),
+        eh_total * (h_hi / h_sum),
+    ];
+
+    let v1_inputs = ChartFeatureInputs {
+        bpm: extract.bpm,
+        bpm_confidence: extract.bpm_confidence,
+        feel_hz: extract.feel_hz,
+        energy_p: &f.energy_p,
+        energy_h: &f.energy_h,
+        share_low: &f.share_low,
+        share_mid: &f.share_mid,
+        share_high: &f.share_high,
+        loudness_db: &f.loud,
+        centroid_hz: &f.cent,
+        flux: &f.flux,
+        onset_strength: &extract.onset_strength,
+        raw_low: &f.raw_low,
+        raw_mid: &f.raw_mid,
+        raw_high: &f.raw_high,
+        raw_harmonic: &f.raw_harmonic,
+        chroma: &f.chroma,
+        timbre: &f.timbre,
+    };
+    let v2_inputs = ChartFeatureInputsV2 {
+        v1: v1_inputs,
+        pcm_22k,
+        coarse_mag: &coarse_refs,
+        perc_band_sums,
+        harm_band_sums,
+    };
+    assemble_semantic_tone_285(rune_61, &v2_inputs)
+}
+
 /// Prediction output for a single analyzed audio file.
 #[derive(Debug, Clone)]
 pub struct SemanticToneFilePrediction {
@@ -189,67 +243,20 @@ pub fn analyze_file_semantic_tone_with_vocab(
     let rune_61 = to_rune_61(&norm_res);
 
     let cancel = AtomicBool::new(false);
-    let mut front_builder = front::FrontBuilder::new();
-    let mut coarse_stft = front::Stft::new(front::CN, front::CHOP);
-    let mut coarse_mag_owned: Vec<Vec<f32>> = Vec::new();
+    // `compat_v1` is the analysis the deployed model was trained on (`2527a29d3`), frozen: it
+    // makes the legacy front-end curves, the onset strength, the tempo and the coarse spectrum in
+    // one pass. This function keeps its own 22,050 Hz buffer for the feature bank.
+    let mut extractor = compat_v1::Extractor::new();
     let mut pcm_22k: Vec<f32> = Vec::new();
 
     decode::decode_with(fsio, audio_path, &cancel, &mut |samples| {
         pcm_22k.extend_from_slice(samples);
-        front_builder.push(samples);
-        coarse_stft.push(samples, &mut |row| coarse_mag_owned.push(row.to_vec()));
+        extractor.push(samples);
     })?;
-    coarse_stft.finish(&mut |row| coarse_mag_owned.push(row.to_vec()));
 
-    let f = front_builder.finish();
-    let nf = f.flux.len();
-    let odf = back::onset_strength(&f, nf);
-    let chart = back::back(&f, None);
-
-    let coarse_refs: Vec<&[f32]> = coarse_mag_owned.iter().map(Vec::as_slice).collect();
-    let perc_band_sums = [
-        f.share_low.iter().sum::<f64>(),
-        f.share_mid.iter().sum::<f64>(),
-        f.share_high.iter().sum::<f64>(),
-    ];
-    // Preserve exact 1:1 parity with offline 285-D training feature extraction.
-    let eh_total: f64 = f.energy_h.iter().sum();
-    let (h_lo, h_mid, h_hi) = coarse_subband_energy(&coarse_refs);
-    let h_sum = h_lo + h_mid + h_hi + 1e-12;
-    let harm_band_sums = [
-        eh_total * (h_lo / h_sum),
-        eh_total * (h_mid / h_sum),
-        eh_total * (h_hi / h_sum),
-    ];
-
-    let v1_inputs = ChartFeatureInputs {
-        bpm: chart.tempo.bpm,
-        bpm_confidence: chart.tempo.confidence,
-        feel_hz: chart.tempo.feel,
-        energy_p: &f.energy_p,
-        energy_h: &f.energy_h,
-        share_low: &f.share_low,
-        share_mid: &f.share_mid,
-        share_high: &f.share_high,
-        loudness_db: &f.loud,
-        centroid_hz: &f.cent,
-        flux: &f.flux,
-        onset_strength: &odf,
-        raw_low: &f.raw_low,
-        raw_mid: &f.raw_mid,
-        raw_high: &f.raw_high,
-        raw_harmonic: &f.raw_harmonic,
-        chroma: &f.chroma,
-        timbre: &f.timbre,
-    };
-    let v2_inputs = ChartFeatureInputsV2 {
-        v1: v1_inputs,
-        pcm_22k: &pcm_22k,
-        coarse_mag: &coarse_refs,
-        perc_band_sums,
-        harm_band_sums,
-    };
-    let v2_out = assemble_semantic_tone_285(&rune_61, &v2_inputs);
+    let extract = extractor.finish();
+    let v2_out = assemble_285_from_extract(&rune_61, &pcm_22k, &extract);
+    let (bpm, bpm_confidence, feel_hz) = (extract.bpm, extract.bpm_confidence, extract.feel_hz);
     ensure!(is_finite_285(&v2_out.vector), "Non-finite 285-D vector");
 
     let input_slice: &[f32] = if model.input_dim == 187 {
@@ -271,9 +278,9 @@ pub fn analyze_file_semantic_tone_with_vocab(
     Ok(prediction_from_student(
         pred,
         vocab,
-        chart.tempo.bpm,
-        chart.tempo.confidence,
-        chart.tempo.feel,
+        bpm,
+        bpm_confidence,
+        feel_hz,
         key_id,
     ))
 }

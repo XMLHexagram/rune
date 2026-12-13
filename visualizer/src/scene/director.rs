@@ -703,7 +703,7 @@ impl Director {
         }
         // A burst a scene lab started.
         if let Some(burst) = &mut self.forced_burst {
-            let due = if followed && music.tempo > 0.0 {
+            let due = if followed && music.beat_tempo > 0.0 {
                 music.beats > 0
             } else {
                 burst.wait -= dt;
@@ -838,12 +838,12 @@ impl Director {
         if self.bursts() == 0
             || !ahead.lifts
             || !followed
-            || music.tempo <= 0.0
+            || music.beat_tempo <= 0.0
             || !self.will_burst(music)
         {
             return false;
         }
-        let burst = self.bursts() as f32 * 60.0 / music.tempo;
+        let burst = self.bursts() as f32 * 60.0 / music.beat_tempo;
         ahead.cue_in - burst < self.min_gap()
     }
 
@@ -889,7 +889,7 @@ impl Director {
         if ahead.cue_in >= 0.0
             && ahead.lifts
             && self.will_burst(music)
-            && let Some(fill) = position(ahead.cue_in * music.tempo / 60.0)
+            && let Some(fill) = position(ahead.cue_in * music.beat_tempo / 60.0)
         {
             return Some((Burst::Lift, fill));
         }
@@ -986,7 +986,7 @@ impl Director {
             let side = if self.tilt_right { 1.0 } else { -1.0 };
             side * self.camera.dutch * (ROLL_LEAST + (1.0 - ROLL_LEAST) * seed)
         };
-        let beat = 60.0 / music.tempo.max(1.0);
+        let beat = 60.0 / music.beat_tempo.max(1.0);
         self.state = ShotState {
             index: index as u32,
             cuts: self.state.cuts,
@@ -1231,6 +1231,7 @@ mod tests {
         MusicValues {
             has_chart: 1,
             tempo: 120.0,
+            beat_tempo: 120.0,
             meter: 4.0,
             locked: 1.0,
             drive: energy,
@@ -1492,7 +1493,11 @@ mod tests {
         let first_cut = |tempo: f32| {
             let beat = 60.0 / tempo;
             let mut director = Director::new(camera(0.0), &each_size());
-            let base = MusicValues { tempo, ..song(0.5) };
+            let base = MusicValues {
+                tempo,
+                beat_tempo: tempo,
+                ..song(0.5)
+            };
             let first = MusicValues {
                 beats: 1,
                 bars: 1,

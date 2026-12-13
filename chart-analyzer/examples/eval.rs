@@ -1,0 +1,1182 @@
+//! `eval`: runs the analyzer over a manifest (and the prototype corpus) and scores every track.
+//!
+//! ```text
+//! eval --out DIR [--manifest FILE] [--corpus DIR] [--dataset D]... [--cell C]...
+//!      [--subset dev|test|all] [--workers N] [--limit N] [--resume] [--dump-charts DIR]
+//!      [--dump-diagnostics DIR]
+//! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
+//! eval --make-split FILE [--manifest FILE] [--corpus DIR]
+//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
+//!                       [--out FILE] [--no-charts] [--pool]
+//! eval select BASE CUR RUN... --objective NAME [...]    # the stage P decision rule, see support/select.rs
+//! ```
+//!
+//! Sweeps (stage P): `--sweep name=v1,v2` runs one value at a time, `--grid a=v1,v2 --grid b=w1,w2`
+//! the product of the lists (a joint grid: one decision), each point in its own folder
+//! `OUT/a=v1,b=w1`. `--front-cache DIR` keeps each track's `Front` (decode and the front end) in
+//! DIR the first time and runs only `back()` after that; a sweep of a field `front.rs` reads is
+//! refused with an error naming it (`support/front_cache.rs`). `--charts-in-run` dumps the charts
+//! into `OUT/<point>/charts`, where `eval select` looks for them. `--synthetic DIR` also analyses
+//! the synthetic songs dumped by `SYNTH_DUMP_DIR=DIR cargo test --test synthetic_genres` and writes
+//! `synthetic.jsonl` (the beats of each against its truth's), which the `same_beat_presence`
+//! constraint reads. `--drum-measure` adds `drum_measure` to each row (one analysis that also makes
+//! the diagnostics; the chart is the same to the byte), which the `drum_auc` constraint reads.
+//!
+//! It writes `DIR/tracks.jsonl` (one row per track, as each finishes), `DIR/summary.json` and
+//! `DIR/summary.md` (per cell and per dev/test subset: means with bootstrap intervals). The
+//! metrics are in `support/metrics.rs` (ports of `mir_eval`, with `trim_beats` off). The cells,
+//! the drum tags and the dev/test split are defined here, in code, so that all can be
+//! regenerated. The analysis is the public API as it is: `analyze_file`.
+//!
+//! `--dump-diagnostics DIR` writes `DIR/<hash>.json` per track (the same hash), the analyzer's
+//! diagnostics (`chart_analyzer::diag`: the octave evidence and the band shares at the stream
+//! events). It analyses a second time with `analyze_file_diag`, and a chart that is not
+//! byte-identical to the normal one is an error of that track. `diag_report` reads them.
+//!
+//! `--dump-charts DIR` also writes each chart as `DIR/<hash>.json` (the hash is that of
+//! `library_diff`: FNV-1a 64 of the audio path, in hex) with `analysis_seconds` set to 0, so that
+//! two runs of the same analyzer give the same bytes; every row has `chart_fnv`, the FNV-1a 64 of
+//! those bytes. `compare` reads two `tracks.jsonl` files (and, for the beat agreement on drum
+//! cells, the two chart folders) and prints Markdown tables of paired differences.
+//!
+//! Truth: GTZAN and Ballroom beats come from the Beat This! annotation repository
+//! (`beat_this_annotations`), whose README names `superbock/ISMIR2019` as the source: human
+//! annotations (Krebs et al. for Ballroom, Marchand & Peeters for GTZAN). ASAP beats are from the
+//! same repository (the ASAP dataset); SMD onsets are the dataset's own csv.
+//!
+//! The manifest is a JSON list of `{dataset, audio, beats?, onsets_csv?, tags}`; the corpus
+//! folder is the prototype's `tools/chart` (`songs/*.wav` with `*.truth.json`, and `real/`).
+
+#[path = "support/compare.rs"]
+mod compare;
+#[path = "support/data.rs"]
+mod data;
+#[path = "support/front_cache.rs"]
+mod front_cache;
+#[path = "support/metrics.rs"]
+mod metrics;
+#[path = "support/params_set.rs"]
+mod params_set;
+#[path = "support/runtime.rs"]
+mod runtime;
+#[path = "support/select.rs"]
+mod select;
+
+use data::{
+    GtzanFilter, Track, Truth, assign_splits, load_corpus, load_manifest, read_beats_file,
+    read_corpus_truth, read_onsets_csv, write_split,
+};
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use chart_analyzer::chart::Chart;
+use chart_analyzer::front::{BLOCK, Front, FrontBuilder};
+use chart_analyzer::{Params, analyze_file_diag, analyze_file_with, analyze_with, back, decode};
+use front_cache::FrontCache;
+use fsio::FsIo;
+use metrics::{Bin, ECE_BINS, TempoClass};
+use serde_json::{Value, json};
+
+const DEFAULT_MANIFEST: &str = "/Volumes/SSD2T2/rune-eval-data/manifest.json";
+const DEFAULT_GTZAN_LISTS: &str = "/Volumes/SSD2T2/rune-eval-data/gtzan_filtered";
+const BOOTSTRAP_REPS: usize = 1000;
+
+// ---- one track ------------------------------------------------------------------------------
+
+fn times(events: &[[f64; 2]]) -> Vec<f64> {
+    events.iter().map(|e| e[0]).collect()
+}
+
+fn opt(v: Option<f64>) -> Value {
+    v.filter(|x| x.is_finite())
+        .map_or(Value::Null, |x| json!(x))
+}
+
+fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> Result<()> {
+    let est_beats: Vec<f64> = chart.beats.iter().map(|b| b.t).collect();
+    if !metrics::is_sorted(&est_beats) {
+        bail!("the estimated beats are not in time order");
+    }
+    let dur = chart.duration.max(1e-9);
+    let rate = |s: &[[f64; 2]]| s.len() as f64 / dur;
+    let s = &chart.streams;
+    row.insert("duration".into(), json!(chart.duration));
+    row.insert("bpm".into(), json!(chart.tempo.bpm));
+    row.insert("tempo_conf".into(), json!(chart.tempo.confidence));
+    row.insert("meter".into(), json!(chart.meter.beats_per_bar));
+    row.insert("meter_conf".into(), json!(chart.meter.confidence));
+    row.insert("n_beats".into(), json!(chart.beats.len()));
+    row.insert(
+        "beats_conf_ge_half".into(),
+        json!(chart.beats.iter().filter(|b| b.confidence >= 0.5).count()),
+    );
+    row.insert("drum_weight".into(), json!(chart.drum_weight));
+    row.insert("rate_low".into(), json!(rate(&s.low.events)));
+    row.insert("rate_mid".into(), json!(rate(&s.mid.events)));
+    row.insert("rate_high".into(), json!(rate(&s.high.events)));
+    row.insert("rate_harmonic".into(), json!(rate(&s.harmonic.events)));
+    let lead: Vec<Option<&str>> = chart.lead.iter().map(|l| l.stream.as_deref()).collect();
+    row.insert(
+        "lead_switches_per_min".into(),
+        json!(metrics::lead_switches_per_minute(&lead, chart.duration)),
+    );
+    if !chart.beats.is_empty() {
+        let low = chart.beats.iter().filter(|b| b.confidence < 0.5).count();
+        row.insert(
+            "low_conf_share".into(),
+            json!(low as f64 / chart.beats.len() as f64),
+        );
+    }
+    match &t.truth {
+        Truth::None => {}
+        Truth::BeatsFile(_) | Truth::CorpusJson(_) => {
+            let truth = match &t.truth {
+                Truth::BeatsFile(p) => read_beats_file(p)?,
+                Truth::CorpusJson(p) => read_corpus_truth(p)?,
+                _ => unreachable!(),
+            };
+            row.insert("n_beats_truth".into(), json!(truth.beats.len()));
+            // Before the early return: a rubato piece has true sections and no beats to score.
+            let est_starts: Vec<f64> = chart.sections.iter().map(|x| x.start).collect();
+            if let Some((p, r)) =
+                metrics::section_scores(&est_starts, &truth.sections, chart.duration)
+            {
+                row.insert("section_p".into(), json!(p));
+                row.insert("section_r".into(), json!(r));
+            }
+            if truth.beats.len() < 2 {
+                return Ok(());
+            }
+            let mut refs = truth.beats.clone();
+            refs.sort_by(f64::total_cmp);
+            let c = metrics::continuity(&refs, &est_beats);
+            row.insert("beat_f".into(), json!(metrics::beat_f(&refs, &est_beats)));
+            row.insert("cmlc".into(), json!(c.cml_c));
+            row.insert("cmlt".into(), json!(c.cml_t));
+            row.insert("amlc".into(), json!(c.aml_c));
+            row.insert("amlt".into(), json!(c.aml_t));
+            row.insert(
+                "info_gain".into(),
+                json!(metrics::information_gain(
+                    &refs,
+                    &est_beats,
+                    metrics::IG_BINS
+                )),
+            );
+            if let Some(skew) = metrics::ibi_skew(&refs) {
+                // The truth tempo is the median interval; when the mean one is more than 4 % away
+                // (rubato), Acc1 and Acc2 mean little on this track.
+                row.insert("truth_ibi_skew".into(), json!(skew));
+                row.insert(
+                    "ibi_skew_flag".into(),
+                    json!(f64::from(skew > metrics::TEMPO_TOL)),
+                );
+            }
+            if let Some(truth_bpm) = metrics::truth_tempo(&refs) {
+                let class = metrics::tempo_class(chart.tempo.bpm, truth_bpm);
+                row.insert("truth_bpm".into(), json!(truth_bpm));
+                row.insert(
+                    "tempo_acc1".into(),
+                    json!(f64::from(metrics::tempo_acc1(chart.tempo.bpm, truth_bpm))),
+                );
+                row.insert(
+                    "tempo_acc2".into(),
+                    json!(f64::from(metrics::tempo_acc2(chart.tempo.bpm, truth_bpm))),
+                );
+                row.insert("tempo_class".into(), json!(class.name()));
+            }
+            if !truth.downbeats.is_empty() {
+                let est_down: Vec<f64> = chart
+                    .beats
+                    .iter()
+                    .filter(|b| b.pos == 0)
+                    .map(|b| b.t)
+                    .collect();
+                row.insert(
+                    "down_f".into(),
+                    json!(metrics::beat_f(&truth.downbeats, &est_down)),
+                );
+            }
+            let hits = metrics::beat_hits(&refs, &est_beats);
+            let conf: Vec<f64> = chart.beats.iter().map(|b| b.confidence).collect();
+            let bins = metrics::reliability_bins(&conf, &hits);
+            row.insert(
+                "ece_bins".into(),
+                Value::Array(bins.iter().map(|b| json!([b.n, b.conf, b.hit])).collect()),
+            );
+        }
+        Truth::OnsetsCsv(p) => {
+            let truth = read_onsets_csv(p)?;
+            row.insert("n_onsets_truth".into(), json!(truth.len()));
+            let harmonic = times(&s.harmonic.events);
+            let mid = times(&s.mid.events);
+            // The analyzer's onsets: the union of the harmonic and mid streams, those closer than
+            // 30 ms merged (the same rule as for the truth).
+            let union = metrics::merge_close(&[harmonic.as_slice(), mid.as_slice()].concat(), 0.03);
+            for (name, est) in [("union", &union), ("harmonic", &harmonic), ("mid", &mid)] {
+                let (prf, off) = metrics::onset_f(&truth, est, metrics::ONSET_WINDOW);
+                row.insert(format!("onset_f_{name}"), json!(prf.f));
+                row.insert(format!("onset_p_{name}"), json!(prf.p));
+                row.insert(format!("onset_r_{name}"), json!(prf.r));
+                row.insert(
+                    format!("onset_offset_ms_{name}"),
+                    opt(off.map(|o| o * 1000.0)),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The hash of `library_diff`: FNV-1a 64 of the path text, in hex.
+fn hash_of(path: &str) -> String {
+    format!("{:016x}", metrics::fnv1a(path.as_bytes()))
+}
+
+/// The `Front` of the audio file at `path`, as `analyze_file_with` makes it before its back end.
+fn front_of_file(fsio: &FsIo, path: &Path, params: &Params) -> Result<Front> {
+    let mut builder = FrontBuilder::with_params(BLOCK, params);
+    decode::decode_with(fsio, path, &AtomicBool::new(false), &mut |s| {
+        builder.push(s)
+    })?;
+    Ok(builder.finish())
+}
+
+/// The chart of a track through the `Front` cache: the cached `Front` if it is there (made and kept
+/// if not), then `back()`. The chart is `analyze_file_with`'s, to the byte but for `analysis_seconds`
+/// (`tests` in `support/front_cache.rs` and the identity run of stage P).
+fn chart_through_cache(
+    fsio: &FsIo,
+    t: &Track,
+    cache: &FrontCache,
+    params: &Params,
+    row: &mut serde_json::Map<String, Value>,
+    measure: bool,
+) -> Result<Chart> {
+    let name = hash_of(&t.audio.display().to_string());
+    let front = match cache.load(&name)? {
+        Some(f) => {
+            row.insert("front_cache".into(), json!("hit"));
+            f
+        }
+        None => {
+            let f = front_of_file(fsio, &t.audio, params)?;
+            cache.store(&name, &f)?;
+            row.insert("front_cache".into(), json!("built"));
+            f
+        }
+    };
+    let mut chart = if measure {
+        let (chart, diag) = back::back_with_diag(&front, None, params);
+        record_measure(row, &diag, params);
+        chart
+    } else {
+        back::back_with(&front, None, params)
+    };
+    chart.title = t
+        .audio
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    chart.audio = t.audio.display().to_string();
+    Ok(chart)
+}
+
+/// `drum_measure` of the row: the song's drum measure the drum weight is made from (the diagnostics'
+/// `drum_measures` entry of `Params::drum_stream`), for the AUC of drum against drumless cells.
+fn record_measure(
+    row: &mut serde_json::Map<String, Value>,
+    diag: &chart_analyzer::diag::Diagnostics,
+    params: &Params,
+) {
+    row.insert(
+        "drum_measure".into(),
+        json!(diag.drum_measures[params.drum_stream.min(1)]),
+    );
+}
+
+fn run_track(
+    fsio: &FsIo,
+    t: &Track,
+    dump: Dumps,
+    params: &Params,
+    cache: Option<&FrontCache>,
+    measure: bool,
+) -> Value {
+    let mut row = serde_json::Map::new();
+    row.insert("dataset".into(), json!(t.dataset));
+    row.insert("cell".into(), json!(t.cell));
+    row.insert("sub_cell".into(), json!(t.sub));
+    row.insert("split".into(), json!(t.split));
+    row.insert("audio".into(), json!(t.audio.display().to_string()));
+    row.insert("drums".into(), json!(t.drums.name()));
+    let (cpu0, wall0) = (runtime::thread_cpu_seconds(), Instant::now());
+    // The analysis and the scoring both run under `catch_unwind`: a panic in either is one failed
+    // track (an `error` in its row), never the end of the run.
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let chart = match (cache, measure) {
+            (None, false) => analyze_file_with(fsio, &t.audio, &AtomicBool::new(false), params)?,
+            // One analysis that also gives the diagnostics: its chart is the normal one to the byte.
+            (None, true) => {
+                let (chart, diag) =
+                    analyze_file_diag(fsio, &t.audio, &AtomicBool::new(false), params)?;
+                record_measure(&mut row, &diag, params);
+                chart
+            }
+            (Some(c), _) => chart_through_cache(fsio, t, c, params, &mut row, measure)?,
+        };
+        let (cpu, wall) = (
+            runtime::thread_cpu_seconds() - cpu0,
+            wall0.elapsed().as_secs_f64(),
+        );
+        // `analysis_seconds`: the user and system CPU of this thread over decoding and analysis.
+        row.insert("analysis_seconds".into(), json!(cpu));
+        row.insert("wall_seconds".into(), json!(wall));
+        if chart.duration > 0.0 {
+            row.insert("cpu_per_minute".into(), json!(cpu / chart.duration * 60.0));
+        }
+        // The chart without the wall time it took, as bytes: the same analyzer gives the same ones.
+        let mut stable = chart.clone();
+        stable.analysis_seconds = 0.0;
+        let bytes = serde_json::to_vec(&stable)?;
+        row.insert(
+            "chart_fnv".into(),
+            json!(format!("{:016x}", metrics::fnv1a(&bytes))),
+        );
+        let name = hash_of(&t.audio.display().to_string());
+        if let Some(dir) = dump.charts {
+            fs::write(dir.join(format!("{name}.json")), &bytes)?;
+        }
+        if let Some(dir) = dump.diagnostics {
+            // The diagnostics' own analysis: its chart must be the normal one, byte for byte.
+            let (mut again, diag) =
+                analyze_file_diag(fsio, &t.audio, &AtomicBool::new(false), params)?;
+            again.analysis_seconds = 0.0;
+            if serde_json::to_vec(&again)? != bytes {
+                bail!("the chart of the diagnostics' analysis differs from the normal one");
+            }
+            fs::write(dir.join(format!("{name}.json")), serde_json::to_vec(&diag)?)?;
+        }
+        score(t, &chart, &mut row)
+    }));
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            row.insert("error".into(), json!(format!("{e:#}")));
+        }
+        Err(_) => {
+            row.insert(
+                "error".into(),
+                json!("the analysis or the scoring panicked"),
+            );
+        }
+    }
+    Value::Object(row)
+}
+
+/// Where `run_track` writes the charts and the diagnostics, when asked to.
+#[derive(Clone, Copy)]
+struct Dumps<'a> {
+    charts: Option<&'a Path>,
+    diagnostics: Option<&'a Path>,
+}
+
+// ---- the summary ----------------------------------------------------------------------------
+
+/// `(key in the summary, field in the row, only on cells tagged without drums)`.
+const METRICS: &[(&str, &str, bool)] = &[
+    ("tempo_acc1", "tempo_acc1", false),
+    ("tempo_acc2", "tempo_acc2", false),
+    ("beat_f", "beat_f", false),
+    ("cmlc", "cmlc", false),
+    ("cmlt", "cmlt", false),
+    ("amlc", "amlc", false),
+    ("amlt", "amlt", false),
+    ("info_gain", "info_gain", false),
+    ("down_f", "down_f", false),
+    ("onset_f_union", "onset_f_union", false),
+    ("onset_f_harmonic", "onset_f_harmonic", false),
+    ("onset_f_mid", "onset_f_mid", false),
+    ("onset_offset_ms_union", "onset_offset_ms_union", false),
+    ("phantom_low", "rate_low", true),
+    ("phantom_mid", "rate_mid", true),
+    ("phantom_high", "rate_high", true),
+    ("low_conf_share", "low_conf_share", false),
+    ("beats_conf_ge_half", "beats_conf_ge_half", false),
+    ("n_beats", "n_beats", false),
+    ("section_p", "section_p", false),
+    ("section_r", "section_r", false),
+    ("lead_switches_per_min", "lead_switches_per_min", false),
+    ("ibi_skew_flag", "ibi_skew_flag", false),
+    ("analysis_seconds", "analysis_seconds", false),
+    ("cpu_per_minute", "cpu_per_minute", false),
+];
+
+fn field(row: &Value, k: &str) -> Option<f64> {
+    row.get(k).and_then(Value::as_f64)
+}
+
+/// The drum tag of a row: the tag recorded in it, unless the owner ruled on the track by listening
+/// (`data::owner_drums`), so that rows of earlier runs read as the ruling says.
+fn drums_of(row: &Value) -> &str {
+    data::recorded_drums(str_field(row, "audio"), str_field(row, "drums"))
+}
+
+fn str_field<'a>(row: &'a Value, k: &str) -> &'a str {
+    row.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn row_bins(row: &Value) -> Option<[Bin; ECE_BINS]> {
+    let a = row.get("ece_bins")?.as_array()?;
+    let mut bins = [Bin::default(); ECE_BINS];
+    for (b, v) in bins.iter_mut().zip(a) {
+        let v: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
+        *b = Bin {
+            n: *v.first()?,
+            conf: *v.get(1)?,
+            hit: *v.get(2)?,
+        };
+    }
+    Some(bins)
+}
+
+fn sum_bins(rows: &[&[Bin; ECE_BINS]]) -> [Bin; ECE_BINS] {
+    let mut out = [Bin::default(); ECE_BINS];
+    for r in rows {
+        for (o, b) in out.iter_mut().zip(r.iter()) {
+            o.n += b.n;
+            o.conf += b.conf;
+            o.hit += b.hit;
+        }
+    }
+    out
+}
+
+/// The summary of a group of rows: counts, the mean of each metric with its bootstrap 95 %
+/// interval over tracks, the tempo classes, and the ECE (beats pooled) with an interval from
+/// resampling tracks.
+fn summarise(key: &str, rows: &[&Value]) -> Value {
+    let ok: Vec<&Value> = rows
+        .iter()
+        .copied()
+        .filter(|r| r.get("error").is_none())
+        .collect();
+    let mut m = serde_json::Map::new();
+    for &(name, f, nodrum_only) in METRICS {
+        let vals: Vec<f64> = ok
+            .iter()
+            .filter(|r| !nodrum_only || drums_of(r) == "no")
+            .filter_map(|r| field(r, f))
+            .collect();
+        let Some(mean) = metrics::mean(&vals) else {
+            continue;
+        };
+        let seed = metrics::fnv1a(format!("{key}/{name}").as_bytes());
+        let ci = metrics::mean_ci(&vals, BOOTSTRAP_REPS, seed);
+        m.insert(
+            name.into(),
+            json!({"n": vals.len(), "mean": mean, "lo": ci.map(|c| c.0), "hi": ci.map(|c| c.1)}),
+        );
+    }
+    let mut classes = serde_json::Map::new();
+    for c in TempoClass::ALL {
+        let n = ok
+            .iter()
+            .filter(|r| str_field(r, "tempo_class") == c.name())
+            .count();
+        classes.insert(c.name().into(), json!(n));
+    }
+    let tracks_bins: Vec<[Bin; ECE_BINS]> = ok.iter().filter_map(|r| row_bins(r)).collect();
+    let ece = {
+        let all: Vec<&[Bin; ECE_BINS]> = tracks_bins.iter().collect();
+        metrics::ece(&sum_bins(&all)).map(|value| {
+            let seed = metrics::fnv1a(format!("{key}/ece").as_bytes());
+            let ci = metrics::bootstrap_ci(&tracks_bins, BOOTSTRAP_REPS, seed, |s| {
+                metrics::ece(&sum_bins(s))
+            });
+            json!({
+                "value": value,
+                "lo": ci.map(|c| c.0),
+                "hi": ci.map(|c| c.1),
+                "beats": all.iter().flat_map(|b| b.iter()).map(|b| b.n).sum::<f64>(),
+                "tracks": tracks_bins.len(),
+            })
+        })
+    };
+    json!({
+        "n": rows.len(),
+        "failed": rows.len() - ok.len(),
+        "tempo_classes": classes,
+        "metrics": m,
+        "ece": ece,
+    })
+}
+
+/// The groups of the summary: each cell, then each dataset (`*dataset`) and everything (`*all`).
+fn group_keys(row: &Value) -> Vec<String> {
+    let mut keys = vec![
+        str_field(row, "cell").to_string(),
+        format!("*{}", str_field(row, "dataset")),
+        "*all".to_string(),
+    ];
+    // An information-only sub-cell (the ASAP composer).
+    if let Some(sub) = row.get("sub_cell").and_then(Value::as_str) {
+        keys.push(sub.to_string());
+    }
+    keys
+}
+
+fn summarise_all(rows: &[Value]) -> Value {
+    let mut groups: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for r in rows {
+        for k in group_keys(r) {
+            groups.entry(k).or_default().push(r);
+        }
+    }
+    let mut cells = serde_json::Map::new();
+    for (key, rs) in &groups {
+        let mut subsets = serde_json::Map::new();
+        for subset in ["all", "dev", "test"] {
+            let sel: Vec<&Value> = rs
+                .iter()
+                .copied()
+                .filter(|r| subset == "all" || str_field(r, "split") == subset)
+                .collect();
+            if !sel.is_empty() {
+                subsets.insert(subset.into(), summarise(&format!("{key}/{subset}"), &sel));
+            }
+        }
+        cells.insert(key.clone(), Value::Object(subsets));
+    }
+    Value::Object(cells)
+}
+
+fn cellv(s: &Value, name: &str) -> String {
+    match s
+        .pointer(&format!("/metrics/{name}/mean"))
+        .and_then(Value::as_f64)
+    {
+        Some(v) => format!("{v:.3}"),
+        None => "–".into(),
+    }
+}
+
+fn cellv1(s: &Value, name: &str) -> String {
+    match s
+        .pointer(&format!("/metrics/{name}/mean"))
+        .and_then(Value::as_f64)
+    {
+        Some(v) => format!("{v:.1}"),
+        None => "–".into(),
+    }
+}
+
+fn markdown(cells: &Value, run: &Value) -> String {
+    let mut out = String::from("# eval summary\n\n");
+    out.push_str(&format!("run: {run}\n\n"));
+    out.push_str(
+        "Means over tracks (bootstrap intervals are in `summary.json`). Tempo classes ok/double/\
+         half/other/none. skew: share of tracks whose mean inter-beat interval is more than 4 % from the \
+         median one (the truth tempo is the median, so Acc1/Acc2 are doubtful there). Phantom: events per second of the low/mid/high streams on cells tagged \
+         without drums. ECE: beats pooled, with the 95 % bootstrap interval over tracks.\n",
+    );
+    for subset in ["all", "dev", "test"] {
+        out.push_str(&format!("\n## subset: {subset}\n\n"));
+        out.push_str(
+            "| cell | n | fail | Acc1 | Acc2 | classes | beat F | CMLt | AMLt | IG | down F | \
+             onset F u/h/m | offset ms | phantom l/m/h | low-conf | beats / conf>=.5 | section P/R | lead/min | skew | ECE | cpu s |\n\
+             |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        );
+        let Some(map) = cells.as_object() else {
+            continue;
+        };
+        for (cell, subsets) in map {
+            let Some(s) = subsets.get(subset) else {
+                continue;
+            };
+            let cls = TempoClass::ALL
+                .iter()
+                .map(|c| {
+                    s.pointer(&format!("/tempo_classes/{}", c.name()))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let ece = match s.get("ece").filter(|e| !e.is_null()) {
+                Some(e) => format!(
+                    "{:.3} [{:.3}, {:.3}]",
+                    e["value"].as_f64().unwrap_or(f64::NAN),
+                    e["lo"].as_f64().unwrap_or(f64::NAN),
+                    e["hi"].as_f64().unwrap_or(f64::NAN)
+                ),
+                None => "–".into(),
+            };
+            out.push_str(&format!(
+                "| {cell} | {} | {} | {} | {} | {cls} | {} | {} | {} | {} | {} | {}/{}/{} | {} | {}/{}/{} | {} | {} / {} | {}/{} | {} | {} | {ece} | {} |\n",
+                s["n"], s["failed"],
+                cellv(s, "tempo_acc1"), cellv(s, "tempo_acc2"), cellv(s, "beat_f"),
+                cellv(s, "cmlt"), cellv(s, "amlt"), cellv(s, "info_gain"), cellv(s, "down_f"),
+                cellv(s, "onset_f_union"), cellv(s, "onset_f_harmonic"), cellv(s, "onset_f_mid"),
+                cellv(s, "onset_offset_ms_union"),
+                cellv(s, "phantom_low"), cellv(s, "phantom_mid"), cellv(s, "phantom_high"),
+                cellv(s, "low_conf_share"),
+                cellv1(s, "n_beats"), cellv1(s, "beats_conf_ge_half"),
+                cellv(s, "section_p"), cellv(s, "section_r"), cellv(s, "lead_switches_per_min"),
+                cellv(s, "ibi_skew_flag"), cellv(s, "analysis_seconds"),
+            ));
+        }
+    }
+    out
+}
+
+/// `(metric, step, floor)` of the tolerance table: the tolerance is the half-width of the
+/// 95 % bootstrap interval of the cell mean, rounded up to `step`, and at least `floor`.
+const TOLERANCES: &[(&str, f64, f64)] = &[
+    ("tempo_acc1", 0.005, 0.01),
+    ("tempo_acc2", 0.005, 0.01),
+    ("beat_f", 0.005, 0.01),
+    ("cmlt", 0.005, 0.01),
+    ("amlt", 0.005, 0.01),
+    ("info_gain", 0.005, 0.01),
+    ("down_f", 0.005, 0.01),
+    ("onset_f_union", 0.005, 0.01),
+    ("onset_f_harmonic", 0.005, 0.01),
+    ("section_p", 0.005, 0.01),
+    ("section_r", 0.005, 0.01),
+    ("phantom_low", 0.05, 0.1),
+    ("phantom_mid", 0.05, 0.1),
+    ("phantom_high", 0.05, 0.1),
+    ("low_conf_share", 0.005, 0.01),
+];
+
+/// The tolerance table for later stages: per cell (subset `all`) the mean of each metric and the
+/// tolerance by the rule above. A cell of fewer than 4 tracks has no tolerance (its interval says
+/// nothing); the runtime ceiling is 1.5 times the baseline CPU per minute of audio (plan, section 3).
+fn tolerance_markdown(cells: &Value) -> String {
+    let mut out = String::from("| cell | n |");
+    for (m, _, _) in TOLERANCES {
+        out.push_str(&format!(" {m} |"));
+    }
+    out.push_str(" ECE | cpu s/min (ceiling x1.5) |\n|---|---|");
+    out.push_str(&"---|".repeat(TOLERANCES.len() + 2));
+    out.push('\n');
+    let Some(map) = cells.as_object() else {
+        return out;
+    };
+    for (cell, subsets) in map {
+        let Some(s) = subsets.get("all") else {
+            continue;
+        };
+        let n = s["n"].as_u64().unwrap_or(0);
+        out.push_str(&format!("| {cell} | {n} |"));
+        for &(m, step, floor) in TOLERANCES {
+            let e = s.pointer(&format!("/metrics/{m}"));
+            let mean = e.and_then(|e| e["mean"].as_f64());
+            let (lo, hi) = (
+                e.and_then(|e| e["lo"].as_f64()),
+                e.and_then(|e| e["hi"].as_f64()),
+            );
+            match (mean, lo, hi) {
+                (Some(mean), Some(lo), Some(hi)) if n >= 4 => {
+                    let tol = (((hi - lo) / 2.0 / step).ceil() * step).max(floor);
+                    out.push_str(&format!(" {mean:.3} ±{tol:.3} |"));
+                }
+                (Some(mean), ..) => out.push_str(&format!(" {mean:.3} (n<4) |")),
+                _ => out.push_str(" – |"),
+            }
+        }
+        match s.get("ece").filter(|e| !e.is_null()) {
+            Some(e) if n >= 4 => {
+                let (v, lo, hi) = (e["value"].as_f64(), e["lo"].as_f64(), e["hi"].as_f64());
+                match (v, lo, hi) {
+                    (Some(v), Some(lo), Some(hi)) => {
+                        let tol = (((hi - lo) / 2.0 / 0.005).ceil() * 0.005).max(0.01);
+                        out.push_str(&format!(" {v:.3} ±{tol:.3} |"));
+                    }
+                    _ => out.push_str(" – |"),
+                }
+            }
+            _ => out.push_str(" – |"),
+        }
+        match s
+            .pointer("/metrics/cpu_per_minute/mean")
+            .and_then(Value::as_f64)
+        {
+            Some(c) => out.push_str(&format!(" {c:.2} ({:.2}) |\n", c * 1.5)),
+            None => out.push_str(" – |\n"),
+        }
+    }
+    out
+}
+
+fn write_summary(out_dir: &Path, rows: &[Value], run: Value) -> Result<()> {
+    let cells = summarise_all(rows);
+    let md = markdown(&cells, &run);
+    fs::write(out_dir.join("tolerances.md"), tolerance_markdown(&cells))?;
+    fs::write(
+        out_dir.join("summary.json"),
+        serde_json::to_vec_pretty(&json!({"run": run, "cells": cells}))?,
+    )?;
+    fs::write(out_dir.join("summary.md"), md)?;
+    Ok(())
+}
+
+fn read_rows(path: &Path) -> Result<Vec<Value>> {
+    let text = fs::read_to_string(path)?;
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Ok(serde_json::from_str(l)?))
+        .collect()
+}
+
+// ---- main -----------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Args {
+    out: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    corpus: Option<PathBuf>,
+    gtzan_lists: Option<PathBuf>,
+    datasets: Vec<String>,
+    cells: Vec<String>,
+    subset: Option<String>,
+    workers: usize,
+    limit: Option<usize>,
+    resume: bool,
+    from_jsonl: Option<PathBuf>,
+    make_split: Option<PathBuf>,
+    dump_charts: Option<PathBuf>,
+    dump_diagnostics: Option<PathBuf>,
+    /// `--set name=value`, repeatable.
+    sets: Vec<String>,
+    /// `--sweep name=v1,v2,...`: one run, in its own folder, per value.
+    sweep: Option<String>,
+    /// `--grid name=v1,v2,...`, repeatable: one run per point of the product, in its own folder.
+    grid: Vec<String>,
+    /// `--front-cache DIR`: keep each track's `Front` in DIR and run `back()` from it.
+    front_cache: Option<PathBuf>,
+    /// `--synthetic DIR`: also analyse the synthetic songs in DIR.
+    synthetic: Option<PathBuf>,
+    /// `--charts-in-run`: dump the charts into `OUT/<point>/charts`.
+    charts_in_run: bool,
+    /// `--drum-measure`: put the song's drum measure in each row (`drum_measure`), for the AUC.
+    drum_measure: bool,
+}
+
+fn parse_args(argv: &[String]) -> Result<Args> {
+    let mut a = Args {
+        workers: 1,
+        ..Args::default()
+    };
+    let mut it = argv.iter().cloned();
+    while let Some(k) = it.next() {
+        let mut val = |what: &str| it.next().with_context(|| format!("{k} needs {what}"));
+        match k.as_str() {
+            "--out" => a.out = Some(val("a directory")?.into()),
+            "--manifest" => a.manifest = Some(val("a file")?.into()),
+            "--corpus" => a.corpus = Some(val("a directory")?.into()),
+            "--gtzan-filtered" => a.gtzan_lists = Some(val("a directory")?.into()),
+            "--dataset" => a.datasets.push(val("a name")?),
+            "--cell" => a.cells.push(val("a cell")?),
+            "--subset" => a.subset = Some(val("dev, test or all")?),
+            "--workers" => a.workers = val("a number")?.parse()?,
+            "--limit" => a.limit = Some(val("a number")?.parse()?),
+            "--resume" => a.resume = true,
+            "--from-jsonl" => a.from_jsonl = Some(val("a file")?.into()),
+            "--dump-charts" => a.dump_charts = Some(val("a directory")?.into()),
+            "--dump-diagnostics" => a.dump_diagnostics = Some(val("a directory")?.into()),
+            "--make-split" => a.make_split = Some(val("a file")?.into()),
+            "--set" => a.sets.push(val("name=value")?),
+            "--sweep" => a.sweep = Some(val("name=v1,v2,...")?),
+            "--grid" => a.grid.push(val("name=v1,v2,...")?),
+            "--front-cache" => a.front_cache = Some(val("a directory")?.into()),
+            "--synthetic" => a.synthetic = Some(val("a directory")?.into()),
+            "--charts-in-run" => a.charts_in_run = true,
+            "--drum-measure" => a.drum_measure = true,
+            other => bail!("unknown argument {other}; see the top of eval.rs"),
+        }
+    }
+    Ok(a)
+}
+
+/// The tracks of the manifest and the corpus with their splits (over all of them, before any
+/// filter), and whether the GTZAN lists were used.
+fn load_tracks(a: &Args) -> Result<(Vec<Track>, bool)> {
+    let manifest = a
+        .manifest
+        .clone()
+        .unwrap_or_else(|| DEFAULT_MANIFEST.into());
+    let mut tracks = load_manifest(&manifest)?;
+    if let Some(c) = &a.corpus {
+        tracks.extend(load_corpus(c)?);
+    }
+    let lists = a
+        .gtzan_lists
+        .clone()
+        .unwrap_or_else(|| DEFAULT_GTZAN_LISTS.into());
+    let filter = if lists.join("train_filtered.txt").exists() {
+        Some(GtzanFilter::load(&lists)?)
+    } else if a.gtzan_lists.is_some() {
+        bail!("no train_filtered.txt in {}", lists.display());
+    } else {
+        None
+    };
+    assign_splits(&mut tracks, filter.as_ref());
+    Ok((tracks, filter.is_some()))
+}
+
+/// The synthetic songs of `dir` (`NAME.f32`, little-endian samples at 22050 Hz, with `NAME.truth.json`
+/// as the tests of `synthetic_genres` write them) analysed with `params`: `out/synthetic.jsonl` has a
+/// row `{name, truth_beats, n_beats, bpm}` per song.
+fn run_synthetic(dir: &Path, params: &Params, out: &Path) -> Result<()> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .with_context(|| dir.display().to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "f32"))
+        .collect();
+    files.sort();
+    let mut text = String::new();
+    for f in files {
+        let bytes = fs::read(&f)?;
+        let samples: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        let truth: Value = serde_json::from_slice(&fs::read(f.with_extension("truth.json"))?)?;
+        let chart = analyze_with(&samples, params)?;
+        let name = f
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let row = json!({
+            "name": name,
+            "truth_beats": truth["beats"].as_array().map_or(0, Vec::len),
+            "n_beats": chart.beats.len(),
+            "bpm": chart.tempo.bpm,
+        });
+        text.push_str(&format!("{row}\n"));
+    }
+    fs::write(out.join("synthetic.jsonl"), text)?;
+    Ok(())
+}
+
+/// One run over `tracks` with `params`, into `out`.
+fn run_once(
+    a: &Args,
+    tracks: &[Track],
+    params: &Params,
+    sets: &[String],
+    out: &Path,
+    dump: Dumps,
+    cache: Option<&FrontCache>,
+) -> Result<()> {
+    let t_start = Instant::now();
+    fs::create_dir_all(out)?;
+    let in_run = out.join("charts");
+    let dump = if a.charts_in_run && dump.charts.is_none() {
+        Dumps {
+            charts: Some(&in_run),
+            ..dump
+        }
+    } else {
+        dump
+    };
+    for d in [dump.charts, dump.diagnostics].into_iter().flatten() {
+        fs::create_dir_all(d)?;
+    }
+    let mut tracks: Vec<Track> = tracks
+        .iter()
+        .filter(|t| {
+            (a.datasets.is_empty() || a.datasets.contains(&t.dataset))
+                && (a.cells.is_empty() || a.cells.contains(&t.cell))
+                && a.subset
+                    .as_deref()
+                    .is_none_or(|s| s == "all" || s == t.split)
+        })
+        .cloned()
+        .collect();
+    if let Some(n) = a.limit {
+        tracks.truncate(n);
+    }
+    let jsonl_path = out.join("tracks.jsonl");
+    let mut rows = vec![];
+    if a.resume && jsonl_path.exists() {
+        rows = read_rows(&jsonl_path)?;
+        let done: HashSet<String> = rows
+            .iter()
+            .map(|r| str_field(r, "audio").to_string())
+            .collect();
+        tracks.retain(|t| !done.contains(&t.audio.display().to_string()));
+        eprintln!(
+            "resuming: {} rows kept, {} tracks to do",
+            rows.len(),
+            tracks.len()
+        );
+    }
+    // The biggest files first, so that the last workers do not each wait on a long track.
+    tracks.sort_by_key(|t| std::cmp::Reverse(fs::metadata(&t.audio).map_or(0, |m| m.len())));
+    let total = tracks.len();
+    let mut writer = BufWriter::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(a.resume)
+            .write(true)
+            .truncate(!a.resume)
+            .open(&jsonl_path)?,
+    );
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel::<Value>();
+    let workers = a.workers.max(1);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let (tracks, next) = (&tracks, &next);
+            scope.spawn(move || {
+                let fsio = FsIo::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(t) = tracks.get(i) else { break };
+                    if tx
+                        .send(run_track(&fsio, t, dump, params, cache, a.drum_measure))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut done = 0usize;
+        for row in rx {
+            done += 1;
+            if let Err(e) = writeln!(writer, "{row}").and_then(|()| writer.flush()) {
+                eprintln!("cannot write the row: {e}");
+            }
+            if done.is_multiple_of(25) || done == total {
+                eprintln!(
+                    "{done}/{total} tracks, {:.0} s",
+                    t_start.elapsed().as_secs_f64()
+                );
+            }
+            if let Some(e) = row.get("error") {
+                eprintln!("failed: {}: {e}", str_field(&row, "audio"));
+            }
+            rows.push(row);
+        }
+    });
+    let cells: BTreeSet<&str> = rows.iter().map(|r| str_field(r, "cell")).collect();
+    let run = json!({
+        "tracks": rows.len(),
+        "cells": cells.len(),
+        "workers": workers,
+        "set": sets,
+        "front_cache": cache.is_some(),
+        "wall_seconds": t_start.elapsed().as_secs_f64(),
+        "peak_rss_mib": runtime::peak_rss_mib(),
+        "analysis_cpu_seconds": rows.iter().filter_map(|r| field(r, "analysis_seconds")).sum::<f64>(),
+    });
+    write_summary(out, &rows, run)?;
+    if let Some(dir) = &a.synthetic {
+        run_synthetic(dir, params, out)?;
+    }
+    eprintln!("done: {} rows in {}", rows.len(), out.display());
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some("compare") => {
+            if !compare::run(&argv[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Some("one") => return runtime::one(&argv[1..]),
+        Some("ab") => return runtime::ab(&argv[1..]),
+        Some("select") => {
+            if !select::run(&argv[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let a = parse_args(&argv)?;
+    if let Some(jsonl) = &a.from_jsonl {
+        let out = a.out.clone().context("--out is needed")?;
+        fs::create_dir_all(&out)?;
+        let rows = read_rows(jsonl)?;
+        write_summary(&out, &rows, json!({"from": jsonl.display().to_string()}))?;
+        return Ok(());
+    }
+    // Names are checked before anything runs: an unknown one is an error, not a silent default.
+    let base = params_set::with_sets(&a.sets)?;
+    base.validate().context("--set gives an invalid Params")?;
+    let points = sweep_points(a.sweep.as_deref(), &a.grid)?;
+    for point in &points {
+        let mut params = base.clone();
+        for (name, v) in point {
+            params_set::set(&mut params, name, v)?;
+        }
+        params
+            .validate()
+            .with_context(|| format!("{} gives an invalid Params", point_name(point)))?;
+    }
+    // A cached Front cannot serve a sweep of a field the front end reads: refused before anything runs.
+    let cache = match &a.front_cache {
+        None => None,
+        Some(dir) => {
+            front_cache::refuse_front_fields(
+                points.iter().flatten().map(|(name, _)| name.as_str()),
+            )?;
+            Some(FrontCache::open(dir, &base)?)
+        }
+    };
+    let (tracks, gtzan_lists) = load_tracks(&a)?;
+    if let Some(path) = &a.make_split {
+        write_split(path, &tracks, gtzan_lists)?;
+        println!(
+            "split written to {}: {} tracks",
+            path.display(),
+            tracks.len()
+        );
+        return Ok(());
+    }
+    let out = a.out.clone().context("--out is needed")?;
+    if points.is_empty() {
+        return run_once(
+            &a,
+            &tracks,
+            &base,
+            &a.sets,
+            &out,
+            Dumps {
+                charts: a.dump_charts.as_deref(),
+                diagnostics: a.dump_diagnostics.as_deref(),
+            },
+            cache.as_ref(),
+        );
+    }
+    for point in points {
+        let mut params = base.clone();
+        let mut sets = a.sets.clone();
+        for (name, v) in &point {
+            params_set::set(&mut params, name, v)?;
+            sets.push(format!("{name}={v}"));
+        }
+        let folder = point_name(&point);
+        let charts = a.dump_charts.as_ref().map(|d| d.join(&folder));
+        let diagnostics = a.dump_diagnostics.as_ref().map(|d| d.join(&folder));
+        run_once(
+            &a,
+            &tracks,
+            &params,
+            &sets,
+            &out.join(&folder),
+            Dumps {
+                charts: charts.as_deref(),
+                diagnostics: diagnostics.as_deref(),
+            },
+            cache.as_ref(),
+        )?;
+    }
+    Ok(())
+}
+
+/// One point of a sweep or a grid: the `(name, value)` of each parameter it sets.
+type Point = Vec<(String, String)>;
+
+/// The folder name of a point: `a=v1,b=w1` (a `:` in a value is a `_`).
+fn point_name(point: &Point) -> String {
+    point
+        .iter()
+        .map(|(n, v)| params_set::folder_name(n, v))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The points of `--sweep name=v1,v2` (one per value) or of the `--grid name=v1,v2` lists (their
+/// product, the first list varying slowest); none when neither is given. A grid is one decision,
+/// so its points belong in one folder. Both flags together, or a name twice, is an error.
+fn sweep_points(sweep: Option<&str>, grid: &[String]) -> Result<Vec<Point>> {
+    if sweep.is_some() && !grid.is_empty() {
+        bail!("give --sweep or --grid, not both (a grid of one list is a sweep)");
+    }
+    let lists: Vec<(String, Vec<String>)> = sweep
+        .into_iter()
+        .chain(grid.iter().map(String::as_str))
+        .map(|s| {
+            let (name, values) = params_set::split_assignment(s)?;
+            let values: Vec<String> = values.split(',').map(str::to_string).collect();
+            if values.iter().any(String::is_empty) {
+                bail!("{s:?} has an empty value");
+            }
+            Ok((name.to_string(), values))
+        })
+        .collect::<Result<_>>()?;
+    let mut seen = BTreeSet::new();
+    for (name, _) in &lists {
+        if !seen.insert(name.as_str()) {
+            bail!("--grid names {name} twice");
+        }
+    }
+    let mut points: Vec<Point> = vec![];
+    for (i, (name, values)) in lists.iter().enumerate() {
+        points = if i == 0 {
+            values
+                .iter()
+                .map(|v| vec![(name.clone(), v.clone())])
+                .collect()
+        } else {
+            points
+                .iter()
+                .flat_map(|p| {
+                    values.iter().map(move |v| {
+                        let mut q = p.clone();
+                        q.push((name.clone(), v.clone()));
+                        q
+                    })
+                })
+                .collect()
+        };
+    }
+    Ok(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_is_the_product_of_its_lists_and_a_sweep_is_one_list() {
+        let g = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let pts = sweep_points(None, &g(&["a=1,2", "b=x,y,z"])).unwrap();
+        assert_eq!(pts.len(), 6);
+        assert_eq!(point_name(&pts[0]), "a=1,b=x");
+        assert_eq!(point_name(&pts[1]), "a=1,b=y");
+        assert_eq!(point_name(&pts[5]), "a=2,b=z");
+        let one = sweep_points(Some("median_size=21,41"), &[]).unwrap();
+        assert_eq!(one.len(), 2);
+        assert_eq!(point_name(&one[1]), "median_size=41");
+        assert!(sweep_points(None, &[]).unwrap().is_empty());
+        assert!(sweep_points(Some("a=1"), &g(&["b=2"])).is_err());
+        assert!(sweep_points(None, &g(&["a=1", "a=2"])).is_err());
+        assert!(sweep_points(None, &g(&["a=1,"])).is_err());
+        // A pair-valued parameter keeps its colons in the value and gets a safe folder name.
+        let pts = sweep_points(None, &g(&["meters=3:1:4:1,3:1:4:2"])).unwrap();
+        assert_eq!(point_name(&pts[1]), "meters=3_1_4_2");
+    }
+}

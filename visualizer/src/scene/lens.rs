@@ -509,6 +509,7 @@ mod tests {
     fn music(cue: f32, cues: u32) -> MusicValues {
         MusicValues {
             tempo: 120.0,
+            beat_tempo: 120.0,
             locked: 1.0,
             meter: 4.0,
             intensity: 1.0,
@@ -704,6 +705,7 @@ mod tests {
         let mut lens = lens(&[]);
         let fast = MusicValues {
             tempo: 240.0,
+            beat_tempo: 240.0,
             ..music(0.0, 0)
         };
         lens.listen(&fast);
@@ -715,6 +717,7 @@ mod tests {
         let free = MusicValues {
             locked: 0.0,
             tempo: 240.0,
+            beat_tempo: 240.0,
             ..music(0.0, 0)
         };
         lens.listen(&free);

@@ -194,11 +194,11 @@ id = "crowd_by_energy"
 label = "How many emoji the section's energy calls for, a quarter to all"
 range = [0.25, 1.0]
 
-# The tempo and the beats to the bar stay as they are: the shaders need the length of a bar in
-# seconds, `meter * 60 / tempo`, and a bind cannot divide by a source.
+# The beat's tempo and the beats to the bar stay as they are: the shaders need the length of a bar in
+# seconds, `meter * 60 / beat_tempo` (a bar is on the grid, not at the motion's speed), and a bind cannot divide by a source.
 [[input]]
 id = "tempo"
-label = "The tempo, in beats a minute"
+label = "The length of a beat, in beats a minute (`beat_tempo`)"
 range = [0.0, 1000.0]
 
 [[input]]
@@ -227,7 +227,7 @@ when = { release = 0.0 }
 
 [[bind]]
 target = "tempo"
-source = "tempo"
+source = "beat_tempo"
 how = "follow"
 when = { clamp = false, to = [0.0, 1.0] }
 

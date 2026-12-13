@@ -1247,7 +1247,7 @@ fn power_of(when: &mut When, ease: Ease) -> Result<Option<Num>> {
 /// all there is).
 fn beats_per_second(music: &MusicValues) -> f32 {
     if course::followed(music) {
-        music.tempo / 60.0
+        music.beat_tempo / 60.0
     } else {
         1.0
     }
@@ -1257,7 +1257,7 @@ fn beats_per_second(music: &MusicValues) -> f32 {
 /// is followed, else of [`course::UNFOLLOWED_BEAT_SECONDS`].
 fn beats_in(dt: f32, music: &MusicValues) -> f32 {
     if course::followed(music) {
-        dt * music.tempo / 60.0
+        dt * music.beat_tempo / 60.0
     } else {
         dt / course::UNFOLLOWED_BEAT_SECONDS
     }
@@ -1424,6 +1424,7 @@ mod tests {
             has_chart: 1,
             locked: 1.0,
             tempo: 120.0,
+            beat_tempo: 120.0,
             ..MusicValues::default()
         }
     }

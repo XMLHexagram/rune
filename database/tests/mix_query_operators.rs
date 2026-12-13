@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_arguments, clippy::absolute_paths)]
+
 use std::collections::HashSet;
 
 use anyhow::Result;

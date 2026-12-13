@@ -8,69 +8,19 @@
 //! arithmetic that matters for the numbers it writes is done in `f32`, see each function.
 
 use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
+use crate::diag::{Diagnostics, diagnostics};
+use crate::drum::{Streams, drum_weight, relabel, song_measure};
 use crate::front::{CFPS, CHOP, EPS, EPS32, FPS, Front, SR};
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{floor_div, interp, mean, median, modulo, percentile, round_to, searchsorted, std};
+use crate::params::Params;
 use crate::sections::{SectionInput, feature_stack, phrase_starts, sections};
-use crate::streams::{GAPS, lead_stream, pick};
-use crate::tempo::{dp_beats, feel, near_max, tempo, tempo_window};
+use crate::streams::{lead_stream, pick};
+use crate::tempo::{OctaveEvidence, dp_beats, feel, near_max, tempo_diag, tempo_window};
 use std::cmp::Ordering;
 
 /// A prefix shorter than this is too short for the tempo windows (8 s, see `window_acfs`).
 pub const MIN_SECONDS: f64 = 6.0;
-
-/// The width (frames) of the Gaussian that smooths each raw onset curve.
-const ODF_SIGMA: f64 = 1.0;
-/// The percentile of a curve that reads 1: a song's strong onsets read about 1.
-const SCALE_PERCENTILE: f64 = 98.0;
-/// No onset reads more than this.
-const ODF_CEILING: f64 = 1.5;
-/// The window (s) a band's level is measured against, for the beat's onset strength.
-const LOCAL_SECONDS: f64 = 3.0;
-/// A band's local level is at least this fraction of its mean over the song.
-const LOCAL_FLOOR: f64 = 0.1;
-/// Calibrated on the built and rubato test songs, see evaluate.py. Pulse clarity (the
-/// autocorrelation peak) from this much counts a little as a pulse, and fully `CLARITY_RANGE`
-/// above.
-const CLARITY_FROM: f64 = 0.1;
-const CLARITY_RANGE: f64 = 0.25;
-/// Below this pulse (the 75th percentile of the windows' clarity) the song has no beats.
-const MIN_PULSE: f64 = 0.3;
-/// The percentile of the windows' pulse that is the song's.
-const PULSE_PERCENTILE: f64 = 75.0;
-/// A step of more than this many periods between beats has a beat missing.
-const SKIPPED_BEAT: f64 = 1.5;
-/// How many beats the half-beat check compares, either side.
-const HALF_BEAT_SPAN: usize = 16;
-/// The half-beat check needs more than this many beats.
-const HALF_BEAT_MIN: usize = 8;
-/// Beats sit on 10 ms frames: span this many to read the tempo finely.
-const BPM_SPAN: usize = 16;
-/// Kick and snare strength are read within this many frames of a beat.
-const NEAR: usize = 3;
-/// Meter and downbeats need more beats than this.
-const METER_MIN_BEATS: usize = 16;
-/// The meters tried, with their priors (a bar of three is less likely than four).
-const METERS: [(usize, f64); 2] = [(4, 1.0), (3, 0.8)];
-/// What each feature says about a downbeat, per beat: harmony change, kick, snare, loudness rise.
-/// A bar starts where the harmony changes and the kick lands; the snare's backbeat falls between
-/// downbeats.
-const DOWNBEAT_WEIGHTS: [f64; 4] = [1.0, 0.7, -0.7, 0.3];
-/// How far the best meter and downbeat phase must lead the next to be sure.
-const METER_MARGIN: f64 = 0.6;
-/// A beat's strength reads 1 at this much onset strength.
-const STRENGTH_FULL: f64 = 3.0;
-/// The width (s) of the Gaussian that smooths the percussive and harmonic energy for the share.
-const PERCUSSIVE_SIGMA: f64 = 0.1;
-/// The brightness curve spans these percentiles of the song's moments with sound, which are the
-/// ones louder than `SOUND` (0 to 1).
-const BRIGHT_LOW_PERCENTILE: f64 = 5.0;
-const BRIGHT_HIGH_PERCENTILE: f64 = 95.0;
-const SOUND: f32 = 0.1;
-/// The loudness curve spans the 5th to the 99th percentile of the song, at most this many dB.
-const LOUD_TOP_PERCENTILE: f64 = 99.0;
-const LOUD_FLOOR_PERCENTILE: f64 = 5.0;
-const LOUD_RANGE_DB: f64 = 40.0;
 
 /// How many fine and coarse frames of a front-end result lie wholly inside the first `samples`
 /// samples (all of them for the whole song), so that no frame has heard past the cut. Returns
@@ -114,34 +64,37 @@ pub struct Odfs {
 
 /// The onset streams of the first `nf` frames: low, mid, high percussive and harmonic note
 /// onsets, smoothed (a `float32` result), scaled to the song and capped.
-pub fn odf_streams(f: &Front, nf: usize) -> Odfs {
-    let one = |raw: &[f64]| -> Vec<f64> {
-        let smooth: Vec<f64> = gaussian_filter1d(&raw[..nf], ODF_SIGMA)
-            .iter()
-            .map(|&v| f64::from(v as f32))
-            .collect();
-        scale01(&smooth, SCALE_PERCENTILE)
-            .into_iter()
-            .map(|v| v.min(ODF_CEILING))
-            .collect()
-    };
+pub fn odf_streams(f: &Front, nf: usize, params: &Params) -> Odfs {
     Odfs {
-        low: one(&f.raw_low),
-        mid: one(&f.raw_mid),
-        high: one(&f.raw_high),
-        harmonic: one(&f.raw_harmonic),
+        low: stream_odf(&f.raw_low[..nf], params),
+        mid: stream_odf(&f.raw_mid[..nf], params),
+        high: stream_odf(&f.raw_high[..nf], params),
+        harmonic: stream_odf(&f.raw_harmonic[..nf], params),
     }
+}
+
+/// One onset stream's curve from a raw onset curve: smoothed (a `float32` result), scaled to the
+/// song and capped. The diagnostics make the candidate onset functions' events through it too.
+pub fn stream_odf(raw: &[f64], params: &Params) -> Vec<f64> {
+    let smooth: Vec<f64> = gaussian_filter1d(raw, params.odf_sigma)
+        .iter()
+        .map(|&v| f64::from(v as f32))
+        .collect();
+    scale01(&smooth, params.scale_percentile)
+        .into_iter()
+        .map(|v| v.min(params.odf_ceiling))
+        .collect()
 }
 
 /// The onset strength for the beat: the whole-spectrum bands, each against its local level,
 /// then the square root of their sum, in units of its standard deviation.
-pub fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
-    let size = (LOCAL_SECONDS * FPS) as usize;
+pub fn onset_strength_with(f: &Front, nf: usize, params: &Params) -> Vec<f64> {
+    let size = (params.local_seconds * FPS) as usize;
     let mut sum = vec![0.0; nf];
     for band in [&f.band_low, &f.band_mid, &f.band_high] {
         let band = &band[..nf];
         let local = uniform_filter1d(band, size);
-        let floor = LOCAL_FLOOR * mean(band) + EPS;
+        let floor = params.local_floor * mean(band) + EPS;
         for ((s, b), l) in sum.iter_mut().zip(band).zip(&local) {
             *s += b / l.max(floor);
         }
@@ -151,9 +104,20 @@ pub fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
     odf.iter().map(|v| v / s).collect()
 }
 
+/// [`onset_strength_with`] at [`Params::v1_frozen`]: the onset strength as `2527a29d3` made it,
+/// a compatibility wrapper that does not follow the tuning of [`Params::default`].
+pub fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
+    onset_strength_with(f, nf, &Params::v1_frozen())
+}
+
 /// What the rhythm half of `back()` finds, and 1b's sections, lead and curves need.
 pub struct Rhythm {
     pub odfs: Odfs,
+    /// The song's drum weight, 0 to 1 (see `drum`).
+    pub drum_weight: f64,
+    /// The events of the stream the drum measure read (`Params::drum_stream`: low or mid), as
+    /// picked: the chart's events of that stream.
+    pub measured: Vec<[f64; 2]>,
     /// The onset strength for the beat.
     pub odf: Vec<f64>,
     pub song_feel: f64,
@@ -175,14 +139,16 @@ pub struct Rhythm {
     pub ctimes: Vec<f64>,
     pub meter: Meter,
     pub beats: Vec<Beat>,
+    /// What decided the tempo's octave; `None` for a song too short for a tempo.
+    pub octave: Option<OctaveEvidence>,
 }
 
 /// The loudness curve of the first `nc` coarse frames, 0 to 1 against the song's own range. A
 /// `float32` curve: the Python's `float32` loudness minus and over `float64` scalars stays
 /// `float32`, the scalars cast to it.
-fn loudness01(loud: &[f64]) -> Vec<f64> {
-    let top = percentile(loud, LOUD_TOP_PERCENTILE);
-    let floor_db = percentile(loud, LOUD_FLOOR_PERCENTILE).max(top - LOUD_RANGE_DB);
+fn loudness01(loud: &[f64], params: &Params) -> Vec<f64> {
+    let top = percentile(loud, params.loud_top_percentile);
+    let floor_db = percentile(loud, params.loud_floor_percentile).max(top - params.loud_range_db);
     let (floor, range) = (floor_db as f32, (top - floor_db + EPS) as f32);
     loud.iter()
         .map(|&l| f64::from(((l as f32 - floor) / range).clamp(0.0, 1.0)))
@@ -192,14 +158,14 @@ fn loudness01(loud: &[f64]) -> Vec<f64> {
 /// The beats (frame numbers) of the song: found by DP from the onset strength steered by kick
 /// and snare, with the skipped beats put back and the beats moved if the half-beat points carry
 /// more kick and snare.
-fn find_beats(odf: &[f64], km: &[f64], period: &[f64]) -> Vec<usize> {
-    let mut b = dp_beats(&period_steered(odf, km), period);
+pub fn find_beats(odf: &[f64], km: &[f64], period: &[f64], params: &Params) -> Vec<usize> {
+    let mut b = dp_beats(&period_steered(odf, km), period, params.beat_tightness);
     // Where kick and snare fall on every other beat the path may step two beats at a time: put
     // the missing beats back, never slower than the tempo found above.
     if b.len() > 2 {
         let mut with: Vec<usize> = b.clone();
         for w in b.windows(2) {
-            if (w[1] - w[0]) as f64 > SKIPPED_BEAT * period[w[0]] {
+            if (w[1] - w[0]) as f64 > params.skipped_beat * period[w[0]] {
                 with.push((w[0] + w[1]) / 2);
             }
         }
@@ -209,10 +175,16 @@ fn find_beats(odf: &[f64], km: &[f64], period: &[f64]) -> Vec<usize> {
     // Where the half-beat points carry more kick and snare than the beats around them (16
     // beats either way), the beats there are off by half.
     let mids: Vec<usize> = b.windows(2).map(|w| (w[0] + w[1]) / 2).collect();
-    if mids.len() > HALF_BEAT_MIN {
+    if mids.len() > params.half_beat_min {
         let before = &b[..b.len() - 1];
-        let on = uniform_filter1d(&near_max(km, before, NEAR), HALF_BEAT_SPAN);
-        let off = uniform_filter1d(&near_max(km, &mids, NEAR), HALF_BEAT_SPAN);
+        let on = uniform_filter1d(
+            &near_max(km, before, params.near_frames),
+            params.half_beat_span,
+        );
+        let off = uniform_filter1d(
+            &near_max(km, &mids, params.near_frames),
+            params.half_beat_span,
+        );
         b = (0..mids.len())
             .map(|i| if off[i] > on[i] { mids[i] } else { before[i] })
             .collect();
@@ -227,10 +199,10 @@ fn period_steered(odf: &[f64], km: &[f64]) -> Vec<f64> {
     odf.iter().zip(km).map(|(o, k)| o + k / s).collect()
 }
 
-/// The tempo in bpm from the beats' spacing over `BPM_SPAN` beats, `fallback` when there are
+/// The tempo in bpm from the beats' spacing over `bpm_span` beats, `fallback` when there are
 /// too few beats.
-fn bpm_from_beats(beats_t: &[f64], fallback: f64) -> f64 {
-    let span = BPM_SPAN.min(beats_t.len().saturating_sub(1));
+fn bpm_from_beats(beats_t: &[f64], fallback: f64, bpm_span: usize) -> f64 {
+    let span = bpm_span.min(beats_t.len().saturating_sub(1));
     if span == 0 {
         return fallback;
     }
@@ -242,7 +214,12 @@ fn bpm_from_beats(beats_t: &[f64], fallback: f64) -> f64 {
 
 /// Meter and downbeat phase from kick strength and harmonic change per beat, and the beats with
 /// their bar, position, strength and confidence.
-fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm) -> (Meter, Vec<Beat>) {
+pub fn meter_and_downbeats(
+    f: &Front,
+    nc: usize,
+    r: &Rhythm,
+    params: &Params,
+) -> (Meter, Vec<Beat>) {
     let none = (
         Meter {
             beats_per_bar: 4,
@@ -251,7 +228,7 @@ fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm) -> (Meter, Vec<Beat>) {
         vec![],
     );
     let beats_t = &r.beats_t;
-    if beats_t.len() <= METER_MIN_BEATS {
+    if beats_t.len() <= params.meter_min_beats {
         return none;
     }
     let ctimes = &r.ctimes;
@@ -287,8 +264,8 @@ fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm) -> (Meter, Vec<Beat>) {
         })
         .collect();
     let fi: Vec<usize> = beats_t.iter().map(|&t| (t * FPS) as usize).collect();
-    let kick = near_max(&r.odfs.low, &fi, NEAR);
-    let snare = near_max(&r.odfs.mid, &fi, NEAR);
+    let kick = near_max(&r.odfs.low, &fi, params.near_frames);
+    let snare = near_max(&r.odfs.mid, &fi, params.near_frames);
     let bl: Vec<f64> = bi.iter().map(|&i| r.loud01[i]).collect();
     let rise: Vec<f64> = (0..n)
         .map(|i| {
@@ -301,13 +278,13 @@ fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm) -> (Meter, Vec<Beat>) {
         .collect();
     let feats = zscore_columns(&[change, kick, snare, rise]);
     let mut results: Vec<(f64, usize, usize)> = vec![];
-    for (m, prior) in METERS {
+    for &(m, prior) in &params.meters {
         for p in 0..m {
             let mut score = 0.0;
             for (c, col) in feats.iter().enumerate() {
                 let on: Vec<f64> = (0..n).filter(|i| i % m == p).map(|i| col[i]).collect();
                 let off: Vec<f64> = (0..n).filter(|i| i % m != p).map(|i| col[i]).collect();
-                score += (mean(&on) - mean(&off)) * DOWNBEAT_WEIGHTS[c];
+                score += (mean(&on) - mean(&off)) * params.downbeat_weights[c];
             }
             results.push((score * prior, m, p));
         }
@@ -322,7 +299,7 @@ fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm) -> (Meter, Vec<Beat>) {
         .map_or(s, |r| r.0);
     let meter = Meter {
         beats_per_bar: m as u32,
-        confidence: round_to(((s - rival) / METER_MARGIN).clamp(0.0, 1.0), 2),
+        confidence: round_to(((s - rival) / params.meter_margin).clamp(0.0, 1.0), 2),
     };
     let beats = beats_t
         .iter()
@@ -333,7 +310,10 @@ fn meter_and_downbeats(f: &Front, nc: usize, r: &Rhythm) -> (Meter, Vec<Beat>) {
                 t: round_to(t, 3),
                 bar: floor_div(shifted, m as i64),
                 pos: modulo(shifted, m as i64),
-                strength: round_to((r.odf[(t * FPS) as usize] / STRENGTH_FULL).min(1.0), 2),
+                strength: round_to(
+                    (r.odf[(t * FPS) as usize] / params.strength_full).min(1.0),
+                    2,
+                ),
                 confidence: round_to(interp(t, &r.ccenters, &r.conf_w), 2),
             }
         })
@@ -353,13 +333,45 @@ fn zscore_columns(cols: &[Vec<f64>]) -> Vec<Vec<f64>> {
 
 /// The rhythm half of `back()`: onset strengths, tempo, beats, meter and downbeats of the first
 /// `nf` fine and `nc` coarse frames.
-pub fn rhythm(f: &Front, nf: usize, nc: usize) -> Rhythm {
-    let odfs = odf_streams(f, nf);
-    let odf = onset_strength(f, nf);
+pub fn rhythm(f: &Front, nf: usize, nc: usize, params: &Params) -> Rhythm {
+    rhythm_with_beat_odf(f, nf, nc, params, None)
+}
+
+/// [`rhythm`], with `beat_odf` (when given) in place of the onset strength for finding the
+/// beats only: the tempo, its octave and the period the beats follow are still those of the onset
+/// strength. For the diagnostics' simulation of a committee's choice; `None` is `rhythm`.
+pub fn rhythm_with_beat_odf(
+    f: &Front,
+    nf: usize,
+    nc: usize,
+    params: &Params,
+    beat_odf: Option<&[f64]>,
+) -> Rhythm {
+    let odfs = odf_streams(f, nf, params);
+    // The measure reads the events of one percussive stream as they are picked, before the drum
+    // weight is applied to them.
+    let (measured, gap) = [
+        (&odfs.low, params.pick_gaps[0]),
+        (&odfs.mid, params.pick_gaps[1]),
+    ][params.drum_stream.min(1)];
+    // A prefix without a frame has no measure: its chart is the empty one, with the default weight.
+    let events = if nf == 0 {
+        vec![]
+    } else {
+        pick(measured, gap, params)
+    };
+    let w_song = if nf == 0 {
+        1.0
+    } else {
+        drum_weight(song_measure(f, nf, &events, gap), params)
+    };
+    let odf = onset_strength_with(f, nf, params);
     let ctimes: Vec<f64> = (0..nc).map(|i| i as f64 / CFPS).collect();
-    let loud01 = loudness01(&f.loud[..nc]);
+    let loud01 = loudness01(&f.loud[..nc], params);
     let mut r = Rhythm {
         odfs,
+        drum_weight: w_song,
+        measured: events,
         odf,
         song_feel: 0.0,
         feels: vec![],
@@ -372,6 +384,7 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize) -> Rhythm {
             bpm: 0.0,
             confidence: 0.0,
             feel: 0.0,
+            motion_octave: 0,
         },
         beats_t: vec![],
         loud01,
@@ -381,10 +394,11 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize) -> Rhythm {
             confidence: 0.0,
         },
         beats: vec![],
+        octave: None,
     };
     // How fast it sounds is a curve of its own, so it is there for a song too short for a tempo.
-    let fl = feel(&f.flux[..nf]);
-    if nf < tempo_window() {
+    let fl = feel(&f.flux[..nf], params);
+    if nf < tempo_window(params) {
         r.feels = fl.values;
         r.fcenters = fl.centers;
         return r;
@@ -399,26 +413,26 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize) -> Rhythm {
         / (act_sum + EPS);
     r.feels = fl.values;
     r.fcenters = fl.centers;
-    let t = tempo(&r.odf, r.song_feel);
+    let (t, octave) = tempo_diag(&r.odf, r.song_feel, w_song, params);
+    r.octave = Some(octave);
+    let slow_periods = t.slow_periods.clone();
+    let slow_clarity = t.slow_clarity.clone();
     let periods: Vec<f64> = t.periods.iter().map(|&p| p as f64).collect();
     // The beat period at every frame, following the tempo through the song.
     r.period = (0..nf)
         .map(|i| interp(i as f64 / FPS, &t.centers, &periods))
         .collect();
     let bpm0 = 60.0 * FPS / median(&periods);
-    r.conf_w = t
-        .clarity
-        .iter()
-        .map(|c| ((c - CLARITY_FROM) / CLARITY_RANGE).clamp(0.0, 1.0))
-        .collect();
+    r.conf_w = pulse_confidence(&t.clarity, params);
     r.ccenters = t.centers;
-    r.song_pulse = percentile(&r.conf_w, PULSE_PERCENTILE);
+    r.song_pulse = percentile(&r.conf_w, params.pulse_percentile);
     r.tempo = ChartTempo {
         bpm: 0.0,
         confidence: round_to(r.song_pulse, 2),
         feel: round_to(r.song_feel, 2),
+        motion_octave: 0,
     };
-    if r.song_pulse >= MIN_PULSE {
+    if r.song_pulse >= params.min_pulse {
         let km: Vec<f64> = r
             .odfs
             .low
@@ -426,21 +440,91 @@ pub fn rhythm(f: &Front, nf: usize, nc: usize) -> Rhythm {
             .zip(&r.odfs.mid)
             .map(|(a, b)| a + b)
             .collect();
-        let b = find_beats(&r.odf, &km, &r.period);
+        let b = find_beats(beat_odf.unwrap_or(&r.odf), &km, &r.period, params);
         r.beats_t = b.iter().map(|&i| i as f64 / FPS).collect();
-        r.tempo.bpm = round_to(bpm_from_beats(&r.beats_t, bpm0), 2);
+        r.tempo.bpm = round_to(bpm_from_beats(&r.beats_t, bpm0, params.bpm_span), 2);
     }
-    let (meter, beats) = meter_and_downbeats(f, nc, &r);
+    let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
     r.meter = meter;
     r.beats = beats;
+    // The slow grid (C3): where the fast grid has a pulse (it found beats) and the slow octave is
+    // a candidate, the grid, its beats and its meter are made again at the slow octave; it is kept
+    // only when its meter is at least as sure as the fast grid's. The motion follows the slow grid
+    // (owner decision 2026-12-09), so `motion_octave` stays 0 and the scene's `tempo` is the slow
+    // grid's bpm.
+    if let (Some(slow), true) = (&slow_periods, r.tempo.bpm > 0.0) {
+        let slow_f: Vec<f64> = slow.iter().map(|&p| p as f64).collect();
+        let period: Vec<f64> = (0..nf)
+            .map(|i| interp(i as f64 / FPS, &r.ccenters, &slow_f))
+            .collect();
+        let km: Vec<f64> = r
+            .odfs
+            .low
+            .iter()
+            .zip(&r.odfs.mid)
+            .map(|(a, b)| a + b)
+            .collect();
+        let b = find_beats(beat_odf.unwrap_or(&r.odf), &km, &period, params);
+        let fast_beats_t =
+            std::mem::replace(&mut r.beats_t, b.iter().map(|&i| i as f64 / FPS).collect());
+        // The confidence describes the grid that ships: the same functions, on the slow path.
+        let slow_conf = pulse_confidence(slow_clarity.as_deref().unwrap_or_default(), params);
+        let slow_pulse = percentile(&slow_conf, params.pulse_percentile);
+        let fast_conf = std::mem::replace(&mut r.conf_w, slow_conf);
+        let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
+        if keeps_slow_grid(
+            meter.confidence,
+            r.meter.confidence,
+            slow_pulse,
+            params.min_pulse,
+        ) {
+            r.period = period;
+            r.tempo.bpm = round_to(
+                bpm_from_beats(&r.beats_t, 60.0 * FPS / median(&slow_f), params.bpm_span),
+                2,
+            );
+            r.tempo.motion_octave = 0;
+            r.song_pulse = slow_pulse;
+            r.tempo.confidence = round_to(r.song_pulse, 2);
+            r.meter = meter;
+            r.beats = beats;
+            if let Some(o) = r.octave.as_mut() {
+                o.slow_taken = true;
+            }
+        } else {
+            r.beats_t = fast_beats_t;
+            r.conf_w = fast_conf;
+        }
+    }
     r
+}
+
+/// The pulse confidence of every window, 0 to 1, from its pulse clarity.
+fn pulse_confidence(clarity: &[f64], params: &Params) -> Vec<f64> {
+    clarity
+        .iter()
+        .map(|c| ((c - params.clarity_from) / params.clarity_range).clamp(0.0, 1.0))
+        .collect()
+}
+
+/// Whether the slow grid replaces the fast one: its meter is at least as sure as the fast grid's,
+/// and the slow path's own song pulse is at least `min_pulse`, so that a chart with a beat never
+/// has a tempo confidence under `min_pulse`. (The other conditions are the fast grid's pulse and
+/// `tempo::slow_candidate`.)
+fn keeps_slow_grid(
+    slow_meter_confidence: f64,
+    fast_meter_confidence: f64,
+    slow_pulse: f64,
+    min_pulse: f64,
+) -> bool {
+    slow_meter_confidence >= fast_meter_confidence && slow_pulse >= min_pulse
 }
 
 /// The share of the sound that is percussive, smoothed (the energies are `float32`, so are the
 /// smoothed ones and what is made of them), at each coarse frame.
-fn percussive_curve(f: &Front, nf: usize, ctimes: &[f64]) -> Vec<f64> {
+fn percussive_curve(f: &Front, nf: usize, ctimes: &[f64], params: &Params) -> Vec<f64> {
     let smooth = |energy: &[f64]| -> Vec<f32> {
-        gaussian_filter1d(&energy[..nf], PERCUSSIVE_SIGMA * FPS)
+        gaussian_filter1d(&energy[..nf], params.percussive_sigma * FPS)
             .iter()
             .map(|&v| v as f32)
             .collect()
@@ -457,20 +541,20 @@ fn percussive_curve(f: &Front, nf: usize, ctimes: &[f64]) -> Vec<f64> {
 
 /// The brightness curve: the log of the centroid, between its 5th and 95th percentile over the
 /// moments with sound, 0 to 1.
-fn brightness_curve(cent: &[f64], loud01: &[f64]) -> Vec<f64> {
+fn brightness_curve(cent: &[f64], loud01: &[f64], params: &Params) -> Vec<f64> {
     let lc: Vec<f64> = cent.iter().map(|c| (c + 1.0).log2()).collect();
     let sound: Vec<f64> = lc
         .iter()
         .zip(loud01)
-        .filter(|&(_, &l)| l as f32 > SOUND)
+        .filter(|&(_, &l)| l as f32 > params.bright_sound)
         .map(|(&c, _)| c)
         .collect();
     let (q5, q95) = if sound.is_empty() {
         (0.0, 1.0)
     } else {
         (
-            percentile(&sound, BRIGHT_LOW_PERCENTILE),
-            percentile(&sound, BRIGHT_HIGH_PERCENTILE),
+            percentile(&sound, params.bright_low_percentile),
+            percentile(&sound, params.bright_high_percentile),
         )
     };
     lc.iter()
@@ -488,32 +572,80 @@ fn r3(values: &[f64]) -> Vec<f64> {
 /// frame at all, and its chart is [`Chart::empty`] of its duration. One shorter than the first
 /// coarse frame (`CN / 2` samples) differs from that only in the events its onset streams find.
 pub fn back(f: &Front, samples: Option<usize>) -> Chart {
+    back_with(f, samples, &Params::default())
+}
+
+/// [`back`] with `params` in place of the defaults.
+pub fn back_with(f: &Front, samples: Option<usize>, params: &Params) -> Chart {
+    back_impl(f, samples, params).0
+}
+
+/// [`back_with`] and the [`Diagnostics`] of the analysis; the chart is the same one, to the byte.
+pub fn back_with_diag(f: &Front, samples: Option<usize>, params: &Params) -> (Chart, Diagnostics) {
+    let (chart, nf, octave) = back_impl(f, samples, params);
+    let diag = diagnostics(f, nf, &chart, octave, params);
+    (chart, diag)
+}
+
+/// The chart, the fine frames it covers and the octave evidence.
+fn back_impl(
+    f: &Front,
+    samples: Option<usize>,
+    params: &Params,
+) -> (Chart, usize, Option<OctaveEvidence>) {
     let (samples, nf, nc) = cut(f, samples);
     let duration = samples as f64 / SR as f64;
-    let r = rhythm(f, nf, nc);
+    let r = rhythm(f, nf, nc, params);
     let mut chart = Chart::empty(round_to(duration, 3));
     chart.tempo = r.tempo.clone();
     chart.beats = r.beats.clone();
     chart.meter = r.meter.clone();
+    chart.drum_weight = round_to(r.drum_weight, 3);
 
-    let stack = feature_stack(&f.chroma[..nc], &f.timbre[..nc], &r.loud01);
-    chart.sections = sections(&SectionInput {
-        stack: &stack,
-        ctimes: &r.ctimes,
-        loud01: &r.loud01,
-        beats_t: &r.beats_t,
-        beats: &r.beats,
-        meter_confidence: r.meter.confidence,
-        duration,
-    });
+    let stack = feature_stack(&f.chroma[..nc], &f.timbre[..nc], &r.loud01, params);
+    chart.sections = sections(
+        &SectionInput {
+            stack: &stack,
+            ctimes: &r.ctimes,
+            loud01: &r.loud01,
+            beats_t: &r.beats_t,
+            beats: &r.beats,
+            meter_confidence: r.meter.confidence,
+            duration,
+        },
+        params,
+    );
 
     let [low, mid, high, harmonic] =
         [&r.odfs.low, &r.odfs.mid, &r.odfs.high, &r.odfs.harmonic].map(|odf| odf.as_slice());
-    chart.streams.low.events = pick(low, GAPS[0]);
-    chart.streams.mid.events = pick(mid, GAPS[1]);
-    chart.streams.high.events = pick(high, GAPS[2]);
-    chart.streams.harmonic.events = pick(harmonic, GAPS[3]);
-    chart.streams.phrase.events = phrase_starts(&stack, &r.ctimes, &r.loud01);
+    // The stream the drum measure read was picked already (`rhythm`).
+    let picked = |stream: usize, odf: &[f64]| {
+        if params.drum_stream.min(1) == stream {
+            r.measured.clone()
+        } else {
+            pick(odf, params.pick_gaps[stream], params)
+        }
+    };
+    // The phantom drums are weeded out after the picking (`drum::relabel`).
+    let s = relabel(
+        f,
+        nf,
+        r.drum_weight,
+        &r.measured,
+        params.pick_gaps[params.drum_stream.min(1)],
+        Streams {
+            low: picked(0, low),
+            mid: picked(1, mid),
+            high: pick(high, params.pick_gaps[2], params),
+            harmonic: pick(harmonic, params.pick_gaps[3], params),
+        },
+        params,
+    );
+    chart.streams.low.events = s.low;
+    chart.streams.mid.events = s.mid;
+    chart.streams.high.events = s.high;
+    chart.streams.harmonic.events = s.harmonic;
+    chart.streams.phrase.events = phrase_starts(&stack, &r.ctimes, &r.loud01, params);
     chart.lead = lead_stream(
         f,
         nf,
@@ -526,6 +658,7 @@ pub fn back(f: &Front, samples: Option<usize>) -> Chart {
         &r.loud01,
         &r.ctimes,
         duration,
+        params,
     );
 
     let bconf: Vec<f64> = r
@@ -544,13 +677,73 @@ pub fn back(f: &Front, samples: Option<usize>) -> Chart {
         .iter()
         .map(|&t| interp(t, &r.fcenters, &r.feels))
         .collect();
+    let short_term = crate::loudness::short_term(&f.k_power[..nc]);
     chart.curves = Curves {
         hop: round_to(CHOP as f64 / SR as f64, 6),
         loudness: r3(&r.loud01),
-        brightness: r3(&brightness_curve(&f.cent[..nc], &r.loud01)),
-        percussive: r3(&percussive_curve(f, nf, &r.ctimes)),
+        brightness: r3(&brightness_curve(&f.cent[..nc], &r.loud01, params)),
+        percussive: r3(&percussive_curve(f, nf, &r.ctimes, params)),
         beat_conf: r3(&bconf),
         feel: r3(&feel_curve),
+        harmonic_change: r3(&crate::curves::harmonic_change(&f.chroma[..nc])),
+        note_density: r3(&crate::curves::note_density(
+            &chart.streams.harmonic.events,
+            &chart.streams.mid.events,
+            nc,
+            duration,
+        )),
+        swell: r3(&crate::loudness::swell(&short_term)),
+        drum_weight: r3(&crate::drum::weight_curve(
+            f,
+            nf,
+            r.drum_weight,
+            &r.measured,
+            params.pick_gaps[params.drum_stream.min(1)],
+            &r.ctimes,
+            params,
+        )),
     };
-    chart
+    chart.lra = round_to(crate::loudness::loudness_range(&short_term), 2);
+    (chart, nf, r.octave)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slow_grid_is_kept_only_when_its_meter_is_as_sure() {
+        assert!(keeps_slow_grid(1.0, 0.35, 1.0, 0.3));
+        assert!(keeps_slow_grid(0.5, 0.5, 1.0, 0.3));
+        assert!(!keeps_slow_grid(0.34, 0.35, 1.0, 0.3));
+    }
+
+    #[test]
+    fn the_slow_grid_is_not_kept_when_its_pulse_is_under_the_minimum() {
+        // The invariant: a chart with a tempo has a tempo confidence of at least `min_pulse`. A
+        // slow path whose song pulse is under it cannot replace a fast grid that had one.
+        assert!(!keeps_slow_grid(1.0, 0.0, 0.29, 0.3));
+        assert!(keeps_slow_grid(1.0, 0.0, 0.3, 0.3));
+    }
+
+    #[test]
+    fn the_confidence_is_that_of_the_clarity_it_is_given() {
+        // The same function reads the fast and the slow path's clarity, so a chart that keeps the
+        // slow grid carries the confidence of the slow path (beats, `tempo.confidence`, curve).
+        let p = Params::default();
+        let fast = [p.clarity_from, p.clarity_from + 0.5 * p.clarity_range];
+        let slow = [
+            p.clarity_from + p.clarity_range,
+            p.clarity_from + p.clarity_range,
+        ];
+        let near = |got: Vec<f64>, want: [f64; 2]| {
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+                "{got:?}"
+            );
+        };
+        near(pulse_confidence(&fast, &p), [0.0, 0.5]);
+        near(pulse_confidence(&slow, &p), [1.0, 1.0]);
+        assert!(pulse_confidence(&[], &p).is_empty());
+    }
 }

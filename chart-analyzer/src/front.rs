@@ -17,14 +17,14 @@
 //! The spectra are `f32`, as in numpy; the curves made from them are stored as `f64` holding
 //! the `f32` values the Python has, and everything after is `f64`.
 
-use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 
 use crate::ndimage::{maximum_filter1d, median_filter1d};
 use crate::np::{geomspace, hanning, pairwise_sum, round_half_even};
+use crate::params::{FluxBand, Params};
 use std::array;
 use std::ops;
 
@@ -45,31 +45,13 @@ pub const EPS: f64 = 1e-9;
 /// `EPS` where the Python adds it to a `float32` array.
 pub(crate) const EPS32: f32 = 1e-9;
 
-/// How many frames the harmonic median covers over time (80 ms), and the percussive median over
-/// frequency (what the HPSS mask is made from).
-pub(crate) const MEDIAN_SIZE: usize = 17;
-/// `log1p(COMPRESSION * amplitude)` of the spectra.
-pub(crate) const COMPRESSION: f32 = 1000.0;
-/// The lowest and highest frequency (Hz) whose bins vote for a pitch class in the chroma.
-pub(crate) const CHROMA_RANGE: (f64, f64) = (80.0, 5000.0);
-/// Compression of a bin's power before it votes for its pitch class.
-pub(crate) const CHROMA_COMPRESSION: f32 = 100.0;
-/// The timbre's log-spaced bands: from, to (Hz) and count, and how many DCT coefficients it keeps.
-pub(crate) const TIMBRE_RANGE: (f64, f64) = (60.0, 10000.0);
+/// The timbre's log-spaced bands and how many DCT coefficients it keeps (array lengths; the
+/// range and the floors are in `Params`).
 pub(crate) const TIMBRE_BANDS: usize = 24;
 pub(crate) const TIMBRE_COEFFS: usize = 12;
-/// Keeps the log of an empty timbre band finite.
-pub(crate) const TIMBRE_FLOOR: f32 = 1e-8;
-/// Keeps the log of a silent frame's loudness finite.
-pub(crate) const LOUD_FLOOR: f32 = 1e-10;
 
 /// How many frames of the fine spectra the front end works through at a time.
 pub const BLOCK: usize = 256;
-/// The frames either side of a block the harmonic median reaches (half its window).
-const MARGIN: usize = MEDIAN_SIZE / 2;
-/// The longest lag of the onset curves: that many frames of the log spectra are kept from one
-/// block to the next.
-const MAX_LAG: usize = 4;
 /// Samples the STFT takes at a time, so that a long slice does not make a long buffer.
 const PUSH: usize = 8192;
 
@@ -93,6 +75,9 @@ pub struct Front {
     pub timbre: Vec<[f64; TIMBRE_COEFFS]>,
     pub loud: Vec<f64>,
     pub cent: Vec<f64>,
+    /// Per coarse frame: the K-weighted mean square (BS.1770, `loudness`) of the samples within
+    /// half a hop of its centre; the short-term loudness and the loudness range come from it.
+    pub k_power: Vec<f64>,
     /// Per fine frame: the energy of the percussive and harmonic parts, and of the percussive
     /// one below 160 Hz, from 160 Hz to 4 kHz and from 5 kHz.
     pub energy_p: Vec<f64>,
@@ -100,6 +85,11 @@ pub struct Front {
     pub share_low: Vec<f64>,
     pub share_mid: Vec<f64>,
     pub share_high: Vec<f64>,
+    /// The harmonic part's energy in the same three bands (same band edges): with `share_*` they
+    /// give the within-band percussive share `share_b / (share_b + h_b)`.
+    pub h_low: Vec<f64>,
+    pub h_mid: Vec<f64>,
+    pub h_high: Vec<f64>,
 }
 
 /// A windowed spectrum made as the samples come: `Stft` is `stft(x, n, hop)` of the Python, one
@@ -124,22 +114,9 @@ pub struct Stft {
     len: usize,
 }
 
-type RealFftPlan = Arc<dyn RealToComplex<f64>>;
-
-fn cached_stft_plan(n: usize) -> RealFftPlan {
-    static PLANS: OnceLock<RwLock<HashMap<usize, RealFftPlan>>> = OnceLock::new();
-    let cache = PLANS.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Some(plan) = cache.read().unwrap().get(&n) {
-        return Arc::clone(plan);
-    }
-    let plan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
-    let mut guard = cache.write().unwrap();
-    Arc::clone(guard.entry(n).or_insert(plan))
-}
-
 impl Stft {
     pub fn new(n: usize, hop: usize) -> Stft {
-        let fft = cached_stft_plan(n);
+        let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n);
         Stft {
             n,
             hop,
@@ -182,12 +159,18 @@ impl Stft {
     /// Takes the next samples of the song, and calls `emit` with the row of each frame they
     /// completed.
     pub fn push(&mut self, x: &[f32], emit: &mut impl FnMut(&[f32])) {
+        self.push_complex(x, &mut |row, _| emit(row));
+    }
+
+    /// As `push`, and `emit` also gets the frame's spectrum before the magnitudes are scaled and
+    /// narrowed (the diagnostics' complex-domain curves need the phase).
+    pub fn push_complex(&mut self, x: &[f32], emit: &mut impl FnMut(&[f32], &[Complex<f64>])) {
         for part in x.chunks(PUSH) {
             self.buf.extend_from_slice(part);
             self.len += part.len();
             while self.next * self.hop + self.n / 2 <= self.len {
                 self.frame(self.next);
-                emit(&self.row);
+                emit(&self.row, &self.output);
                 self.next += 1;
             }
             let needed = (self.next * self.hop).saturating_sub(self.n / 2);
@@ -201,10 +184,15 @@ impl Stft {
     /// The song is over: calls `emit` with the rest of the frames, the last ones over the zeros
     /// past its end. There are `ceil((samples + 1) / hop)` in all.
     pub fn finish(&mut self, emit: &mut impl FnMut(&[f32])) {
+        self.finish_complex(&mut |row, _| emit(row));
+    }
+
+    /// As `finish`, with the spectra as `push_complex` gives them.
+    pub fn finish_complex(&mut self, emit: &mut impl FnMut(&[f32], &[Complex<f64>])) {
         let frames = (self.len + 1).div_ceil(self.hop);
         while self.next < frames {
             self.frame(self.next);
-            emit(&self.row);
+            emit(&self.row, &self.output);
             self.next += 1;
         }
     }
@@ -220,17 +208,31 @@ pub(crate) fn mean_f32(values: &[f32]) -> f64 {
     f64::from(pairwise_sum(values) / values.len() as f32)
 }
 
+/// The bins that split the percussive energy: the end of the low part, the end of the mid part
+/// and the start of the high part.
+pub(crate) fn energy_bins(params: &Params) -> [usize; 3] {
+    [
+        hz_bin(params.energy_low_end, N),
+        hz_bin(params.energy_mid_end, N),
+        hz_bin(params.energy_high_start, N),
+    ]
+}
+
 /// The sums `hpss` takes of a frame's percussive and harmonic energies per bin (`np.sum` of a
-/// `float32` row, pairwise in `f32`): the percussive and harmonic ones in all, and the
-/// percussive one below 160 Hz, from 160 Hz to 4 kHz and from 5 kHz.
-pub(crate) fn energy_sums(p: &[f32], h: &[f32]) -> [f64; 5] {
-    let (low_end, mid_end, high_start) = (hz_bin(160.0, N), hz_bin(4000.0, N), hz_bin(5000.0, N));
+/// `float32` row, pairwise in `f32`): the percussive and harmonic ones in all, the
+/// percussive one in the low, mid and high parts (`bins`, see `energy_bins`), and the harmonic
+/// one in the same three parts.
+pub(crate) fn energy_sums(p: &[f32], h: &[f32], bins: [usize; 3]) -> [f64; 8] {
+    let [low_end, mid_end, high_start] = bins;
     [
         pairwise_sum(p),
         pairwise_sum(h),
         pairwise_sum(&p[..low_end]),
         pairwise_sum(&p[low_end..mid_end]),
         pairwise_sum(&p[high_start..]),
+        pairwise_sum(&h[..low_end]),
+        pairwise_sum(&h[low_end..mid_end]),
+        pairwise_sum(&h[high_start..]),
     ]
     .map(f64::from)
 }
@@ -285,16 +287,17 @@ struct Superflux {
     lo: usize,
     hi: usize,
     lag: usize,
+    max_size: usize,
     out: Vec<f64>,
 }
 
 impl Superflux {
-    fn new(lo: f64, hi: f64, lag: usize) -> Superflux {
-        debug_assert!(lag <= MAX_LAG);
+    fn new(band: &FluxBand, max_size: usize) -> Superflux {
         Superflux {
-            lo: hz_bin(lo, N),
-            hi: hz_bin(hi, N),
-            lag,
+            lo: hz_bin(band.lo, N),
+            hi: hz_bin(band.hi, N),
+            lag: band.lag,
+            max_size,
             out: Vec::new(),
         }
     }
@@ -310,7 +313,12 @@ impl Superflux {
                 continue;
             }
             let before = &l.row(t - self.lag)[self.lo..self.hi];
-            maximum_filter1d(before, 3, &mut scratch.buf, &mut scratch.reference);
+            maximum_filter1d(
+                before,
+                self.max_size,
+                &mut scratch.buf,
+                &mut scratch.reference,
+            );
             let now = &l.row(t)[self.lo..self.hi];
             scratch.change.clear();
             scratch.change.extend(
@@ -325,20 +333,19 @@ impl Superflux {
 
 /// `spectral_flux(L)`, appended for frames `from..to` of `l` (which holds two frames before
 /// `from` as well): the spectrum's raw change (over two frames) per frame, which `feel` measures.
-fn push_spectral_flux(out: &mut Vec<f64>, l: &Rows, from: usize, to: usize, change: &mut Vec<f32>) {
+fn push_spectral_flux(out: &mut Vec<f64>, l: &Rows, from: usize, to: usize) {
     for t in from..to {
         if t < 2 {
             out.push(0.0);
             continue;
         }
-        change.clear();
-        change.extend(
-            l.row(t)
-                .iter()
-                .zip(l.row(t - 2))
-                .map(|(a, b)| (a - b).max(0.0)),
-        );
-        out.push(f64::from(pairwise_sum(change)));
+        let change: Vec<f32> = l
+            .row(t)
+            .iter()
+            .zip(l.row(t - 2))
+            .map(|(a, b)| (a - b).max(0.0))
+            .collect();
+        out.push(f64::from(pairwise_sum(&change)));
     }
 }
 
@@ -350,74 +357,60 @@ struct Energies {
     low: Vec<f64>,
     mid: Vec<f64>,
     high: Vec<f64>,
+    h_low: Vec<f64>,
+    h_mid: Vec<f64>,
+    h_high: Vec<f64>,
 }
 
-/// Reusable scratch buffers for `Hpss::make`.
-#[derive(Default)]
-struct HpssScratch {
-    hm: Vec<f32>,
-    pm: Vec<f32>,
-    energy_p: Vec<f32>,
-    energy_h: Vec<f32>,
-    col: Vec<f32>,
-    res: Vec<f32>,
-    buf: Vec<f32>,
-    sorted: Vec<f32>,
-}
-
-/// The median of each bin over `MEDIAN_SIZE` frames of `rows` (the harmonic part stands out).
-fn median_over_time_into(rows: &[f32], bins: usize, scratch: &mut HpssScratch) {
+/// The median of each bin over `size` frames of `rows` (the harmonic part stands out).
+fn median_over_time(rows: &[f32], bins: usize, size: usize) -> Vec<f32> {
     let frames = rows.len() / bins;
-    scratch.hm.resize(rows.len(), 0.0);
-    scratch.col.resize(frames, 0.0);
-    scratch.res.resize(frames, 0.0);
+    let mut out = vec![0.0; rows.len()];
+    let (mut col, mut res) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+    let (mut buf, mut sorted) = (Vec::new(), Vec::new());
     for b in 0..bins {
-        for (c, v) in scratch
-            .col
-            .iter_mut()
-            .zip(rows.iter().skip(b).step_by(bins))
-        {
+        for (c, v) in col.iter_mut().zip(rows.iter().skip(b).step_by(bins)) {
             *c = *v;
         }
-        median_filter1d(
-            &scratch.col,
-            MEDIAN_SIZE,
-            &mut scratch.buf,
-            &mut scratch.sorted,
-            &mut scratch.res,
-        );
-        for (o, v) in scratch
-            .hm
-            .iter_mut()
-            .skip(b)
-            .step_by(bins)
-            .zip(&scratch.res)
-        {
+        median_filter1d(&col, size, &mut buf, &mut sorted, &mut res);
+        for (o, v) in out.iter_mut().skip(b).step_by(bins).zip(&res) {
             *o = *v;
         }
     }
+    out
 }
 
-/// The median over `MEDIAN_SIZE` bins of each frame of `rows` (the percussive part stands out).
-fn median_over_bins_into(rows: &[f32], bins: usize, scratch: &mut HpssScratch) {
-    scratch.pm.resize(rows.len(), 0.0);
-    for (row, res) in rows.chunks(bins).zip(scratch.pm.chunks_mut(bins)) {
-        median_filter1d(row, MEDIAN_SIZE, &mut scratch.buf, &mut scratch.sorted, res);
+/// The median over `size` bins of each frame of `rows` (the percussive part stands out).
+fn median_over_bins(rows: &[f32], bins: usize, size: usize) -> Vec<f32> {
+    let mut out = vec![0.0; rows.len()];
+    let (mut buf, mut sorted) = (Vec::new(), Vec::new());
+    for (row, res) in rows.chunks(bins).zip(out.chunks_mut(bins)) {
+        median_filter1d(row, size, &mut buf, &mut sorted, res);
     }
+    out
 }
 
 /// Harmonic/percussive separation (Fitzgerald 2010) and the log spectra, a block of frames at a
 /// time, and the onset curves made from them. The spectra `s` come in; the frames of a block
-/// are made once the `MARGIN` frames after it have come (or the song is over), from the
-/// `MARGIN` frames before it too.
+/// are made once the `margin` frames after it have come (or the song is over), from the
+/// `margin` frames before it too.
 struct Hpss {
     block: usize,
+    /// The frames either side of a block the harmonic median reaches (half its window).
+    margin: usize,
+    median_size: usize,
+    median_bins: usize,
+    compression: f32,
+    /// How many frames of the log spectra are kept from one block to the next: the longest lag
+    /// of the onset curves.
+    max_lag: usize,
+    energy_bins: [usize; 3],
     /// The magnitude spectra from the first frame the next block's median reaches.
     s: Rows,
     /// The next frame to make.
     done: usize,
     /// `L = log1p(1000 S)` and the percussive and harmonic parts' `LP` and `LH`, the last
-    /// `MAX_LAG` frames made (and the block just made).
+    /// `max_lag` frames made (and the block just made).
     l: Rows,
     lp: Rows,
     lh: Rows,
@@ -431,30 +424,49 @@ struct Hpss {
     band_high: Superflux,
     flux: Vec<f64>,
     scratch: FluxScratch,
-    hpss_scratch: HpssScratch,
+    /// The diagnostics' SuperFlux over the harmonic magnitudes; `None` on the normal path.
+    harmonic_superflux: Option<crate::onset_diag::SuperfluxStage>,
 }
 
 impl Hpss {
-    fn new(block: usize) -> Hpss {
+    fn new(block: usize, params: &Params) -> Hpss {
         let bins = N / 2 + 1;
+        let new_flux = |band: &FluxBand| Superflux::new(band, params.flux_max_size);
+        let bands = [
+            &params.raw_low,
+            &params.raw_mid,
+            &params.raw_high,
+            &params.raw_harmonic,
+            &params.band_low,
+            &params.band_mid,
+            &params.band_high,
+        ];
+        // The spectral flux looks two frames back.
+        let max_lag = bands.iter().map(|b| b.lag).fold(2, usize::max);
         Hpss {
             block,
+            margin: params.median_size / 2,
+            median_size: params.median_size,
+            median_bins: params.median_bins,
+            compression: params.compression,
+            max_lag,
+            energy_bins: energy_bins(params),
             s: Rows::new(bins),
             done: 0,
             l: Rows::new(bins),
             lp: Rows::new(bins),
             lh: Rows::new(bins),
             e: Energies::default(),
-            raw_low: Superflux::new(30.0, 160.0, 2),
-            raw_mid: Superflux::new(160.0, 4000.0, 2),
-            raw_high: Superflux::new(5000.0, 11000.0, 2),
-            raw_harmonic: Superflux::new(250.0, 5000.0, 4),
-            band_low: Superflux::new(30.0, 160.0, 2),
-            band_mid: Superflux::new(160.0, 4000.0, 2),
-            band_high: Superflux::new(5000.0, 11000.0, 2),
+            raw_low: new_flux(&params.raw_low),
+            raw_mid: new_flux(&params.raw_mid),
+            raw_high: new_flux(&params.raw_high),
+            raw_harmonic: new_flux(&params.raw_harmonic),
+            band_low: new_flux(&params.band_low),
+            band_mid: new_flux(&params.band_mid),
+            band_high: new_flux(&params.band_high),
             flux: Vec::new(),
             scratch: FluxScratch::default(),
-            hpss_scratch: HpssScratch::default(),
+            harmonic_superflux: None,
         }
     }
 
@@ -472,7 +484,7 @@ impl Hpss {
             let ready = if over {
                 have
             } else {
-                have.saturating_sub(MARGIN)
+                have.saturating_sub(self.margin)
             };
             let todo = ready.saturating_sub(self.done);
             if todo == 0 || (!over && todo < self.block) {
@@ -489,22 +501,19 @@ impl Hpss {
         let bins = self.s.bins;
         // The spectra the medians of these frames read: running off the song's first or last
         // frame is the one place the median reflects, and the chunk ends there too.
-        let lo = from.saturating_sub(MARGIN);
-        let hi = (to + MARGIN).min(self.s.end());
+        let lo = from.saturating_sub(self.margin);
+        let hi = (to + self.margin).min(self.s.end());
         let chunk = &self.s.data[(lo - self.s.first) * bins..(hi - self.s.first) * bins];
-        median_over_time_into(chunk, bins, &mut self.hpss_scratch);
-        median_over_bins_into(
+        let hm = median_over_time(chunk, bins, self.median_size);
+        let pm = median_over_bins(
             &chunk[(from - lo) * bins..(to - lo) * bins],
             bins,
-            &mut self.hpss_scratch,
+            self.median_bins,
         );
-        self.hpss_scratch.energy_p.resize(bins, 0.0);
-        self.hpss_scratch.energy_h.resize(bins, 0.0);
-        let hm = &self.hpss_scratch.hm;
-        let pm = &self.hpss_scratch.pm;
-        let energy_p = &mut self.hpss_scratch.energy_p;
-        let energy_h = &mut self.hpss_scratch.energy_h;
+        let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
+        let mut harmonic = Vec::new();
         for t in from..to {
+            harmonic.clear();
             for b in 0..bins {
                 let i = (t - lo) * bins + b;
                 let (v, h2, p2) = (
@@ -515,16 +524,27 @@ impl Hpss {
                 let mask = h2 / (h2 + p2 + EPS32);
                 let (h, p) = (v * mask, v * (1.0 - mask));
                 (energy_p[b], energy_h[b]) = (p * p, h * h);
-                self.l.data.push((COMPRESSION * v).ln_1p());
-                self.lp.data.push((COMPRESSION * p).ln_1p());
-                self.lh.data.push((COMPRESSION * h).ln_1p());
+                self.l.data.push((self.compression * v).ln_1p());
+                self.lp.data.push((self.compression * p).ln_1p());
+                self.lh.data.push((self.compression * h).ln_1p());
+                if self.harmonic_superflux.is_some() {
+                    // The raw magnitude, as the full-mix SuperFlux reads it.
+                    harmonic.push(f64::from(h) * (N / 4) as f64);
+                }
             }
-            let [p, h, low, mid, high] = energy_sums(energy_p, energy_h);
+            if let Some(stage) = &mut self.harmonic_superflux {
+                stage.push(&harmonic);
+            }
+            let [p, h, low, mid, high, h_low, h_mid, h_high] =
+                energy_sums(&energy_p, &energy_h, self.energy_bins);
             self.e.p.push(p);
             self.e.h.push(h);
             self.e.low.push(low);
             self.e.mid.push(mid);
             self.e.high.push(high);
+            self.e.h_low.push(h_low);
+            self.e.h_mid.push(h_mid);
+            self.e.h_high.push(h_high);
         }
         let s = &mut self.scratch;
         self.raw_low.push(&self.lp, from, to, s);
@@ -534,12 +554,12 @@ impl Hpss {
         self.band_low.push(&self.l, from, to, s);
         self.band_mid.push(&self.l, from, to, s);
         self.band_high.push(&self.l, from, to, s);
-        push_spectral_flux(&mut self.flux, &self.l, from, to, &mut s.change);
-        let keep = to.saturating_sub(MAX_LAG);
+        push_spectral_flux(&mut self.flux, &self.l, from, to);
+        let keep = to.saturating_sub(self.max_lag);
         for rows in [&mut self.l, &mut self.lp, &mut self.lh] {
             rows.drop_before(keep);
         }
-        self.s.drop_before(to.saturating_sub(MARGIN));
+        self.s.drop_before(to.saturating_sub(self.margin));
     }
 }
 
@@ -557,30 +577,19 @@ pub(crate) fn band_ranges(band_of: &[Option<usize>]) -> [ops::Range<usize>; TIMB
 /// of a `float32` row is pairwise in `f32`, of the `float64` products with the frequencies
 /// `f` pairwise in `f64`): the power in all, the power weighted by the bins' frequencies, and
 /// the power in each timbre band.
-pub(crate) fn power_sums_with_scratch(
-    row: &[f32],
-    f: &[f64],
-    bands: &[ops::Range<usize>; TIMBRE_BANDS],
-    pw: &mut Vec<f32>,
-    weighted: &mut Vec<f64>,
-) -> (f32, f64, [f32; TIMBRE_BANDS]) {
-    pw.clear();
-    pw.extend(row.iter().map(|&v| v * v));
-    weighted.clear();
-    weighted.extend(pw.iter().zip(f).map(|(&p, &hz)| f64::from(p) * hz));
-    let in_band = array::from_fn(|k| pairwise_sum(&pw[bands[k].clone()]));
-    (pairwise_sum(pw), pairwise_sum(weighted), in_band)
-}
-
-#[cfg(test)]
 pub(crate) fn power_sums(
     row: &[f32],
     f: &[f64],
     bands: &[ops::Range<usize>; TIMBRE_BANDS],
 ) -> (f32, f64, [f32; TIMBRE_BANDS]) {
-    let mut pw = Vec::with_capacity(row.len());
-    let mut weighted = Vec::with_capacity(row.len());
-    power_sums_with_scratch(row, f, bands, &mut pw, &mut weighted)
+    let pw: Vec<f32> = row.iter().map(|&v| v * v).collect();
+    let weighted: Vec<f64> = pw
+        .iter()
+        .zip(f)
+        .map(|(&p, &hz)| f64::from(p) * hz)
+        .collect();
+    let in_band = array::from_fn(|k| pairwise_sum(&pw[bands[k].clone()]));
+    (pairwise_sum(&pw), pairwise_sum(&weighted), in_band)
 }
 
 /// The curves `chroma_timbre` makes per coarse frame.
@@ -600,26 +609,33 @@ struct ChromaTimbreStage {
     pitch_class: Vec<Option<usize>>,
     bands: [ops::Range<usize>; TIMBRE_BANDS],
     dct: Vec<Vec<f64>>,
-    pw_scratch: Vec<f32>,
-    weighted_scratch: Vec<f64>,
+    chroma_compression: f32,
+    timbre_floor: f32,
+    loud_floor: f32,
     out: ChromaTimbre,
 }
 
 impl ChromaTimbreStage {
-    fn new() -> ChromaTimbreStage {
+    fn new(params: &Params) -> ChromaTimbreStage {
         let f: Vec<f64> = (0..CN / 2 + 1)
             .map(|i| (i * SR) as f64 / CN as f64)
             .collect();
         let pitch_class = f
             .iter()
             .map(|&hz| {
-                (CHROMA_RANGE.0..=CHROMA_RANGE.1).contains(&hz).then(|| {
-                    (round_half_even(12.0 * (hz / 440.0).log2() + 69.0) as i64).rem_euclid(12)
-                        as usize
-                })
+                (params.chroma_range.0..=params.chroma_range.1)
+                    .contains(&hz)
+                    .then(|| {
+                        (round_half_even(12.0 * (hz / 440.0).log2() + 69.0) as i64).rem_euclid(12)
+                            as usize
+                    })
             })
             .collect();
-        let edges = geomspace(TIMBRE_RANGE.0, TIMBRE_RANGE.1, TIMBRE_BANDS + 1);
+        let edges = geomspace(
+            params.timbre_range.0,
+            params.timbre_range.1,
+            TIMBRE_BANDS + 1,
+        );
         let band_of: Vec<Option<usize>> = f
             .iter()
             .map(|&hz| (0..TIMBRE_BANDS).find(|&k| hz >= edges[k] && hz < edges[k + 1]))
@@ -631,14 +647,14 @@ impl ChromaTimbreStage {
                     .collect()
             })
             .collect();
-        let bins = f.len();
         ChromaTimbreStage {
             f,
             pitch_class,
             bands: band_ranges(&band_of),
             dct,
-            pw_scratch: Vec::with_capacity(bins),
-            weighted_scratch: Vec::with_capacity(bins),
+            chroma_compression: params.chroma_compression,
+            timbre_floor: params.timbre_floor,
+            loud_floor: params.loud_floor,
             out: ChromaTimbre {
                 chroma: Vec::new(),
                 timbre: Vec::new(),
@@ -653,16 +669,10 @@ impl ChromaTimbreStage {
         let mut chroma = [0.0f64; 12];
         for (b, &v) in row.iter().enumerate() {
             if let Some(pc) = self.pitch_class[b] {
-                chroma[pc] += f64::from((CHROMA_COMPRESSION * (v * v)).ln_1p());
+                chroma[pc] += f64::from((self.chroma_compression * (v * v)).ln_1p());
             }
         }
-        let (total, weighted, bands) = power_sums_with_scratch(
-            row,
-            &self.f,
-            &self.bands,
-            &mut self.pw_scratch,
-            &mut self.weighted_scratch,
-        );
+        let (total, weighted, bands) = power_sums(row, &self.f, &self.bands);
         let chroma = chroma.map(|v| v as f32);
         let norm = chroma
             .iter()
@@ -673,7 +683,7 @@ impl ChromaTimbreStage {
         self.out
             .chroma
             .push(chroma.map(|v| (v / norm as f32) as f64));
-        let log_bands = bands.map(|v| (v + TIMBRE_FLOOR).ln());
+        let log_bands = bands.map(|v| (v + self.timbre_floor).ln());
         self.out.timbre.push(array::from_fn(|j| {
             log_bands
                 .iter()
@@ -683,7 +693,7 @@ impl ChromaTimbreStage {
         }));
         self.out
             .loud
-            .push(f64::from(10.0 * (total + LOUD_FLOOR).log10()));
+            .push(f64::from(10.0 * (total + self.loud_floor).log10()));
         self.out.cent.push(weighted / f64::from(total + EPS32));
     }
 }
@@ -695,7 +705,11 @@ pub struct FrontBuilder {
     coarse: Stft,
     hpss: Hpss,
     timbre: ChromaTimbreStage,
+    k_power: crate::loudness::KPower,
     samples: usize,
+    /// The diagnostics' candidate onset curves, made beside the front end; `None` on the normal
+    /// path, which then runs nothing of them.
+    candidates: Option<crate::onset_diag::CandidateStage>,
 }
 
 impl Default for FrontBuilder {
@@ -712,29 +726,77 @@ impl FrontBuilder {
     /// A builder that makes `block` frames of the fine spectra at a time (at least 1), which
     /// changes the memory it uses and nothing it returns.
     pub fn with_block(block: usize) -> FrontBuilder {
+        FrontBuilder::with_params(block, &Params::default())
+    }
+
+    /// A builder that works as `with_block` does, with `params` in place of the defaults.
+    pub fn with_params(block: usize, params: &Params) -> FrontBuilder {
         FrontBuilder {
             fine: Stft::new(N, HOP),
             coarse: Stft::new(CN, CHOP),
-            hpss: Hpss::new(block.max(1)),
-            timbre: ChromaTimbreStage::new(),
+            hpss: Hpss::new(block.max(1), params),
+            timbre: ChromaTimbreStage::new(params),
+            k_power: crate::loudness::KPower::new(),
             samples: 0,
+            candidates: None,
         }
+    }
+
+    /// A builder that works as `with_params` does and also makes the candidate onset curves of
+    /// `onset_diag` from each fine frame's spectrum as it comes (`finish_with_candidates` gives
+    /// them). The `Front` it makes is the same one.
+    pub fn with_candidates(block: usize, params: &Params) -> FrontBuilder {
+        let mut b = FrontBuilder::with_params(block, params);
+        b.candidates = Some(crate::onset_diag::CandidateStage::new(
+            N,
+            HOP,
+            SR,
+            N as f64 / 4.0,
+        ));
+        b.hpss.harmonic_superflux = Some(crate::onset_diag::SuperfluxStage::new(N, HOP, SR));
+        b
     }
 
     /// The next samples of the song: mono, 22050 Hz.
     pub fn push(&mut self, x: &[f32]) {
         self.samples += x.len();
-        self.fine.push(x, &mut |row| self.hpss.push(row));
+        match &mut self.candidates {
+            None => self.fine.push(x, &mut |row| self.hpss.push(row)),
+            Some(c) => self.fine.push_complex(x, &mut |row, spectrum| {
+                self.hpss.push(row);
+                c.push(spectrum);
+            }),
+        }
         self.coarse.push(x, &mut |row| self.timbre.push(row));
+        self.k_power.push(x);
     }
 
     /// The song is over: its `Front`.
-    pub fn finish(mut self) -> Front {
-        self.fine.finish(&mut |row| self.hpss.push(row));
+    pub fn finish(self) -> Front {
+        self.finish_with_candidates().0
+    }
+
+    /// The song is over: its `Front` and, for a builder made by `with_candidates`, the candidate
+    /// curves.
+    pub fn finish_with_candidates(mut self) -> (Front, Option<crate::onset_diag::CandidateCurves>) {
+        match &mut self.candidates {
+            None => self.fine.finish(&mut |row| self.hpss.push(row)),
+            Some(c) => self.fine.finish_complex(&mut |row, spectrum| {
+                self.hpss.push(row);
+                c.push(spectrum);
+            }),
+        }
         self.coarse.finish(&mut |row| self.timbre.push(row));
         self.hpss.run(true);
+        let mut curves = self
+            .candidates
+            .map(crate::onset_diag::CandidateStage::finish);
+        if let (Some(curves), Some(stage)) = (&mut curves, self.hpss.harmonic_superflux.take()) {
+            curves.superflux_harmonic = stage.finish();
+        }
         let (h, c) = (self.hpss, self.timbre.out);
-        Front {
+        let k_power = self.k_power.finish(c.loud.len());
+        let front = Front {
             samples: self.samples,
             raw_low: h.raw_low.out,
             raw_mid: h.raw_mid.out,
@@ -748,18 +810,28 @@ impl FrontBuilder {
             timbre: c.timbre,
             loud: c.loud,
             cent: c.cent,
+            k_power,
             energy_p: h.e.p,
             energy_h: h.e.h,
             share_low: h.e.low,
             share_mid: h.e.mid,
             share_high: h.e.high,
-        }
+            h_low: h.e.h_low,
+            h_mid: h.e.h_mid,
+            h_high: h.e.h_high,
+        };
+        (front, curves)
     }
 }
 
 /// `front(x)` of the Python.
 pub fn front(x: &[f32]) -> Front {
-    let mut builder = FrontBuilder::new();
+    front_with(x, &Params::default())
+}
+
+/// `front(x)` with `params` in place of the defaults.
+pub fn front_with(x: &[f32], params: &Params) -> Front {
+    let mut builder = FrontBuilder::with_params(BLOCK, params);
     builder.push(x);
     builder.finish()
 }
@@ -802,11 +874,15 @@ mod tests {
                 &f.flux,
                 &f.loud,
                 &f.cent,
+                &f.k_power,
                 &f.energy_p,
                 &f.energy_h,
                 &f.share_low,
                 &f.share_mid,
                 &f.share_high,
+                &f.h_low,
+                &f.h_mid,
+                &f.h_high,
             ]
         }
         for (i, (x, y)) in curves(a).into_iter().zip(curves(b)).enumerate() {
@@ -842,5 +918,66 @@ mod tests {
                 assert_same(&b.finish(), &whole);
             }
         }
+    }
+
+    #[test]
+    fn the_harmonic_superflux_is_the_whole_array_one_for_any_block_and_push_size() {
+        use crate::front_whole::harmonic_magnitudes;
+        use crate::onset_diag::SuperfluxStage;
+        let x = signal(3.0);
+        let h = harmonic_magnitudes(&x);
+        let mut stage = SuperfluxStage::new(N, HOP, SR);
+        for t in 0..h.frames {
+            let row: Vec<f64> = h
+                .row(t)
+                .iter()
+                .map(|&v| f64::from(v) * (N / 4) as f64)
+                .collect();
+            stage.push(&row);
+        }
+        let want = stage.finish();
+        assert!(want.iter().any(|&v| v > 0.0));
+        let params = Params::default();
+        for block in [1, 7, 17, 256, 5000] {
+            for chunk in [137, 4099] {
+                let mut b = FrontBuilder::with_candidates(block, &params);
+                x.chunks(chunk).for_each(|p| b.push(p));
+                let (_, curves) = b.finish_with_candidates();
+                let got = curves.expect("made with candidates").superflux_harmonic;
+                assert_eq!(got, want, "block {block}, chunk {chunk}");
+            }
+        }
+        // The normal builder runs none of it, and makes the same front.
+        let mut plain = FrontBuilder::with_block(256);
+        plain.push(&x);
+        assert!(plain.finish_with_candidates().1.is_none());
+    }
+
+    #[test]
+    fn the_two_medians_have_their_own_sizes() {
+        let x = signal(3.0);
+        let base = front_with(&x, &Params::default());
+        // The default is 17 for both, as the one size was.
+        assert_eq!(Params::default().median_size, Params::default().median_bins);
+        let bins = Params {
+            median_bins: 9,
+            ..Params::default()
+        };
+        let time = Params {
+            median_size: 9,
+            ..Params::default()
+        };
+        let (b, t) = (front_with(&x, &bins), front_with(&x, &time));
+        // Each size moves the front, and not as the other does.
+        assert_ne!(b.raw_mid, base.raw_mid);
+        assert_ne!(t.raw_mid, base.raw_mid);
+        assert_ne!(b.raw_mid, t.raw_mid);
+        // Both at 9 is neither of them alone; both back at 17 is the default again.
+        let both = Params {
+            median_size: 9,
+            ..bins.clone()
+        };
+        assert_ne!(front_with(&x, &both).raw_mid, b.raw_mid);
+        assert_eq!(front_with(&x, &Params::default()).raw_mid, base.raw_mid);
     }
 }

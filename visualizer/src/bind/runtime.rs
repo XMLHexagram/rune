@@ -32,7 +32,7 @@ pub const EMBEDDED: &str = include_str!("../../runtime.toml");
 /// everywhere in the runtime; any other does where it means something at the frame's level.
 pub fn counts_here(source: &Source, music: &MusicValues) -> bool {
     if source.levels == [true, false, false] {
-        music.locked > FOLLOWED && music.tempo > 0.0
+        music.locked > FOLLOWED && music.beat_tempo > 0.0
     } else {
         source.meaningful_at(Level::of(music))
     }
@@ -591,7 +591,7 @@ impl MomentBinds {
     pub fn gap_seconds(&self, music: &MusicValues) -> Option<f32> {
         match self.gap.said(music) {
             Said::Source(_) => {
-                let beat = 60.0 / music.tempo;
+                let beat = 60.0 / music.beat_tempo;
                 let unit = if self.gap.source.name == "beats" {
                     beat
                 } else {
@@ -769,7 +769,7 @@ impl DirectorBinds {
     /// The burst before a lift, if this frame is a beat it can cut on: the source of
     /// `director.burst` says something, `on` has an event, and the tempo is known.
     pub fn burst(&self, music: &MusicValues) -> Option<Ahead> {
-        if music.tempo <= 0.0 || self.on.said(music).count() == 0 {
+        if music.beat_tempo <= 0.0 || self.on.said(music).count() == 0 {
             return None;
         }
         self.looking_ahead(music)
@@ -860,8 +860,8 @@ impl LookBinds {
     /// How long the fade to another look lasts in this frame's music, in seconds: `fade` beats
     /// while the beat is followed, else `fade_seconds`.
     pub fn fade_length(&self, music: &MusicValues) -> f32 {
-        if music.locked > FOLLOWED && music.tempo > 0.0 {
-            self.fade * 60.0 / music.tempo
+        if music.locked > FOLLOWED && music.beat_tempo > 0.0 {
+            self.fade * 60.0 / music.beat_tempo
         } else {
             self.fade_seconds
         }
@@ -1234,6 +1234,7 @@ pub(crate) mod tests {
             has_chart: 1,
             locked: 1.0,
             tempo: 60.0,
+            beat_tempo: 60.0,
             ..MusicValues::default()
         };
         assert_eq!(binds.fade_length(&beat), 1.0);
@@ -1317,6 +1318,7 @@ pub(crate) mod tests {
                 has_chart: 1,
                 locked: 1.0,
                 tempo: 120.0,
+                beat_tempo: 120.0,
                 ..MusicValues::default()
             },
             Level::B => MusicValues {
