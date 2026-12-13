@@ -86,7 +86,7 @@ fn beat_strengths(chart: &Chart) -> Vec<f32> {
 }
 
 #[test]
-fn the_beat_events_never_rise_with_the_hint_and_keep_the_floor() {
+fn the_beat_events_never_rise_with_the_hint_and_a_full_hint_makes_them_silent() {
     let (pcm, _) = render(&song(vec![stretch(4, 4, 18)], 120.0));
     let front = front_with(&pcm, &Params::default());
     let mut prev = beat_strengths(&chart_with_hint(&front, None));
@@ -95,16 +95,43 @@ fn the_beat_events_never_rise_with_the_hint_and_keep_the_floor() {
     for i in 0..=10 {
         let now = beat_strengths(&chart_with_hint(&front, Some(f64::from(i) / 10.0)));
         assert_eq!(now.len(), prev.len());
-        // Smoothly lower, never higher, and never under the 0.1 floor a beat event has always had
-        // (`Chart::events_in`: the floor is the same with and without a prior, so a chart of no
-        // prior stays what it was).
+        // Smoothly lower, never higher; there is no floor: `events_in` hands the strength as the
+        // chart has it, so the hint can take a beat to nothing.
         for (a, b) in now.iter().zip(&prev) {
-            assert!(a <= b && *a >= 0.1, "{a} {b}");
+            assert!(a <= b, "{a} {b}");
         }
         prev = now;
     }
     assert!(
         prev.iter().sum::<f32>() < 0.7 * first.iter().sum::<f32>(),
-        "the strong beats fade towards the floor at a hint of 1"
+        "the strong beats fade at a hint of 1"
+    );
+    // With the attenuation at 1 and a hint of 1 at full confidence the beats are silent for a
+    // scene (the default attenuation, 0.8, leaves a fifth of the strength).
+    let p = Params {
+        prior_beatless_atten: 1.0,
+        ..Params::default()
+    };
+    let prior = SemanticPrior {
+        beatless_hint: Some(PriorValue {
+            value: 1.0,
+            confidence: 1.0,
+        }),
+        ..SemanticPrior::default()
+    };
+    let chart = Chart::from_analysis(back_with_prior(&front, None, Some(&prior), &p));
+    let mut out: Vec<ChartEvent> = vec![];
+    chart.events_in(0.0, 1e6, &mut out);
+    let beats: Vec<&ChartEvent> = out
+        .iter()
+        .filter(|e| e.kind == ChartEventKind::Beat)
+        .collect();
+    assert!(!beats.is_empty());
+    assert!(
+        beats
+            .iter()
+            .all(|e| e.strength < 0.02 && e.beat_is_silent()),
+        "{:?}",
+        beats.iter().map(|e| e.strength).collect::<Vec<_>>()
     );
 }

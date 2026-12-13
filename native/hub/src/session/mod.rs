@@ -2043,6 +2043,19 @@ async fn handle_status_event(
         .map(|library| library.media_root.clone())
         .unwrap_or_default();
     let playing = value.state == PlaybackState::Playing;
+    // The attached controllers are read once for this report: the local playback's prior, the
+    // controller feed below and the stored count all decide from the same reading, so a
+    // controller that attaches meanwhile is seen by the next report and never swallowed.
+    let attached_controllers = node
+        .session()
+        .map_or(0, |session| session.attached_controllers().len());
+    let snapshot = prior_cache::ControllerSnapshot::new(
+        attached_controllers,
+        item_state.feed_controller_count,
+        item_changed,
+    );
+    let controller_set_changed = snapshot.controller_set_changed;
+    item_state.feed_controller_count = attached_controllers;
     // A track a platform host plays has no file here, and its audio never reaches the player.
     let file_path = value.path.as_deref().filter(|path| !is_hosted_path(path));
     // A track the player streams has no file either: the player's download of it is analysed.
@@ -2060,10 +2073,7 @@ async fn handle_status_event(
         None => {
             // Resolved once for the file; again for a new item or when the controllers change,
             // not on every progress report.
-            let controllers = node
-                .session()
-                .map_or(0, |session| session.attached_controllers().len());
-            let refresh = item_changed || controllers != item_state.feed_controller_count;
+            let refresh = snapshot.refresh;
             if item_changed {
                 // Whatever a feed analysis of the item before was doing is stale now.
                 item_state.feed_generation.next();
@@ -2121,11 +2131,6 @@ async fn handle_status_event(
     }
     broadcaster.broadcast(&report);
 
-    let attached_controllers = node
-        .session()
-        .map_or(0, |session| session.attached_controllers().len());
-    let controller_set_changed = attached_controllers != item_state.feed_controller_count;
-    item_state.feed_controller_count = attached_controllers;
     if attached_controllers == 0 {
         item_state.feed_item = None;
     }
@@ -2206,7 +2211,9 @@ async fn handle_status_event(
             let generation = item_state.feed_generation.clone();
             let chart = node.visualizer().cached_chart(&source).ok().flatten();
             if let Some(chart) = chart {
-                broadcaster.broadcast(&VisualizerFeedChart { item, chart });
+                generation.with_current(generation_now, || {
+                    broadcaster.broadcast(&VisualizerFeedChart { item, chart })
+                });
             } else {
                 let fsio = Arc::clone(library_fsio);
                 let path = path.to_path_buf();
@@ -2221,16 +2228,17 @@ async fn handle_status_event(
                     let Ok(Ok(chart)) = chart else {
                         return;
                     };
-                    if !generation.is_current(generation_now) {
-                        return;
-                    }
-                    if weak_node
-                        .upgrade()
-                        .and_then(|node| node.session().ok())
-                        .is_some_and(|session| !session.attached_controllers().is_empty())
-                    {
-                        broadcaster.broadcast(&VisualizerFeedChart { item, chart });
-                    }
+                    // The generation check and the broadcast are one step: a newer request
+                    // cannot slip in between and then be overwritten by this stale chart.
+                    generation.with_current(generation_now, || {
+                        if weak_node
+                            .upgrade()
+                            .and_then(|node| node.session().ok())
+                            .is_some_and(|session| !session.attached_controllers().is_empty())
+                        {
+                            broadcaster.broadcast(&VisualizerFeedChart { item, chart });
+                        }
+                    });
                 });
             }
         }

@@ -389,9 +389,9 @@ pub struct ChartEvent {
 
 impl ChartEvent {
     /// Whether this is a beat whose strength is gone (under 0.02): a scene makes no beat response
-    /// of it. Charts of no prior never have one here: `Chart::events_in` lifts every beat to at
-    /// least 0.1, so this holds only for an event a scene is handed with the strength already
-    /// taken off.
+    /// of it. `Chart::events_in` hands a beat's strength as the chart has it (0 to 1), so a beat
+    /// that the semantic prior's beatless hint took the strength off is silent; so is a beat the
+    /// analysis itself gave under 0.02.
     pub fn beat_is_silent(&self) -> bool {
         self.kind == ChartEventKind::Beat && self.strength < 0.02
     }
@@ -829,7 +829,7 @@ impl Chart {
             }
             out.push(ChartEvent {
                 time: b.t as f32,
-                strength: b.strength.clamp(0.1, 1.0) as f32,
+                strength: b.strength.clamp(0.0, 1.0) as f32,
                 kind: ChartEventKind::Beat,
             });
         }
@@ -1333,6 +1333,10 @@ pub type KeptChart = Arc<Mutex<Option<(ChartSource, Arc<Chart>)>>>;
 pub struct ChartFollower {
     source: ChartSource,
     chart: Option<Arc<Chart>>,
+    /// What `chart` was made for: the source it was installed under (`None` with no chart). It
+    /// differs from `source` while an upgrade is not there yet, or after one failed, and it is
+    /// what the chart is kept under.
+    chart_source: Option<ChartSource>,
     /// How many charts have arrived: which one `chart` is, for what is made from it.
     arrivals: u64,
     loading: Option<Receiver<Option<Chart>>>,
@@ -1356,6 +1360,7 @@ impl ChartFollower {
         Self {
             source: ChartSource::None,
             chart: None,
+            chart_source: None,
             arrivals: 0,
             loading: None,
             upgrading: false,
@@ -1378,6 +1383,7 @@ impl ChartFollower {
             self.source = playback.source.kept();
             if !upgrade {
                 self.chart = None;
+                self.chart_source = None;
                 self.clock.reset();
             }
             self.cancel_analysis();
@@ -1394,6 +1400,7 @@ impl ChartFollower {
                     info!("The chart of {name} was kept");
                 }
                 self.chart = Some(chart);
+                self.chart_source = Some(self.source.kept());
                 self.arrivals += 1;
                 self.upgrading = false;
             } else if let ChartSource::LocalFile {
@@ -1417,9 +1424,15 @@ impl ChartFollower {
             chart: Some(chart),
         } = &playback.source
             && self.source.same_item(&playback.source)
-            && self.chart.is_none()
+            && self
+                .chart
+                .as_ref()
+                .is_none_or(|have| !Arc::ptr_eq(have, chart))
         {
+            // A chart for the same item that is not the one shown (the feed sent a cold chart
+            // first, then the upgraded one) takes its place.
             self.chart = Some(Arc::clone(chart));
+            self.chart_source = Some(self.source.kept());
             self.arrivals += 1;
         }
         let mut arrived = false;
@@ -1431,6 +1444,7 @@ impl ChartFollower {
                     // A failed upgrade keeps the chart of the old prior.
                     if arrived || !self.upgrading {
                         self.chart = chart.map(Arc::new);
+                        self.chart_source = self.chart.as_ref().map(|_| self.source.kept());
                     }
                     self.upgrading = false;
                     self.loading = None;
@@ -1557,14 +1571,15 @@ impl Drop for ChartFollower {
     fn drop(&mut self) {
         info!("The visualizer stopped following the song");
         self.cancel_analysis();
-        // The chart of an upgrade that has not arrived is the old prior's: it is not kept under
-        // the new key.
-        if !self.upgrading
-            && let (ChartSource::LocalFile { .. } | ChartSource::Stream { .. }, Some(chart)) =
-                (&self.source, &self.chart)
+        // Kept under the source the chart was made for, never the one of an upgrade that did not
+        // arrive or failed: the old prior's chart must not answer for the new key.
+        if let (
+            Some(source @ (ChartSource::LocalFile { .. } | ChartSource::Stream { .. })),
+            Some(chart),
+        ) = (&self.chart_source, &self.chart)
         {
             *self.kept.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((self.source.kept(), Arc::clone(chart)));
+                Some((source.clone(), Arc::clone(chart)));
         }
     }
 }
@@ -2897,7 +2912,7 @@ mod tests {
             &streaming("library/track", Some(Arc::clone(&audio)), 1.0),
             Instant::now(),
         );
-        follower.chart = Some(Arc::new(chart()));
+        install(&mut follower, Arc::new(chart()));
         drop(follower);
         // The kept source does not hold the download, whose file would stay.
         assert_eq!(Arc::strong_count(&audio), 1);
@@ -2949,7 +2964,7 @@ mod tests {
         let (a, b) = (Path::new("/music/a.flac"), Path::new("/music/b.flac"));
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&playing_with(a, 1.0, Arc::clone(&fsio)), Instant::now());
-        follower.chart = Some(Arc::new(chart()));
+        install(&mut follower, Arc::new(chart()));
         drop(follower);
         // The visualizer starts again on the same song: the chart is there at once.
         let mut follower = ChartFollower::new(Arc::clone(&kept));
@@ -2978,7 +2993,7 @@ mod tests {
         let expected = Arc::new(chart());
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&playing_with(path, 1.0, Arc::clone(&fsio)), Instant::now());
-        follower.chart = Some(Arc::clone(&expected));
+        install(&mut follower, Arc::clone(&expected));
         drop(follower);
 
         // The same path through the same filesystem reuses the chart without analysing.
@@ -3012,6 +3027,12 @@ mod tests {
         );
     }
 
+    /// Gives the follower a chart as an arrival does: for the source it follows now.
+    fn install(follower: &mut ChartFollower, chart: Arc<Chart>) {
+        follower.chart = Some(chart);
+        follower.chart_source = Some(follower.source.kept());
+    }
+
     fn playing_with_key(path: &Path, fsio: &Arc<FsIo>, key: &str) -> Playback {
         let mut playback = playing_with(path, 2.0, Arc::clone(fsio));
         let ChartSource::LocalFile {
@@ -3036,7 +3057,7 @@ mod tests {
         let cold = Arc::new(chart());
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
-        follower.chart = Some(Arc::clone(&cold));
+        install(&mut follower, Arc::clone(&cold));
         drop(follower);
         assert!(kept.lock().unwrap().is_some(), "the cold chart is retained");
 
@@ -3069,7 +3090,7 @@ mod tests {
         let upgraded_chart = Arc::new(chart());
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&upgraded, Instant::now());
-        follower.chart = Some(Arc::clone(&upgraded_chart));
+        install(&mut follower, Arc::clone(&upgraded_chart));
         drop(follower);
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         assert!(follower.tick(&upgraded, Instant::now()).is_some());
@@ -3089,7 +3110,7 @@ mod tests {
         let cold = Arc::new(chart());
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
-        follower.chart = Some(Arc::clone(&cold));
+        install(&mut follower, Arc::clone(&cold));
 
         // The same song under a new key: the cold chart stays and the upgrade is analysed.
         let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
@@ -3155,7 +3176,13 @@ mod tests {
         follower.tick(&upgraded4, Instant::now());
         assert!(follower.upgrading);
         drop(follower);
-        assert!(kept.lock().unwrap().is_none());
+        // The chart shown was made for the key before: it is kept under that one.
+        let guard = kept.lock().unwrap();
+        let (source, _) = guard
+            .as_ref()
+            .expect("kept for the key it was made for (def)");
+        assert!(source.same_item(&playing_with_key(path, &fsio, "full_285d:def").source));
+        assert!(!source.same_item(&upgraded4.source));
     }
 
     #[test]
@@ -3182,5 +3209,71 @@ mod tests {
         );
         assert!(tx.send(Some(chart())).is_err());
         assert!(follower.loading.is_none() && !follower.upgrading);
+    }
+
+    #[test]
+    fn an_upgrade_that_did_not_arrive_does_not_keep_the_old_chart_under_the_new_key() {
+        let kept = KeptChart::default();
+        let path = Path::new("/music/song.flac");
+        let fsio = Arc::new(FsIo::new());
+        let cold = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
+        install(&mut follower, Arc::clone(&cold));
+        // The upgrade starts (the cold chart stays) and the follower is dropped at once.
+        let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
+        assert!(follower.tick(&upgraded, Instant::now()).is_some());
+        drop(follower);
+        // What is kept is the cold chart, under the cold key: not the new one.
+        {
+            let guard = kept.lock().unwrap();
+            let (source, chart) = guard.as_ref().expect("the cold chart is kept");
+            assert!(Arc::ptr_eq(chart, &cold));
+            assert!(source.same_item(&playing_with_key(path, &fsio, "").source));
+            assert!(!source.same_item(&upgraded.source));
+        }
+        // A follower of the new key does not get it, and analyses the file.
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        assert!(follower.tick(&upgraded, Instant::now()).is_none());
+        assert!(follower.chart.is_none());
+        assert!(follower.cancel.is_some(), "the new key was analysed");
+    }
+
+    #[test]
+    fn a_cold_remote_chart_is_overwritten_by_the_upgraded_one() {
+        let item = ChartItem::LibraryTrack {
+            library_id: "library".into(),
+            track: "track-current".into(),
+        };
+        let remote = |chart: Arc<Chart>| Playback {
+            source: ChartSource::Remote {
+                item: item.clone(),
+                chart: Some(chart),
+            },
+            position: Duration::from_secs(1),
+            at: Some(Instant::now()),
+            ..Playback::default()
+        };
+        let cold = Arc::new(chart());
+        let upgraded = Arc::new(chart());
+        let mut follower = ChartFollower::new(KeptChart::default());
+        assert!(
+            follower
+                .tick(&remote(Arc::clone(&cold)), Instant::now())
+                .is_some()
+        );
+        assert_eq!(follower.arrivals, 1);
+        // The same chart again is no arrival.
+        follower.tick(&remote(Arc::clone(&cold)), Instant::now());
+        assert_eq!(follower.arrivals, 1);
+        // The upgraded chart for the same item takes its place.
+        follower.tick(&remote(Arc::clone(&upgraded)), Instant::now());
+        assert_eq!(follower.arrivals, 2);
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &upgraded))
+        );
     }
 }

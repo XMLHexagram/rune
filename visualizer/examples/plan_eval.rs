@@ -1059,16 +1059,23 @@ fn run_identity(items: &[Item], options: &Options) -> Result<Value> {
         );
     }
     let modes: BTreeSet<&str> = items.iter().map(|i| i.prior_mode.as_str()).collect();
+    // One run has one prior mode, except that a `--priors` run may hold tracks with a prior
+    // (`some`) and tracks of none read (`absent`): those two are one run of priors. `none` (no
+    // priors asked for) mixes with nothing.
     anyhow::ensure!(
-        modes.len() <= 1,
-        "the tracks mix prior modes {modes:?}: one run has one"
+        modes.len() <= 1 || modes.iter().all(|m| matches!(*m, "some" | "absent")),
+        "the tracks mix prior modes {modes:?}: one run has one (`some` and `absent` may share a `--priors` run)"
     );
     let splits: BTreeSet<&str> = items
         .iter()
         .map(|i| i.split.as_str())
         .filter(|s| !s.is_empty())
         .collect();
-    let prior_mode = modes.into_iter().next().unwrap_or("none");
+    let prior_mode = if modes.is_empty() {
+        "none".to_string()
+    } else {
+        modes.iter().copied().collect::<Vec<_>>().join("+")
+    };
     let text = format!(
         "{}|{}|{}|{}|{:?}|{}",
         options.setup.scene,
@@ -1084,6 +1091,7 @@ fn run_identity(items: &[Item], options: &Options) -> Result<Value> {
         "seed": options.setup.seed,
         "seeds": options.seeds,
         "prior_mode": prior_mode,
+        "priors": prior_mode,
         "splits": splits,
         "config_hash": format!("{:016x}", fnv1a(text.as_bytes())),
     }))
@@ -1455,7 +1463,11 @@ fn load_run(dir: &Path) -> Result<BTreeMap<String, Value>> {
     {
         let row: Value = serde_json::from_str(line)?;
         let key = row["key"].as_str().context("a row has no key")?.to_string();
-        rows.insert(key, row);
+        anyhow::ensure!(
+            rows.insert(key.clone(), row).is_none(),
+            "{} has the key {key} twice",
+            path.display()
+        );
     }
     Ok(rows)
 }
@@ -2947,5 +2959,27 @@ mod tests {
         assert_eq!(ok["splits"], json!(["dev"]));
         assert!(run_identity(&[item("a", "none"), item("a", "none")], &options).is_err());
         assert!(run_identity(&[item("a", "none"), item("b", "full")], &options).is_err());
+        // Tracks with a prior and tracks of none read are one `--priors` run.
+        let mixed = run_identity(&[item("a", "some"), item("b", "absent")], &options).unwrap();
+        assert_eq!(mixed["priors"], "absent+some");
+        assert!(run_identity(&[item("a", "none"), item("b", "some")], &options).is_err());
+        assert!(run_identity(&[item("a", "absent"), item("b", "none")], &options).is_err());
+    }
+
+    #[test]
+    fn a_run_with_a_key_twice_is_refused() {
+        let dir = std::env::temp_dir().join(format!("plan_eval_dup_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plan.jsonl"),
+            "{\"key\":\"a\"}\n{\"key\":\"b\"}\n{\"key\":\"a\"}\n",
+        )
+        .unwrap();
+        let err = load_run(&dir).unwrap_err().to_string();
+        fs::write(dir.join("plan.jsonl"), "{\"key\":\"a\"}\n{\"key\":\"b\"}\n").unwrap();
+        let ok = load_run(&dir).unwrap();
+        fs::remove_dir_all(&dir).ok();
+        assert!(err.contains("twice"), "{err}");
+        assert_eq!(ok.len(), 2);
     }
 }

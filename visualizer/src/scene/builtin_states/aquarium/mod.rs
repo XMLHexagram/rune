@@ -242,7 +242,14 @@ fn chart_pending(
             ChartEventKind::High => EV_HAT,
             ChartEventKind::Accent => EV_ACCENT,
         };
-        pending.push((kind, f64::from(ev.strength.clamp(0.1, 1.0))));
+        // A beat keeps the strength the chart gives it (a weak one stays weak); an onset is at
+        // least 0.1 as it always was.
+        let floor = if ev.kind == ChartEventKind::Beat {
+            0.0
+        } else {
+            0.1
+        };
+        pending.push((kind, f64::from(ev.strength.clamp(floor, 1.0))));
     }
 }
 
@@ -1119,6 +1126,54 @@ mod tests {
             strength: 0.8,
             kind,
         }
+    }
+
+    /// The kicks `chart_pending` makes of a real chart (a grid of beats of `strength`, the low
+    /// onsets `low`), through `Chart::events_in`.
+    fn pending_of_chart(strength: f64, low: &[f64]) -> Vec<(u8, f64)> {
+        let mut raw = chart_analyzer::Chart::empty(10.0);
+        raw.tempo.bpm = 120.0;
+        raw.tempo.confidence = 1.0;
+        raw.drum_weight = 1.0;
+        raw.beats = (0..20)
+            .map(|i| chart_analyzer::chart::Beat {
+                t: f64::from(i) * 0.5,
+                bar: i64::from(i / 4),
+                pos: i64::from(i % 4),
+                strength,
+                confidence: 1.0,
+            })
+            .collect();
+        raw.streams.low.events = low.iter().map(|&t| [t, 0.9]).collect();
+        let chart = crate::Chart::from_analysis(raw);
+        let (mut events, mut near_events) = (vec![], vec![]);
+        chart.events_in(0.0, 9.0, &mut events);
+        chart.events_in(-NEAR_LOW as f64, 9.0 + NEAR_LOW as f64, &mut near_events);
+        let near: Vec<f32> = near_events
+            .iter()
+            .filter(|e| e.kind == ChartEventKind::Low)
+            .map(|e| e.time)
+            .collect();
+        let mut pending = vec![];
+        chart_pending(&events, &near, chart.drumless(), &mut pending);
+        pending
+    }
+
+    #[test]
+    fn a_weak_beat_of_a_real_chart_is_not_lifted_and_a_silent_one_makes_no_kick() {
+        // 0.05: under the 0.1 that every beat used to be lifted to.
+        let weak = pending_of_chart(0.05, &[]);
+        assert!(weak.len() >= 18);
+        assert!(
+            weak.iter().all(|&(k, s)| k == EV_KICK && s < 0.1),
+            "{weak:?}"
+        );
+        // 0.01: silent, no kick.
+        assert!(pending_of_chart(0.01, &[]).is_empty());
+        // A real low onset is a kick all the same.
+        let low = pending_of_chart(0.01, &[1.0, 3.0]);
+        assert_eq!(low.len(), 2, "{low:?}");
+        assert!(low.iter().all(|&(k, s)| k == EV_KICK && s >= 0.1));
     }
 
     #[test]

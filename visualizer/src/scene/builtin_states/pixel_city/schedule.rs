@@ -149,7 +149,8 @@ impl Timeline {
                         ChartEventKind::High => EV_HAT,
                         ChartEventKind::Accent => EV_ACCENT,
                     };
-                    added.push((ev.time, kind, ev.strength));
+                    // `events_in` no longer lifts a beat to 0.1; this scene keeps its old floor.
+                    added.push((ev.time, kind, ev.strength.max(0.1)));
                 }
                 for (t, kind, s) in added {
                     self.push_ordered(t, kind, s);

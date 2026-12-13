@@ -151,7 +151,13 @@ impl SubwayTimeline {
                         ChartEventKind::High => EV_HAT,
                         ChartEventKind::Accent => EV_ACCENT,
                     };
-                    added.push((ev.time, kind, ev.strength));
+                    // A beat keeps the strength the chart gives it; an onset is at least 0.1.
+                    let strength = if ev.kind == ChartEventKind::Beat {
+                        ev.strength
+                    } else {
+                        ev.strength.max(0.1)
+                    };
+                    added.push((ev.time, kind, strength));
                 }
                 for (t, kind, s) in added {
                     self.push_ordered(t, kind, s);
@@ -262,7 +268,8 @@ impl BeatState {
     }
 
     pub fn fire(&mut self, t: f32, ev_type: u8, strength: f32) {
-        let s = strength.clamp(0.1, 1.5);
+        // The floor of an onset (0.1) is the caller's (`SubwayTimeline::pump`): a weak beat stays weak.
+        let s = strength.clamp(0.0, 1.5);
         match ev_type {
             EV_KICK => {
                 if self.kick_t > -9.0 {
@@ -1553,6 +1560,10 @@ mod tests {
     }
 
     fn grid_chart(bpm: f64, secs: f64, drum_weight: f64, low: &[f64]) -> Chart {
+        grid_chart_of(bpm, secs, drum_weight, low, 0.8)
+    }
+
+    fn grid_chart_of(bpm: f64, secs: f64, drum_weight: f64, low: &[f64], beat: f64) -> Chart {
         let mut raw = chart_analyzer::Chart::empty(secs);
         let period = 60.0 / bpm;
         raw.tempo.bpm = bpm;
@@ -1563,7 +1574,7 @@ mod tests {
                 t: i as f64 * period,
                 bar: (i / 4) as i64,
                 pos: (i % 4) as i64,
-                strength: 0.8,
+                strength: beat,
                 confidence: 1.0,
             })
             .collect();
@@ -1598,6 +1609,23 @@ mod tests {
         // With a kit all the way (weight 1) the beats that no low onset covers are kicks as well.
         let drums = grid_chart(120.0, 10.0, 1.0, &low);
         assert!(kicks_fired(&drums, 120.0, 8.0).len() >= low.len());
+    }
+
+    #[test]
+    fn a_weak_beat_of_a_real_chart_is_not_lifted_and_a_silent_one_fires_nothing() {
+        // 0.05: weak, under the 0.1 `events_in` used to lift every beat to.
+        let weak = grid_chart_of(120.0, 10.0, 1.0, &[], 0.05);
+        let fired = kicks_fired(&weak, 120.0, 8.0);
+        assert!(fired.len() >= 14);
+        assert!(fired.iter().all(|k| k.1 < 0.1), "{fired:?}");
+        // 0.01: the beat is silent, no synthetic kick.
+        let silent = grid_chart_of(120.0, 10.0, 1.0, &[], 0.01);
+        assert!(kicks_fired(&silent, 120.0, 8.0).is_empty());
+        // A real low onset is a kick all the same (at the floor of an onset, 0.1, at least).
+        let low = grid_chart_of(120.0, 10.0, 1.0, &[1.0, 2.0], 0.01);
+        let fired = kicks_fired(&low, 120.0, 8.0);
+        assert_eq!(fired.len(), 2, "{fired:?}");
+        assert!(fired.iter().all(|k| k.1 >= 0.1));
     }
 
     fn state_with_kicks(times: impl Iterator<Item = f32>) -> BeatState {
