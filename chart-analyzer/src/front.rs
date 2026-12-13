@@ -17,8 +17,9 @@
 //! The spectra are `f32`, as in numpy; the curves made from them are stored as `f64` holding
 //! the `f32` values the Python has, and everything after is `f64`.
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 
@@ -114,9 +115,22 @@ pub struct Stft {
     len: usize,
 }
 
+type RealFftPlan = Arc<dyn RealToComplex<f64>>;
+
+fn cached_stft_plan(n: usize) -> RealFftPlan {
+    static PLANS: OnceLock<RwLock<HashMap<usize, RealFftPlan>>> = OnceLock::new();
+    let cache = PLANS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(plan) = cache.read().unwrap().get(&n) {
+        return Arc::clone(plan);
+    }
+    let plan = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+    let mut guard = cache.write().unwrap();
+    Arc::clone(guard.entry(n).or_insert(plan))
+}
+
 impl Stft {
     pub fn new(n: usize, hop: usize) -> Stft {
-        let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+        let fft = cached_stft_plan(n);
         Stft {
             n,
             hop,
@@ -333,19 +347,20 @@ impl Superflux {
 
 /// `spectral_flux(L)`, appended for frames `from..to` of `l` (which holds two frames before
 /// `from` as well): the spectrum's raw change (over two frames) per frame, which `feel` measures.
-fn push_spectral_flux(out: &mut Vec<f64>, l: &Rows, from: usize, to: usize) {
+fn push_spectral_flux(out: &mut Vec<f64>, l: &Rows, from: usize, to: usize, change: &mut Vec<f32>) {
     for t in from..to {
         if t < 2 {
             out.push(0.0);
             continue;
         }
-        let change: Vec<f32> = l
-            .row(t)
-            .iter()
-            .zip(l.row(t - 2))
-            .map(|(a, b)| (a - b).max(0.0))
-            .collect();
-        out.push(f64::from(pairwise_sum(&change)));
+        change.clear();
+        change.extend(
+            l.row(t)
+                .iter()
+                .zip(l.row(t - 2))
+                .map(|(a, b)| (a - b).max(0.0)),
+        );
+        out.push(f64::from(pairwise_sum(change)));
     }
 }
 
@@ -362,32 +377,58 @@ struct Energies {
     h_high: Vec<f64>,
 }
 
+/// Reusable scratch buffers for `Hpss::make`.
+#[derive(Default)]
+struct HpssScratch {
+    hm: Vec<f32>,
+    pm: Vec<f32>,
+    energy_p: Vec<f32>,
+    energy_h: Vec<f32>,
+    col: Vec<f32>,
+    res: Vec<f32>,
+    buf: Vec<f32>,
+    sorted: Vec<f32>,
+}
+
 /// The median of each bin over `size` frames of `rows` (the harmonic part stands out).
-fn median_over_time(rows: &[f32], bins: usize, size: usize) -> Vec<f32> {
+fn median_over_time_into(rows: &[f32], bins: usize, size: usize, scratch: &mut HpssScratch) {
     let frames = rows.len() / bins;
-    let mut out = vec![0.0; rows.len()];
-    let (mut col, mut res) = (vec![0.0f32; frames], vec![0.0f32; frames]);
-    let (mut buf, mut sorted) = (Vec::new(), Vec::new());
+    scratch.hm.resize(rows.len(), 0.0);
+    scratch.col.resize(frames, 0.0);
+    scratch.res.resize(frames, 0.0);
     for b in 0..bins {
-        for (c, v) in col.iter_mut().zip(rows.iter().skip(b).step_by(bins)) {
+        for (c, v) in scratch
+            .col
+            .iter_mut()
+            .zip(rows.iter().skip(b).step_by(bins))
+        {
             *c = *v;
         }
-        median_filter1d(&col, size, &mut buf, &mut sorted, &mut res);
-        for (o, v) in out.iter_mut().skip(b).step_by(bins).zip(&res) {
+        median_filter1d(
+            &scratch.col,
+            size,
+            &mut scratch.buf,
+            &mut scratch.sorted,
+            &mut scratch.res,
+        );
+        for (o, v) in scratch
+            .hm
+            .iter_mut()
+            .skip(b)
+            .step_by(bins)
+            .zip(&scratch.res)
+        {
             *o = *v;
         }
     }
-    out
 }
 
 /// The median over `size` bins of each frame of `rows` (the percussive part stands out).
-fn median_over_bins(rows: &[f32], bins: usize, size: usize) -> Vec<f32> {
-    let mut out = vec![0.0; rows.len()];
-    let (mut buf, mut sorted) = (Vec::new(), Vec::new());
-    for (row, res) in rows.chunks(bins).zip(out.chunks_mut(bins)) {
-        median_filter1d(row, size, &mut buf, &mut sorted, res);
+fn median_over_bins_into(rows: &[f32], bins: usize, size: usize, scratch: &mut HpssScratch) {
+    scratch.pm.resize(rows.len(), 0.0);
+    for (row, res) in rows.chunks(bins).zip(scratch.pm.chunks_mut(bins)) {
+        median_filter1d(row, size, &mut scratch.buf, &mut scratch.sorted, res);
     }
-    out
 }
 
 /// Harmonic/percussive separation (Fitzgerald 2010) and the log spectra, a block of frames at a
@@ -426,6 +467,7 @@ struct Hpss {
     scratch: FluxScratch,
     /// The diagnostics' SuperFlux over the harmonic magnitudes; `None` on the normal path.
     harmonic_superflux: Option<crate::onset_diag::SuperfluxStage>,
+    hpss_scratch: HpssScratch,
 }
 
 impl Hpss {
@@ -467,6 +509,7 @@ impl Hpss {
             flux: Vec::new(),
             scratch: FluxScratch::default(),
             harmonic_superflux: None,
+            hpss_scratch: HpssScratch::default(),
         }
     }
 
@@ -504,13 +547,19 @@ impl Hpss {
         let lo = from.saturating_sub(self.margin);
         let hi = (to + self.margin).min(self.s.end());
         let chunk = &self.s.data[(lo - self.s.first) * bins..(hi - self.s.first) * bins];
-        let hm = median_over_time(chunk, bins, self.median_size);
-        let pm = median_over_bins(
+        median_over_time_into(chunk, bins, self.median_size, &mut self.hpss_scratch);
+        median_over_bins_into(
             &chunk[(from - lo) * bins..(to - lo) * bins],
             bins,
             self.median_bins,
+            &mut self.hpss_scratch,
         );
-        let (mut energy_p, mut energy_h) = (vec![0.0f32; bins], vec![0.0f32; bins]);
+        self.hpss_scratch.energy_p.resize(bins, 0.0);
+        self.hpss_scratch.energy_h.resize(bins, 0.0);
+        let hm = &self.hpss_scratch.hm;
+        let pm = &self.hpss_scratch.pm;
+        let energy_p = &mut self.hpss_scratch.energy_p;
+        let energy_h = &mut self.hpss_scratch.energy_h;
         let mut harmonic = Vec::new();
         for t in from..to {
             harmonic.clear();
@@ -536,7 +585,7 @@ impl Hpss {
                 stage.push(&harmonic);
             }
             let [p, h, low, mid, high, h_low, h_mid, h_high] =
-                energy_sums(&energy_p, &energy_h, self.energy_bins);
+                energy_sums(energy_p, energy_h, self.energy_bins);
             self.e.p.push(p);
             self.e.h.push(h);
             self.e.low.push(low);
@@ -554,7 +603,7 @@ impl Hpss {
         self.band_low.push(&self.l, from, to, s);
         self.band_mid.push(&self.l, from, to, s);
         self.band_high.push(&self.l, from, to, s);
-        push_spectral_flux(&mut self.flux, &self.l, from, to);
+        push_spectral_flux(&mut self.flux, &self.l, from, to, &mut s.change);
         let keep = to.saturating_sub(self.max_lag);
         for rows in [&mut self.l, &mut self.lp, &mut self.lh] {
             rows.drop_before(keep);
@@ -577,19 +626,30 @@ pub(crate) fn band_ranges(band_of: &[Option<usize>]) -> [ops::Range<usize>; TIMB
 /// of a `float32` row is pairwise in `f32`, of the `float64` products with the frequencies
 /// `f` pairwise in `f64`): the power in all, the power weighted by the bins' frequencies, and
 /// the power in each timbre band.
+pub(crate) fn power_sums_with_scratch(
+    row: &[f32],
+    f: &[f64],
+    bands: &[ops::Range<usize>; TIMBRE_BANDS],
+    pw: &mut Vec<f32>,
+    weighted: &mut Vec<f64>,
+) -> (f32, f64, [f32; TIMBRE_BANDS]) {
+    pw.clear();
+    pw.extend(row.iter().map(|&v| v * v));
+    weighted.clear();
+    weighted.extend(pw.iter().zip(f).map(|(&p, &hz)| f64::from(p) * hz));
+    let in_band = array::from_fn(|k| pairwise_sum(&pw[bands[k].clone()]));
+    (pairwise_sum(pw), pairwise_sum(weighted), in_band)
+}
+
+#[cfg(test)]
 pub(crate) fn power_sums(
     row: &[f32],
     f: &[f64],
     bands: &[ops::Range<usize>; TIMBRE_BANDS],
 ) -> (f32, f64, [f32; TIMBRE_BANDS]) {
-    let pw: Vec<f32> = row.iter().map(|&v| v * v).collect();
-    let weighted: Vec<f64> = pw
-        .iter()
-        .zip(f)
-        .map(|(&p, &hz)| f64::from(p) * hz)
-        .collect();
-    let in_band = array::from_fn(|k| pairwise_sum(&pw[bands[k].clone()]));
-    (pairwise_sum(&pw), pairwise_sum(&weighted), in_band)
+    let mut pw = Vec::with_capacity(row.len());
+    let mut weighted = Vec::with_capacity(row.len());
+    power_sums_with_scratch(row, f, bands, &mut pw, &mut weighted)
 }
 
 /// The curves `chroma_timbre` makes per coarse frame.
@@ -612,6 +672,8 @@ struct ChromaTimbreStage {
     chroma_compression: f32,
     timbre_floor: f32,
     loud_floor: f32,
+    pw_scratch: Vec<f32>,
+    weighted_scratch: Vec<f64>,
     out: ChromaTimbre,
 }
 
@@ -647,6 +709,7 @@ impl ChromaTimbreStage {
                     .collect()
             })
             .collect();
+        let bins = f.len();
         ChromaTimbreStage {
             f,
             pitch_class,
@@ -655,6 +718,8 @@ impl ChromaTimbreStage {
             chroma_compression: params.chroma_compression,
             timbre_floor: params.timbre_floor,
             loud_floor: params.loud_floor,
+            pw_scratch: Vec::with_capacity(bins),
+            weighted_scratch: Vec::with_capacity(bins),
             out: ChromaTimbre {
                 chroma: Vec::new(),
                 timbre: Vec::new(),
@@ -672,7 +737,13 @@ impl ChromaTimbreStage {
                 chroma[pc] += f64::from((self.chroma_compression * (v * v)).ln_1p());
             }
         }
-        let (total, weighted, bands) = power_sums(row, &self.f, &self.bands);
+        let (total, weighted, bands) = power_sums_with_scratch(
+            row,
+            &self.f,
+            &self.bands,
+            &mut self.pw_scratch,
+            &mut self.weighted_scratch,
+        );
         let chroma = chroma.map(|v| v as f32);
         let norm = chroma
             .iter()
