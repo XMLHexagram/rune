@@ -881,6 +881,10 @@ impl Chart {
         if !self.anticipation.is_empty() && self.anticipation.len() != self.curves.loudness.len() {
             return Err("chart has an anticipation of the wrong length".into());
         }
+        // Nothing is announced where no section comes after another.
+        if self.sections.len() < 2 && self.anticipation.iter().any(|&v| v != 0.0) {
+            return Err("chart has an anticipation but fewer than two sections".into());
+        }
         Ok(())
     }
 
@@ -1062,7 +1066,11 @@ impl Chart {
         state.brightness = curve(&c.brightness, c.hop, t);
         state.percussive = curve(&c.percussive, c.hop, t);
         state.pulse = curve(&c.beat_conf, c.hop, t);
-        state.anticipation = curve(&self.anticipation, c.hop, t);
+        state.anticipation = if self.sections.len() < 2 {
+            0.0
+        } else {
+            curve(&self.anticipation, c.hop, t)
+        };
         if !c.feel.is_empty() {
             state.feel = curve(&c.feel, c.hop, t);
             state.song_feel = self.song_feel;
@@ -2122,6 +2130,24 @@ mod tests {
         let none = with(vec![]).unwrap();
         assert_eq!(none.anticipation, synthesized(&none));
         assert_eq!(none.anticipation.len(), 3);
+    }
+
+    #[test]
+    fn an_anticipation_with_fewer_than_two_sections_is_refused_and_reads_as_0() {
+        let mut one = announcing();
+        one.sections.truncate(1);
+        assert!(one.anticipation.iter().any(|&v| v != 0.0));
+        assert!(Chart::decode(&one.encode().unwrap()).is_err());
+        // A chart built in code with it reads 0 all the same.
+        for t in [0.0, 0.5, 1.0] {
+            assert_eq!(one.at(t).anticipation, 0.0);
+        }
+        let mut none = announcing();
+        none.sections.clear();
+        assert!(Chart::decode(&none.encode().unwrap()).is_err());
+        // All 0 is fine with one section.
+        one.anticipation = vec![0.0; 3];
+        assert!(Chart::decode(&one.encode().unwrap()).is_ok());
     }
 
     /// The decoder of version 3: the arms `a86fe6351` had. A chart of version 4 is not one of

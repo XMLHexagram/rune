@@ -530,10 +530,11 @@ mod tests {
             &mut c.note_density,
             &mut c.swell,
             &mut c.drum_weight,
-            &mut c.anticipation,
         ] {
             *curve = vec![0.8; frames];
         }
+        // No sections, so nothing is announced.
+        c.anticipation = vec![0.0; frames];
         bundle.structure.sections.clear();
         bundle.structure.section_stats.clear();
         bundle.validate().expect("a whole bundle");

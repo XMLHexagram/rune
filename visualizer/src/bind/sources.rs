@@ -239,7 +239,7 @@ pub static SOURCES: &[Source] = &[
         "hits",
         ALL,
         Tier::Core,
-        "Moments to move on: every beat when it is followed, else the onsets heard.",
+        "Moments to move on: every beat when it is followed and the song has drums here, else the onsets heard (the notes).",
         |m, _| event(m.hit, m.hits),
     ),
     level_source(

@@ -465,10 +465,11 @@ fn four_four_to_the_last_beat() -> AnalysisBundle {
         &mut c.note_density,
         &mut c.swell,
         &mut c.drum_weight,
-        &mut c.anticipation,
     ] {
         *curve = vec![0.5; frames];
     }
+    // No sections, so nothing is announced.
+    c.anticipation = vec![0.0; frames];
     b.structure.sections.clear();
     b.structure.section_stats.clear();
     b.validate().expect("a whole bundle");

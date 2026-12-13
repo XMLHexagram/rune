@@ -511,7 +511,10 @@ mod tests {
     /// The hash of each built-in scene's plan over [`drum_chart`], made at `a86fe6351` before the
     /// signal layer of phase 4 changed anything. A song with drums plans the same in every scene
     /// from then on: no later change may move a drum song's plan (the signals added since are not
-    /// in the hash).
+    /// in the hash). The hash covers the shared plan and series; the native scene states (Aquarium,
+    /// Endless Subway, City Craft) read the chart's events directly and are pinned by their own
+    /// tests (`aquarium_and_subway_play_no_grid_kick_on_a_drumless_v4_chart`,
+    /// `city_craft_reads_the_same_events_from_a_v3_and_a_v4_chart`).
     const DRUM_PLANS: &[(&str, u64)] = &[
         ("Aquarium", 0x61e973e711d41c0a),
         ("Armillary", 0xbedd580f35f8fca3),

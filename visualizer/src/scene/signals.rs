@@ -64,9 +64,12 @@ pub struct HitCounter {
     above: bool,
     /// The song time of the last hit made from an onset.
     last_hit: f64,
-    /// The song time of the last hit made from a beat while the song had no drums here (so that a
-    /// note never follows it within [`HIT_GAP`]).
+    /// The song time of the last hit made from a beat: where the song has no drums here, a note
+    /// is held back until [`HIT_GAP`] after it.
     last_beat_hit: f64,
+    /// Whether the last hit was a note's, made where the song has no drums: a beat is held back
+    /// until [`HIT_GAP`] after it, so that a drum entry does not hit twice in a row.
+    last_hit_drumless: bool,
     /// The envelope `hit`.
     envelope: f64,
 }
@@ -80,6 +83,7 @@ impl Default for HitCounter {
             above: false,
             last_hit: f64::NEG_INFINITY,
             last_beat_hit: f64::NEG_INFINITY,
+            last_hit_drumless: false,
             envelope: 0.0,
         }
     }
@@ -97,6 +101,7 @@ impl HitCounter {
         if !steady {
             self.last_hit = f64::NEG_INFINITY;
             self.last_beat_hit = f64::NEG_INFINITY;
+            self.last_hit_drumless = false;
         }
         self.envelope *= (-input.wall_dt / HIT_DECAY).exp();
 
@@ -109,10 +114,17 @@ impl HitCounter {
         let (hits, strength) = if beat_hits {
             self.seen = input.chart.map_or([0; 5], |c| c.latest.map(|l| l.count));
             self.above = false;
-            if input.beats > 0 {
-                self.last_beat_hit = input.song_time;
+            if self.last_hit_drumless && input.song_time - self.last_hit < HIT_GAP {
+                // A note hit just before the drums came in: this beat would be the second hit
+                // within the gap.
+                (0, 0.0)
+            } else {
+                if input.beats > 0 {
+                    self.last_beat_hit = input.song_time;
+                    self.last_hit_drumless = false;
+                }
+                (input.beats, 1.0)
             }
-            (input.beats, 1.0)
         } else if let Some(chart) = input.chart {
             self.above = false;
             self.chart_onsets(chart, steady)
@@ -148,9 +160,11 @@ impl HitCounter {
             f64::NEG_INFINITY
         };
         let (mut hits, mut strength) = (0, 0.0f64);
+        let drumless = chart.drum_local.is_some_and(|w| w < DRUMLESS_BELOW);
         for onset in fresh {
             if onset.strength >= CHART_HIT_MIN && onset.time - self.last_hit.max(gate) >= HIT_GAP {
                 self.last_hit = onset.time;
+                self.last_hit_drumless = drumless;
                 hits += 1;
                 strength = strength.max(onset.strength);
             }
@@ -2174,34 +2188,74 @@ mod tests {
             })
             .0
         };
+        let note = |state: &mut ChartState, count: usize, time: f64| {
+            state.latest[0] = LatestOnset {
+                count,
+                time,
+                strength: 0.9,
+            };
+        };
         tick(&mut hits, &state, 0, 1.0);
         // With drums here a beat is a hit.
         assert_eq!(tick(&mut hits, &state, 1, 1.05), 1);
         // The drums leave. A note 0.1 s after that beat hit is held back by the gap ...
         state.drum_local = Some(0.0);
-        state.latest[0] = LatestOnset {
-            count: 1,
-            time: 1.15,
-            strength: 0.9,
-        };
+        note(&mut state, 1, 1.15);
         assert_eq!(tick(&mut hits, &state, 0, 1.2), 0);
         // ... and one 0.3 s after it plays.
+        note(&mut state, 2, 1.35);
+        assert_eq!(tick(&mut hits, &state, 0, 1.4), 1);
+        // The drums come back 0.1 s after that note: the beat on that frame is held back, and
+        // the next one, past the gap, hits.
+        state.drum_local = Some(1.0);
+        assert_eq!(tick(&mut hits, &state, 1, 1.45), 0);
+        assert_eq!(tick(&mut hits, &state, 0, 1.5), 0);
+        assert_eq!(tick(&mut hits, &state, 1, 1.65), 1);
+        // And the other way round: a beat hit, drums leave, a note 0.1 s later is held back.
+        state.drum_local = Some(0.0);
+        note(&mut state, 3, 1.7);
+        assert_eq!(tick(&mut hits, &state, 0, 1.75), 0);
+        // Every pair of hits in this run is at least HIT_GAP apart.
+    }
+
+    #[test]
+    fn a_beat_60_ms_after_a_note_hit_is_held_back_and_a_pure_drum_song_is_untouched() {
+        let rhythm = Rhythm::default();
+        let mut state = ChartState {
+            bpm: 120.0,
+            drum_local: Some(0.0),
+            ..beatless(0, 0.0, 0.0)
+        };
+        let tick = |hits: &mut HitCounter, state: &ChartState, beats, t| {
+            hits.tick(&HitInput {
+                beats,
+                trusted: true,
+                chart: Some(state),
+                rhythm: &rhythm,
+                song_time: t,
+                wall_dt: DT,
+            })
+            .0
+        };
+        // Notes hit 0.06 s before a grid beat on a frame where the drums are back.
+        let mut hits = HitCounter::default();
+        tick(&mut hits, &state, 0, 1.0);
         state.latest[0] = LatestOnset {
-            count: 2,
-            time: 1.35,
+            count: 1,
+            time: 1.4,
             strength: 0.9,
         };
         assert_eq!(tick(&mut hits, &state, 0, 1.4), 1);
-        // The gap runs from the last hit of either kind: a beat hit, then drumless again.
         state.drum_local = Some(1.0);
-        assert_eq!(tick(&mut hits, &state, 1, 1.45), 1);
-        state.drum_local = Some(0.0);
-        state.latest[0] = LatestOnset {
-            count: 3,
-            time: 1.5,
-            strength: 0.9,
-        };
-        assert_eq!(tick(&mut hits, &state, 0, 1.55), 0);
+        assert_eq!(tick(&mut hits, &state, 1, 1.46), 0);
+        // A song with drums all through never reaches the held-back path: every beat hits, even
+        // 0.06 s after an onset hit of the same chart.
+        let mut hits = HitCounter::default();
+        state.drum_local = Some(1.0);
+        tick(&mut hits, &state, 0, 1.0);
+        for (i, t) in [1.4, 1.46, 1.52].into_iter().enumerate() {
+            assert_eq!(tick(&mut hits, &state, 1, t), 1, "{i}");
+        }
     }
 
     #[test]

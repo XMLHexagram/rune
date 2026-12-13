@@ -732,7 +732,11 @@ fn signals_of_phase_4(
             .filter(|v| v.is_finite())
             .collect()
     };
-    let unit = |v: &[f32]| v.iter().all(|x| (0.0..=1.0).contains(x));
+    // A series that is missing, empty or has a sample that is not a number does not pass: the
+    // check is on what the plan made, and nothing made is no answer.
+    let unit = |series: Option<&[f32]>| {
+        series.is_some_and(|v| !v.is_empty() && v.iter().all(|x| (0.0..=1.0).contains(x)))
+    };
     let sections = song["sections"].as_u64().unwrap_or(0);
 
     let b = finite(build);
@@ -754,7 +758,7 @@ fn signals_of_phase_4(
         .count();
     let explained = ramps.ends.len() - ramps.gap_held;
     let build = json!({
-        "in_unit": unit(&b),
+        "in_unit": unit(build),
         "max": b.iter().copied().fold(0.0f32, f32::max),
         "zero_without_two_sections": sections >= 2 || b.iter().all(|&v| v == 0.0),
         "ramps": ramps.ends.len(),
@@ -780,17 +784,21 @@ fn signals_of_phase_4(
     } else {
         visualizer::DYNAMICS_UNKNOWN
     };
+    // A song of 5 s or less has no stretch after 5 s to check; no series at all is a failure.
+    let long = all.is_empty() || all.len() as f64 / rate > 5.0;
     let (lo, hi) = (
         after.iter().copied().fold(f32::INFINITY, f32::min),
         after.iter().copied().fold(f32::NEG_INFINITY, f32::max),
     );
-    let d = finite(dynamics);
     let dynamics = json!({
-        "in_unit": unit(&d),
+        "in_unit": unit(dynamics),
         "value": opt(after.last().map(|&v| f64::from(v))),
         "expected": round(expected),
-        "steady_after_5s": after.is_empty() || (hi - lo) <= 1e-6,
-        "matches_lra": after.last().is_none_or(|&v| (f64::from(v) - expected).abs() < 1e-4),
+        "steady_after_5s": if after.is_empty() { !long } else { (hi - lo) <= 1e-6 },
+        "matches_lra": match after.last() {
+            Some(&v) => (f64::from(v) - expected).abs() < 1e-4,
+            None => !long,
+        },
     });
     json!({"build": build, "dynamics": dynamics})
 }
@@ -3280,6 +3288,41 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
         assert!(err.contains("twice"), "{err}");
         assert_eq!(ok.len(), 2);
+    }
+
+    #[test]
+    fn an_empty_missing_or_not_a_number_series_fails_the_hard_checks() {
+        let song = json!({"sections": 3, "lra": 6.0});
+        let plan = SongPlan::default();
+        let ok = vec![0.0f32; 400];
+        let dynamics = vec![0.52f32; 400];
+        let check = |b: Option<&[f32]>, d: Option<&[f32]>| {
+            signals_of_phase_4(&song, &plan, b, d, Some(&ok), 1.0)
+        };
+        let good = check(Some(&ok), Some(&dynamics));
+        assert_eq!(good["build"]["in_unit"], true);
+        assert_eq!(good["dynamics"]["in_unit"], true);
+        // Missing and empty series fail.
+        assert_eq!(check(None, Some(&dynamics))["build"]["in_unit"], false);
+        assert_eq!(check(Some(&[]), Some(&dynamics))["build"]["in_unit"], false);
+        let none = check(Some(&ok), None);
+        assert_eq!(none["dynamics"]["in_unit"], false);
+        assert_eq!(none["dynamics"]["matches_lra"], false);
+        assert_eq!(none["dynamics"]["steady_after_5s"], false);
+        // One sample that is not a number fails, in either series.
+        let mut nan = ok.clone();
+        nan[7] = f32::NAN;
+        assert_eq!(
+            check(Some(&nan), Some(&dynamics))["build"]["in_unit"],
+            false
+        );
+        let mut dnan = dynamics.clone();
+        dnan[300] = f32::NAN;
+        assert_eq!(check(Some(&ok), Some(&dnan))["dynamics"]["in_unit"], false);
+        // All of it NaN: nothing to check after 5 s on a long song.
+        let all_nan = vec![f32::NAN; 400];
+        let bad = check(Some(&ok), Some(&all_nan));
+        assert_eq!(bad["dynamics"]["matches_lra"], false);
     }
 
     #[test]

@@ -362,6 +362,11 @@ fn rows(md: &str) -> Vec<Row> {
         .collect()
 }
 
+/// The class without its note: `none (new)` is `none`.
+fn class_word(class: &str) -> &str {
+    class.split(" (").next().unwrap_or("")
+}
+
 /// Whether `class` is A, B, C, D, E or none, with a note in brackets after it.
 fn is_class(class: &str) -> bool {
     let word = class.split(" (").next().unwrap_or("");
@@ -450,6 +455,15 @@ fn the_scan_reads_values_as_written() {
 /// functions. Their values and places are not checked (a line number there goes stale without a
 /// failure; the class is what counts).
 fn inline_rows(md: &str) -> Vec<(String, String)> {
+    inline_full_rows(md)
+        .into_iter()
+        .map(|r| (r.name, r.class))
+        .collect()
+}
+
+/// The rows of the "Inline literals" table with the cells that are checked: name, place, value,
+/// class and source.
+fn inline_full_rows(md: &str) -> Vec<Row> {
     let mut in_table = false;
     let mut found = vec![];
     for line in md.lines() {
@@ -466,7 +480,13 @@ fn inline_rows(md: &str) -> Vec<(String, String)> {
             continue;
         }
         assert!(cells.len() >= 8, "an inline row has 6 cells: {line}");
-        found.push((cells[1].to_string(), cells[5].to_string()));
+        found.push(Row {
+            name: cells[1].to_string(),
+            place: cells[2].to_string(),
+            value: cells[3].to_string(),
+            class: cells[5].to_string(),
+            source: cells[6].to_string(),
+        });
     }
     found
 }
@@ -508,10 +528,7 @@ fn none_rows_are_frozen(
 /// The first protocol file a class D row names that is missing (a file name ending `.md` in its
 /// source cell, looked for under the crate), or the row has none.
 fn missing_protocol(rows: &[Row], exists: impl Fn(&str) -> bool) -> Option<String> {
-    for row in rows
-        .iter()
-        .filter(|r| r.class.split(" (").next() == Some("D"))
-    {
+    for row in rows.iter().filter(|r| class_word(&r.class) == "D") {
         let file = row
             .source
             .split(|c: char| c.is_whitespace() || "`,;:()".contains(c))
@@ -538,19 +555,20 @@ fn only_the_frozen_rows_are_none_and_a_class_d_row_names_its_protocol() {
     let md = read("PARAMS.md");
     let named: Vec<(String, String)> = rows(&md)
         .into_iter()
-        .filter(|r| r.class == "none")
+        .filter(|r| class_word(&r.class) == "none")
         .map(|r| (r.name, r.value))
         .collect();
     let inline: Vec<String> = inline_rows(&md)
         .into_iter()
-        .filter(|(_, class)| class == "none")
+        .filter(|(_, class)| class_word(class) == "none")
         .map(|(name, _)| name)
         .collect();
     none_rows_are_frozen(&named, &inline, FROZEN_NONE, FROZEN_NONE_INLINE).unwrap();
     for (name, class) in inline_rows(&md) {
         assert!(is_class(&class), "the class of {name} is {class:?}");
     }
-    let all = rows(&md);
+    let mut all = rows(&md);
+    all.extend(inline_full_rows(&md));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert_eq!(
         missing_protocol(&all, |file| root.join(file).is_file()),
@@ -678,4 +696,41 @@ fn the_class_counts_line_is_the_count_of_the_rows() {
             "PARAMS.md's \"Class counts\" needs {want} (in scope, then out of scope)"
         );
     }
+}
+
+#[test]
+fn a_none_row_with_a_note_is_still_a_none_row() {
+    let named = [("NEW".to_string(), "1".to_string())];
+    // The test reads the class word, so `none (new)` cannot hide from the frozen list.
+    assert_eq!(class_word("none (new)"), "none");
+    assert!(none_rows_are_frozen(&named, &[], &[], &[]).is_err());
+    let md = "## Inline literals\n\n| name | where | value | u | class | source | note |\n|---|---|---|---|---|---|---|\n\
+              | lit | a.rs:1 | 2 |  | none (new) | s | n |\n";
+    let inline: Vec<String> = inline_rows(md)
+        .into_iter()
+        .filter(|(_, class)| class_word(class) == "none")
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(inline, ["lit"]);
+    assert!(none_rows_are_frozen(&[], &inline, &[], &[]).is_err());
+}
+
+#[test]
+fn an_inline_class_d_row_without_a_protocol_file_that_exists_is_refused() {
+    let md = "## Inline literals\n\n| name | where | value | u | class | source | note |\n|---|---|---|---|---|---|---|\n\
+              | lit | a.rs:1 | 2 |  | D | a sweep | n |\n\
+              | lit2 | a.rs:2 | 3 |  | D (flat) | protocol: `P9.md` | n |\n";
+    let rows = inline_full_rows(md);
+    assert_eq!(rows.len(), 2);
+    let there = |file: &str| file == "P4-SIGNALS.md";
+    assert!(
+        missing_protocol(&rows[..1], there)
+            .unwrap()
+            .contains("names no protocol")
+    );
+    assert!(
+        missing_protocol(&rows[1..], there)
+            .unwrap()
+            .contains("P9.md")
+    );
 }
