@@ -2,20 +2,30 @@
 //!
 //! `back::rhythm` finds a pulse (the beats of the tempo it chooses) and a bar of 3 or 4 of them.
 //! Here the pulse is taken as a grid of eighth notes (the beats and the middle of each) and a meter
-//! is looked for at every stretch of the song in a larger set (2/4, 3/4, 4/4, 5/4, 7/4, 5/8, 7/8,
+//! is looked for at every stretch of the song in a larger set (2/4, 3/4, 4/4, 5/4, 7/4, 5/8, 6/8, 7/8,
 //! 9/8 and 12/8), two ways that must agree:
 //!
 //! 1. the audio's own periodicity, an unbiased autocorrelation of the onset strength over windows
 //!    of 16 to 28 s, at the lag of each meter's bar (a window is long for the 7/4 of 50 bpm, 8.4 s
-//!    a bar): a meter whose bar is not near the strongest periodicity is not a candidate;
+//!    a bar);
 //! 2. the accent of the beats, as `back::meter_and_downbeats` reads it (harmony change, kick, snare,
-//!    loudness rise) on the eighth grid: over a window of at least 32 beats the meter and the
-//!    downbeat phase that put the strongest accents on the downbeats.
+//!    loudness rise) on the eighth grid, over windows of 32 beats: the autocorrelation of the accents
+//!    at the bar's length, and the meter and the downbeat phase that put the strongest accents on
+//!    the downbeats. 6/8 differs from 3/4 only in how a bar of six eighths groups (2 + 2 + 2 or
+//!    3 + 3), which the onset levels at the middle of the bar say.
 //!
-//! A path through the windows (a Viterbi, with a price for a change of meter) says where each meter
-//! holds; the cut between two meters is put on the downbeat that fits both best, so that each
-//! meter after the first starts on a downbeat of the beats this makes. A song that stays in 3/4 or
-//! 4/4 all through keeps `back::rhythm`'s beats, bar and tempo (`plan` returns `None`).
+//! A meter that `back::rhythm` does not choose is a candidate in a window only where both
+//! periodicities find its bar and its accent contrast is strong; 3/4 and 4/4, the null hypotheses,
+//! are always candidates. A path through the windows (a Viterbi, with a price for a change of meter)
+//! says where each meter holds; the cut between two meters is put on the downbeat that fits both
+//! best, so that each meter after the first starts on a downbeat of the beats this makes. A song
+//! that stays in one of 3/4 or 4/4 all through keeps `back::rhythm`'s beats, bar and tempo (`plan`
+//! returns `None`); a change between the two is a change like any other.
+//!
+//! The tempo is read twice, on the beats' own pulse and on one 3/2 as fast, and the pulse whose best
+//! path over the whole song fits the accents better (by `odd_triplet_margin`) is the song's: the
+//! flag `scaled_3_over_2` says that the quarter note's tempo moved by 3/2, which a compound meter
+//! (its beat is three eighths) is not.
 //!
 //! The tempo is the quarter note's: a beat of an eighth-note meter (5/8, 7/8) counts 1/2 and a beat of
 //! a compound one (9/8, 12/8) 3/2, so that 4/4 into 7/8 at one quarter-note tempo stays at it.
@@ -94,10 +104,11 @@ const fn def(
 }
 
 /// The meters tried, in the order of their number of eighth notes to a bar.
-pub const CATALOG: [MeterDef; 9] = [
+pub const CATALOG: [MeterDef; 10] = [
     def(2, 4, 2, (1, 1), 4, 2, false),
     def(5, 8, 5, (1, 2), 5, 1, false),
     def(3, 4, 3, (1, 1), 6, 2, true),
+    def(6, 8, 2, (3, 2), 6, 3, false),
     def(7, 8, 7, (1, 2), 7, 1, false),
     def(4, 4, 4, (1, 1), 8, 2, true),
     def(9, 8, 3, (3, 2), 9, 3, false),
@@ -235,6 +246,50 @@ fn contrast(d: &[f64], lo: usize, hi: usize, l: usize, p: usize) -> f64 {
     on / non as f64 - off / noff as f64
 }
 
+/// How much more a bar of 6 grid points whose first is `p` sounds at its middle (the second group of
+/// three, as in 6/8) than at the points of the groups of two (3/4): the mean of the onset level `e`
+/// at `p + 3` less its mean at `p + 2` and `p + 4`.
+fn group_bias(d: &[f64], lo: usize, hi: usize, p: usize) -> f64 {
+    let (mut mid, mut other, mut nm, mut no) = (0.0, 0.0, 0usize, 0usize);
+    for (k, v) in d.iter().enumerate().take(hi).skip(lo) {
+        match (k + 6 - p % 6) % 6 {
+            3 => {
+                mid += v;
+                nm += 1;
+            }
+            2 | 4 => {
+                other += v;
+                no += 1;
+            }
+            _ => {}
+        }
+    }
+    if nm == 0 || no == 0 {
+        return 0.0;
+    }
+    mid / nm as f64 - other / no as f64
+}
+
+/// The fit of the meter `m` over `[lo, hi)` at its best downbeat phase: the contrast, and for 6/8
+/// the grouping in threes added to it.
+fn fit(m: &MeterDef, d: &[f64], e: &[f64], lo: usize, hi: usize, p: usize) -> f64 {
+    let c = contrast(d, lo, hi, m.eighths, p);
+    if m.step == 3 && m.eighths == 6 {
+        c + group_bias(e, lo, hi, p)
+    } else {
+        c
+    }
+}
+
+/// Per grid point the onset level (the strongest onset strength near it), z-scored: what sounds,
+/// whatever its weight as a downbeat.
+fn onset_levels(r: &Rhythm, grid: &[f64], params: &Params) -> Vec<f64> {
+    let fi: Vec<usize> = grid.iter().map(|&t| fine(t)).collect();
+    let e = near_max(&r.odf, &fi, params.near_frames);
+    let (m, s) = (mean(&e), std(&e) + EPS);
+    e.iter().map(|v| (v - m) / s).collect()
+}
+
 /// What one grid point adds to the fit of a bar of `l` whose downbeats are at `p` (mod `l`): the
 /// sum over a stretch is `contrast` times its length.
 fn point_fit(d: f64, k: usize, l: usize, p: usize) -> f64 {
@@ -262,7 +317,8 @@ fn acf_windows(acc: &[f64], u: f64) -> Vec<Acf> {
     let win_s = (WINDOW_LAGS * max_lag).clamp(WINDOW_MIN_S, WINDOW_MAX_S);
     let win = (win_s * FPS) as usize;
     let step = ((win as f64 * WINDOW_STEP_SHARE) as usize).max(1);
-    let max_frames = (max_lag * FPS) as usize + 1;
+    let slack_frames = (LAG_SLACK_SHARE * max_lag * FPS).max(LAG_SLACK_FRAMES as f64) as usize;
+    let max_frames = (max_lag * FPS) as usize + 1 + slack_frames + 2;
     let mut out = vec![];
     if acc.len() < win || max_frames >= win {
         return out;
@@ -318,9 +374,9 @@ struct Search {
     windows: Vec<(usize, usize)>,
     score: Vec<Vec<f64>>,
     path: Vec<usize>,
-    /// The mean per window of the best contrast of any meter, before the favourites' priors: how
-    /// well the pulse's grid explains the accents, whichever meter it is.
-    total: f64,
+    /// The score of the path (the Viterbi's best, with the prices of its meters and changes) per
+    /// window: how well the pulse's coherent reading of the whole song explains the accents.
+    path_score: f64,
     /// The share of the pulse's autocorrelation peak that the peak at two thirds of it has.
     third: f64,
 }
@@ -343,7 +399,8 @@ fn search(f: &Front, nc: usize, r: &Rhythm, params: &Params, scale: f64) -> Opti
         .collect();
     let steered = period_steered(&r.odf, &km);
     let half: Vec<f64> = r.period.iter().map(|p| p / (2.0 * scale)).collect();
-    if half.len() != steered.len() {
+    // A period of less than two frames is not a grid (and `dp_beats` has no path through it).
+    if half.len() != steered.len() || half.iter().any(|p| !p.is_finite() || *p < 2.0) {
         return None;
     }
     let found = dp_beats(&steered, &half, params.beat_tightness);
@@ -358,6 +415,7 @@ fn search(f: &Front, nc: usize, r: &Rhythm, params: &Params, scale: f64) -> Opti
     frames.dedup();
     let grid: Vec<f64> = frames.iter().map(|&i| i as f64 / FPS).collect();
     let d = accents(f, nc, r, &grid, params);
+    let e = onset_levels(r, &grid, params);
     // The audio's periodicity.
     let acfs = acf_windows(&steered, u);
     if acfs.is_empty() {
@@ -401,6 +459,8 @@ fn search(f: &Front, nc: usize, r: &Rhythm, params: &Params, scale: f64) -> Opti
     // Per window and meter, the best phase and its score.
     let nm = CATALOG.len();
     let mut score = vec![vec![f64::NEG_INFINITY; nm]; windows.len()];
+    let mut acc_engine = AcfEngine::new();
+    let mut acc_row = vec![];
     for (wi, &(lo, hi)) in windows.iter().enumerate() {
         let centre = (grid[lo] + grid[hi - 1]) / 2.0;
         let acf = acfs
@@ -411,12 +471,41 @@ fn search(f: &Front, nc: usize, r: &Rhythm, params: &Params, scale: f64) -> Opti
                     .total_cmp(&(b.centre - centre).abs())
             })
             .expect("there is a window");
+        // Method 2: the autocorrelation of the accents themselves, at each bar's length.
+        let max_lag = CATALOG.iter().map(|m| m.eighths).max().unwrap_or(1);
+        acc_engine.run(
+            &d[lo..hi],
+            max_lag + 1,
+            AcfNorm::Unbiased,
+            PadMode::PowerOfTwo,
+            &mut acc_row,
+        );
+        let min_lag = CATALOG.iter().map(|m| m.eighths).min().unwrap_or(1);
+        let strongest = (min_lag..acc_row.len().min(max_lag + 1))
+            .map(|l| acc_row[l])
+            .fold(f64::MIN, f64::max);
+        // A meter that `back::rhythm` does not choose is a candidate where both methods find its
+        // bar's period; 3/4 and 4/4, the null hypotheses, are always there.
+        let supported: Vec<bool> = CATALOG
+            .iter()
+            .enumerate()
+            .map(|(mi, m)| {
+                let acc = if strongest > 0.0 && m.eighths < acc_row.len() {
+                    (acc_row[m.eighths] / strongest).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                m.baseline
+                    || (acf.support[mi] >= params.odd_support_ratio
+                        && acc >= params.odd_support_ratio)
+            })
+            .collect();
         for (mi, m) in CATALOG.iter().enumerate() {
-            if !m.baseline && acf.support[mi] < params.odd_support_ratio {
+            if !supported[mi] {
                 continue;
             }
             let best = (0..m.eighths)
-                .map(|p| contrast(&d, lo, hi, m.eighths, p))
+                .map(|p| fit(m, &d, &e, lo, hi, p))
                 .fold(f64::MIN, f64::max);
             if !m.baseline && best < params.odd_min_contrast {
                 continue;
@@ -463,26 +552,27 @@ fn search(f: &Front, nc: usize, r: &Rhythm, params: &Params, scale: f64) -> Opti
     path[last] = (0..nm)
         .max_by(|&a, &b| cost[last][a].total_cmp(&cost[last][b]))
         .unwrap_or(0);
-    let total = score
-        .iter()
-        .map(|row| {
-            row.iter()
-                .zip(&priors)
-                .map(|(s, p)| s / p)
-                .fold(f64::NEG_INFINITY, f64::max)
-        })
-        .sum::<f64>()
-        / windows.len() as f64;
     for wi in (1..windows.len()).rev() {
         path[wi - 1] = from[wi][path[wi]];
     }
+    // The path's own fit: the contrast of the meter it holds at each window (before the favourites'
+    // priors and the prices of the odd meters, which are the same on either pulse) less the price of
+    // each change, per window.
+    let switches = path.windows(2).filter(|w| w[0] != w[1]).count();
+    let path_score = (path
+        .iter()
+        .enumerate()
+        .map(|(wi, &mi)| score[wi][mi] / priors[mi])
+        .sum::<f64>()
+        - switches as f64 * params.odd_switch_penalty)
+        / windows.len() as f64;
     Some(Search {
         grid,
         d,
         windows,
         score,
         path,
-        total,
+        path_score,
         third,
     })
 }
@@ -498,18 +588,28 @@ pub fn plan(f: &Front, nc: usize, r: &Rhythm, params: &Params) -> Option<Plan> {
     // the support in the audio and a tempo in range, and it takes over when it fits the meters
     // better.
     let mut chosen = (beat, false);
-    if 1.5 * r.tempo.bpm <= params.max_bpm
+    let faster = 1.5 * r.tempo.bpm;
+    if faster >= params.min_bpm
+        && faster <= params.max_bpm
         && chosen.0.third >= params.odd_triplet_acf_ratio
         && let Some(fast) = search(f, nc, r, params, 1.5)
-        && fast.total - chosen.0.total >= params.odd_triplet_margin
+        && fast.path_score - chosen.0.path_score >= params.odd_triplet_margin
     {
         chosen = (fast, true);
     }
     let (s, scaled) = chosen;
-    if !scaled && s.path.iter().all(|&mi| CATALOG[mi].baseline) {
+    // One baseline meter all through, at the beats' own tempo: `back::rhythm`'s reading stands.
+    let constant = s
+        .path
+        .first()
+        .is_some_and(|&m0| CATALOG[m0].baseline && s.path.iter().all(|&mi| mi == m0));
+    if !scaled && constant {
         return None;
     }
-    build(&s, r, params, scaled)
+    let mut plan = build(&s, r, params, scaled)?;
+    // The flag says the quarter note's tempo was moved by 3/2, not that a meter counts in threes.
+    plan.scaled_3_over_2 = scaled && (plan.bpm / r.tempo.bpm - 1.5).abs() < 0.1;
+    Some(plan)
 }
 
 fn build(s: &Search, r: &Rhythm, params: &Params, scaled: bool) -> Option<Plan> {
@@ -638,7 +738,9 @@ fn build(s: &Search, r: &Rhythm, params: &Params, scaled: bool) -> Option<Plan> 
                 bar: p.bar,
                 pos: p.pos,
                 strength: round_to(
-                    (r.odf[(t * FPS) as usize] / params.strength_full).min(1.0),
+                    (r.odf[((t * FPS).round() as usize).min(r.odf.len() - 1)]
+                        / params.strength_full)
+                        .min(1.0),
                     2,
                 ),
                 confidence: round_to(interp(t, &r.ccenters, &r.conf_w), 2),

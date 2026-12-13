@@ -4,45 +4,64 @@ TASK-4.39 Phase 2a, experiment E1. The meter search of `src/meter.rs`, behind `P
 (default `false`; `Params::v1_frozen()` fixes it to `false`). Off, `back` and `back_bundle` are
 byte-identical to Phase 0.
 
-Data: the dev split (864 tracks: Ballroom 352, GTZAN 442, SMD 25, ASAP 19, corpus 26), `eval --subset dev
+Meters: 2/4, 3/4, 4/4, 5/4, 7/4 (beat 1/1), 5/8, 7/8 (beat 1/2), 6/8, 9/8, 12/8 (beat 3/2). A meter that
+`back::rhythm` does not choose is a candidate in a window only where the autocorrelation of the onset
+strength and the autocorrelation of the accents (windows of 32 beats) both find its bar's length, and its
+accent contrast is strong. 3/4 and 4/4 are always candidates. 6/8 has the same bar as 3/4 and wins only by
+the grouping of the bar in threes (the onset levels at the middle of the bar). The tempo is read on the
+beats' own pulse and on one 3/2 as fast, and the pulse whose best path over the whole song fits the
+accents better is the song's; `scaled_3_over_2` is set only when the quarter note's tempo really moved by
+3/2 (not by a compound meter).
+
+## Data
+
+The dev split (864 tracks: Ballroom 352, GTZAN 442, SMD 25, ASAP 19, corpus 26), `eval --subset dev
 --check-bundle --set enable_odd_meter=true --set <one parameter>=<value>`, every other number at its
-default. Raw rows: `/Volumes/SSD2T2/tmp/viz-arch/p2a-sweep/<setting>/tracks.jsonl`, the default run in
-`/Volumes/SSD2T2/tmp/viz-arch/p2a-dev-v3/`, the baseline in `/Volumes/SSD2T2/tmp/viz-arch/base/`.
+default. Raw rows: `/Volumes/SSD2T2/tmp/viz-arch/p2a-sweep-e/<setting>/tracks.jsonl` (switch penalty 1 and 2:
+`p2a-sweep-d/`), the baseline in `/Volumes/SSD2T2/tmp/viz-arch/base/`.
 
-The dev split has no odd-meter ground truth: it holds 3/4 and 4/4 (and tempo truth). So the sweep measures
-the false positives (a track the search moves although it is in 3/4 or 4/4) and the tempo repairs; the
-positives (5/4, 7/4, 5/8, 7/8, 9/8, 12/8, 4/4 into 7/8, 128 against 192 bpm) are the synthetic matrix of
-`tests/odd_meter.rs`, which every default here keeps at 28 of 28.
+The dev split has no odd-meter ground truth (3/4 and 4/4, and tempo truth). So the sweep measures the
+false positives (a track moved although it is in 3/4 or 4/4, or read in another meter) and the tempo
+repairs. The positives (5/4, 7/4, 5/8, 6/8, 7/8, 9/8, 12/8, 4/4 into 3/4, 3/4 into 4/4, 4/4 into 7/4, 4/4
+into 7/8, 3/4 into 5/4, 4/4 into 9/8, 128 against 192 bpm) are the synthetic matrix of `tests/odd_meter.rs`
+(14 E1 tests and the 17 metrics tests it includes for its F-measures), which the defaults keep green.
 
-Columns: `odd` = tracks read in a meter other than 3/4 or 4/4 (all of them false on dev), `scaled` = tracks
-moved by 3/2, `diff` = tracks whose chart differs from the baseline. dBeat, dDown, dT1 are the sums over
-the cell of the changes of beat F, downbeat F and tempo Acc1 against the baseline (a sum, so one track
-moving 0.5 counts 0.5).
+Columns: `odd` = tracks read in a meter other than 3/4 or 4/4 (all false on dev), `3/4<>4/4` = tracks with a
+change between 3/4 and 4/4 inside (false or unverified), `scaled` = tracks moved by 3/2, `diff` = tracks
+whose chart differs from the baseline. dBeat, dDown, dT1 are the sums over the cell of the changes of beat
+F, downbeat F and tempo Acc1 against the baseline (a sum, so one track moving 0.5 counts 0.5); a cell
+that is not named is 0.
 
-| setting | odd | scaled | diff | Ballroom dBeat / dDown / dT1 | GTZAN dBeat / dDown / dT1 | corpus dBeat / dDown / dT1 |
-|---|---|---|---|---|---|---|
-| **default** (margin 1.0, min contrast 2.0, support 0.85, switch 1.0, triplet ratio 0.3, triplet margin 0.3) | 0 | 3 | 3 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
-| odd_margin 0.2 | 7 | 3 | 9 | -1.97 / -0.82 / +2 | -0.20 / +0.02 / 0 | +0.57 / +0.72 / +1 |
-| odd_margin 0.5 | 0 | 3 | 3 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
-| odd_min_contrast 0 | 0 | 6 | 6 | +1.15 / +0.63 / +2 | -0.77 / 0 / -2 | -0.13 / +0.14 / 0 |
-| odd_min_contrast 1 | 0 | 6 | 6 | +1.15 / +0.63 / +2 | -0.77 / 0 / -2 | -0.13 / +0.14 / 0 |
-| odd_min_contrast 3 | 0 | 3 | 3 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
-| odd_support_ratio 0.6 | 0 | 4 | 4 | +0.56 / -0.24 / +1 | 0 | +0.57 / +0.72 / +1 |
-| odd_switch_penalty 0.5 | 0 | 3 | 3 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
-| odd_switch_penalty 2.0 | 0 | 3 | 3 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
-| odd_triplet_acf_ratio 0.15 | 0 | 7 | 7 | +1.15 / +0.63 / +2 | -1.78 / -1.80 / -4 | +0.57 / +0.72 / +1 |
-| odd_triplet_acf_ratio 0.5 | 0 | 2 | 2 | +1.15 / +0.63 / +2 | 0 | 0 |
-| odd_triplet_margin 0 | 0 | 20 | 20 | -0.36 / -0.61 / 0 | -2.76 / -0.53 / -7 | -0.13 / +0.14 / 0 |
-| odd_triplet_margin 0.6 | 0 | 2 | 2 | +1.15 / +0.63 / +2 | 0 | 0 |
+| setting | odd | 3/4<>4/4 | scaled | diff | Ballroom dBeat / dDown / dT1 | GTZAN dBeat / dDown / dT1 | corpus dBeat / dDown / dT1 |
+|---|---|---|---|---|---|---|---|
+| **default** (support 0.85, margin 1.0, min contrast 2.0, switch 5.0, triplet ratio 0.3, triplet margin 0.3) | 0 | 1 | 3 | 4 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_support_ratio 0.6 | 2 | 1 | 5 | 6 | +1.15 / +0.63 / +2 | 0 / -0.63 / -2 | +0.57 / +0.72 / +1 |
+| odd_support_ratio 0.95 | 0 | 1 | 3 | 4 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_margin 0.5 | 2 | 1 | 3 | 6 | +0.57 / +0.63 / +2 | -0.60 / 0 / 0 | +0.57 / +0.72 / +1 |
+| odd_margin 1.5 | 0 | 1 | 3 | 4 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_min_contrast 1 | 0 | 1 | 3 | 4 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_min_contrast 3 | 0 | 1 | 3 | 4 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_switch_penalty 1 (sweep-d) | 1 | 7 | 4 | 11 | +1.13 / +0.58 / +2 | -0.13 / -0.37 / -1 | +0.57 / +0.72 / +1 |
+| odd_switch_penalty 2 (sweep-d) | 0 | 3 | 3 | 6 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_switch_penalty 3 | 0 | 2 | 3 | 5 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_switch_penalty 4 | 0 | 1 | 3 | 4 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_switch_penalty 8 | 0 | 0 | 3 | 3 | +1.15 / +0.63 / +2 | 0 | +0.57 / +0.72 / +1 |
+| odd_triplet_acf_ratio 0.15 | 1 | 1 | 6 | 7 | +1.15 / +0.63 / +2 | -1.11 / -0.70 / -3 | +0.57 / +0.72 / +1 |
+| odd_triplet_acf_ratio 0.5 | 0 | 1 | 2 | 3 | +1.15 / +0.63 / +2 | 0 | 0 |
+| odd_triplet_margin 0 | 0 | 1 | 12 | 13 | +0.23 / +0.27 / +1 | -1.49 / +0.06 / -3 | +0.57 / +0.72 / +1 |
+| odd_triplet_margin 0.6 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
+
+(Rows for the switch penalty 1 and 2 come from a run of the same code made before the penalty's default
+moved; the others are at the code of the commit.)
 
 What each parameter is set by:
 
-- `odd_margin` 1.0: 0.2 lets 7 tracks (Waltz 3/4 read as 12/8, and similar) through, with Ballroom beat F down; 0.5 and 1.0 are both clean. 1.0 is the middle of the clean range's safe side (the synthetic positives score 4 to 5 against rivals near 1).
-- `odd_min_contrast` 2.0: 0 and 1 let a weak 3/2 hypothesis move 3 GTZAN tracks to the wrong tempo (Acc1 down by 2); 2 and 3 are the same result.
-- `odd_support_ratio` 0.85: 0.6 lets a Ballroom track be moved wrongly (downbeat F -0.24).
-- `odd_switch_penalty` 1.0: flat between 0.5 and 2.0 on dev; kept at the value the synthetic song with a change of meter needs (a change must not cost more than the contrast it gains).
-- `odd_triplet_acf_ratio` 0.3: 0.15 moves GTZAN tracks wrongly (Acc1 -4); 0.5 loses the corpus repair (Edges_and_Angles_140: 96 to 140 bpm).
-- `odd_triplet_margin` 0.3: 0 moves 20 tracks, mostly GTZAN, with Acc1 -7; 0.6 loses the corpus repair.
+- `odd_support_ratio` 0.85: at 0.6 two GTZAN songs (country.00026, reggae.00026) are read as 6/8 and tempo Acc1 falls by 2; 0.85 and 0.95 are clean.
+- `odd_margin` 1.0: at 0.5 a Ballroom Waltz (Albums-Commitments-11) and a GTZAN blues (blues.00076) are read as 6/8; 1.0 and 1.5 are clean.
+- `odd_min_contrast` 2.0: flat on dev between 1 and 3 (the two periodicities already refuse the weak windows). It stays as the floor of "strong"; it is not a dev-tuned number.
+- `odd_switch_penalty` 5.0: the price of one change, summed against the contrast per window over the song, so a long song can outweigh it. 8 leaves no change between 3/4 and 4/4 on dev, but 6 and up lose the synthetic 4/4 into 7/4 (the song is 14 bars of 7/4); 5 is the highest that keeps it. One track still reads 3/4 into 4/4: SMD Beethoven Op. 31 No. 2 movement 3 (402 s, notated 3/8, so the 4/4 is wrong); SMD has no beat annotations, so no dev number moves.
+- `odd_triplet_acf_ratio` 0.3: 0.15 moves 3 more tracks, GTZAN worse (Acc1 -3); 0.5 loses the corpus repair.
+- `odd_triplet_margin` 0.3: 0 moves 12 tracks, GTZAN Acc1 -3; 0.6 loses all three repairs.
 
 The three tracks the default moves, all by 3/2 and all repaired (baseline against E1):
 
@@ -52,13 +71,18 @@ The three tracks the default moves, all by 3/2 and all repaired (baseline agains
 | Ballroom Media-105710 | 117.9 to 176.9 | 0.41 to 0.98 | 0.67 to 0.98 | 0 to 1 |
 | corpus built_Edges_and_Angles_140 | 96.1 to 140.1 | 0.31 to 0.89 | 0.12 to 0.84 | 0 to 1 |
 
-`eval compare` fails the gate "beat agreement with the baseline >= 0.98" on the third track, as it must:
-its beats moved because the tempo was wrong.
+`eval compare` of the default run against the baseline fails two rules, both on
+`built_Edges_and_Angles_140`: "tempo class changed on 1 drum track" (it changed from wrong to right) and
+"beat agreement with the baseline below 0.98" (0.34, because its beats moved when its tempo was repaired).
+No cell loses.
 
-Not in the dev data and so not claimed: 2/4 against 4/4 and 6/8 against 3/4 cannot be told apart by the
-accents (the bar is the same length or the beats are), and a 4/4 song read at half its tempo (96 for 192)
-is an octave question outside this experiment.
+Not claimed: 2/4 against 4/4 cannot be told apart by the accents (the same lattice and the same
+backbeat), and the dev data has no real 5/4, 7/4, 5/8, 7/8, 9/8, 12/8 or 6/8 to check the positives; only the
+synthetic matrix does. A 4/4 song read at half its tempo (96 for 192) is an octave question outside this
+experiment.
 
-Cost: 16 dev tracks (53.4 min of audio), `back_with` with the switch off against on, single thread, best of 5
-(`/Volumes/SSD2T2/tmp/viz-arch/bench-p2a.txt`): 90.6 ms/track off, 93.6 ms/track on, an extra 3.0 ms/track
-(the gate is 5).
+## Cost
+
+16 dev tracks (53.4 min of audio), `back_with` with the switch off against on, single thread, best of 5
+(`/Volumes/SSD2T2/tmp/viz-arch/bench-p2a.txt`): see that file for the mean and the largest single track;
+the gate is 5 ms/track.

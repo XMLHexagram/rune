@@ -457,8 +457,9 @@ mod tests {
         // Another key, a cut file and a file with extra bytes are errors.
         assert!(decode(&encode(&front, key), key ^ 1).is_err());
         let bytes = encode(&front, key);
-        // RFRONT03: Phase 1's `is_flat` changed the `dominant_pitch` of constant frames, so a
-        // cache of RFRONT02 holds frames this analysis would not make, and is refused.
+        // RFRONT03: Phase 1's `is_flat` changed the `dominant_pitch` of constant frames. The key
+        // already hashes `front.rs`, which changed with it, so an old cache is refused twice over:
+        // by its key and, belt and braces, by its magic.
         assert_eq!(&bytes[..8], b"RFRONT03");
         let mut old = bytes.clone();
         old[..8].copy_from_slice(b"RFRONT02");

@@ -250,8 +250,9 @@ pub struct Params {
     /// A tempo 3/2 as fast is looked at only where the audio's autocorrelation at two thirds of
     /// the beat is at least this share of that at the beat.
     pub odd_triplet_acf_ratio: f64,
-    /// ... and it replaces the tempo when its meters fit the accents better by this much (the mean
-    /// per window of the score).
+    /// ... and it replaces the tempo when the whole song's best path of meters on the faster pulse
+    /// fits the accents (the contrast per window, less the price of its changes) better than the
+    /// path on the beats' own pulse by this much.
     pub odd_triplet_margin: f64,
 }
 
@@ -372,7 +373,7 @@ impl Default for Params {
             odd_support_ratio: 0.85,
             odd_margin: 1.0,
             odd_min_contrast: 2.0,
-            odd_switch_penalty: 1.0,
+            odd_switch_penalty: 5.0,
             odd_triplet_acf_ratio: 0.3,
             odd_triplet_margin: 0.3,
         }

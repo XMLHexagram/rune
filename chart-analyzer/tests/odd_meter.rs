@@ -107,13 +107,14 @@ fn near(a: f64, b: f64, rel: f64) -> bool {
     (a - b).abs() <= rel * b.abs()
 }
 
-const METERS: [(u32, u32, usize); 7] = [
+const METERS: [(u32, u32, usize); 8] = [
     (5, 4, 20),
     (7, 4, 14),
     (5, 8, 32),
     (7, 8, 24),
     (9, 8, 20),
     (12, 8, 14),
+    (6, 8, 28),
     (3, 4, 28),
 ];
 
@@ -131,6 +132,11 @@ fn a_song_in_one_odd_meter_is_read_in_it_at_its_quarter_note_tempo() {
                     meters(&b),
                     vec![want.clone()],
                     "{want} at {bpm}, seed {seed}"
+                );
+                // A compound meter counts its beat in threes; it is not a tempo moved by 3/2.
+                assert!(
+                    !b.tempo.adjustments.scaled_3_over_2,
+                    "{want} at {bpm}, seed {seed} was read as a faster tempo"
                 );
                 assert!(
                     near(b.tempo.bpm, bpm, 0.01),
@@ -297,8 +303,14 @@ fn bars_count_up_by_one_at_every_downbeat_and_positions_stay_in_the_bar() {
 /// quarter (a 3-over-2 cross-rhythm), with a hat of level `hat` on every quarter: at 192 the
 /// baseline reads it as 128 beats a minute.
 fn cross_song(num: u32, bpm: f64, hat: f64) -> Song {
+    let bars = (30.0 / (f64::from(num) * 60.0 / bpm)).ceil() as usize + 1;
+    song(cross_stretches(num, bars, hat), bpm)
+}
+
+/// `bars` one-bar stretches of `num`/4 with the kick and snare every dotted quarter, a hat of
+/// level `hat` on every quarter.
+fn cross_stretches(num: u32, bars: usize, hat: f64) -> Vec<Stretch> {
     let bar_q = f64::from(num);
-    let bars = (30.0 / (bar_q * 60.0 / bpm)).ceil() as usize + 1;
     let mut stretches = vec![];
     let (mut k, mut t) = (0usize, 0.0);
     for b in 0..bars {
@@ -316,7 +328,7 @@ fn cross_song(num: u32, bpm: f64, hat: f64) -> Song {
         h.extend((0..num).map(|i| (f64::from(i), Inst::Hat, hat)));
         stretches.push(stretch_with(num, 4, 1, h));
     }
-    song(stretches, bpm)
+    stretches
 }
 
 #[test]
@@ -375,6 +387,8 @@ fn ordinary_music_is_left_as_the_baseline_reads_it() {
     for (name, num, bpm, bars) in [
         ("4/4 rock 120", 4, 120.0, 24),
         ("3/4 waltz 120", 3, 120.0, 28),
+        ("4/4 128", 4, 128.0, 30),
+        ("3/4 128", 3, 128.0, 40),
         ("4/4 fast 175", 4, 175.0, 40),
         ("3/4 fast 180", 3, 180.0, 56),
     ] {
@@ -456,7 +470,7 @@ fn with_the_switch_off_the_analysis_is_the_baseline_to_the_byte() {
         odd_min_contrast: 0.0,
         odd_switch_penalty: 0.0,
         odd_support_ratio: 0.0,
-        odd_triplet_acf_ratio: 0.0,
+        odd_triplet_acf_ratio: 0.01,
         odd_triplet_margin: -1.0,
         ..off.clone()
     };
@@ -485,4 +499,91 @@ fn the_chart_and_the_bundle_of_one_analysis_agree_with_the_switch_on() {
     assert_eq!(b.to_chart().beats, chart.beats);
     assert_eq!(b.to_chart().tempo, chart.tempo);
     b.validate().unwrap();
+}
+
+#[test]
+fn four_four_and_three_four_change_into_each_other_at_one_quarter_note_tempo() {
+    for (a, b_, bars_a, bars_b) in [(4u32, 3u32, 20usize, 28usize), (3, 4, 28, 20)] {
+        let s = song(vec![stretch(a, 4, bars_a), stretch(b_, 4, bars_b)], 120.0);
+        let (b, truth) = bundle(&s, &on());
+        assert_eq!(
+            meters(&b),
+            [format!("{a}/4"), format!("{b_}/4")],
+            "{a} into {b_}"
+        );
+        let cut = b.motion.meter_segments[1].start;
+        assert!(
+            (cut - truth.starts[1]).abs() < 0.1,
+            "{a} into {b_}: cut at {cut}, truth {}",
+            truth.starts[1]
+        );
+        assert!(
+            near(b.tempo.bpm, 120.0, 0.01),
+            "{a} into {b_}: {}",
+            b.tempo.bpm
+        );
+        assert!(!b.tempo.adjustments.scaled_3_over_2);
+        assert!(down_f(&b, &truth, 1.0) >= 0.9, "{a} into {b_}");
+    }
+}
+
+#[test]
+fn isolated_accents_a_beat_and_a_half_apart_do_not_move_a_128_bpm_song_to_192() {
+    // A 4/4 song at 128 with a stretch of 3-over-2 accents in the middle: the whole song's
+    // coherent reading is 1.0x, however the accents of that stretch fall.
+    let mut st = vec![stretch(4, 4, 14)];
+    st.extend(cross_stretches(4, 8, 0.3));
+    st.push(stretch(4, 4, 14));
+    let (b, _) = bundle(&song(st, 128.0), &on());
+    assert!(!b.tempo.adjustments.scaled_3_over_2);
+    assert!(near(b.tempo.bpm, 128.0, 0.02), "{}", b.tempo.bpm);
+}
+
+/// What the analysis does with what is not music: it never fails and its bundle is valid.
+#[test]
+fn silence_short_songs_cut_prefixes_and_extreme_numbers_are_safe_with_the_switch_on() {
+    let p = on();
+    for secs in [1usize, 3, 7, 12] {
+        let pcm = vec![0.0f32; secs * 22050];
+        back_bundle_with(&front_with(&pcm, &p), None, &p)
+            .validate()
+            .unwrap_or_else(|e| panic!("{secs} s of silence: {e}"));
+    }
+    // A song shorter than 32 beats (7 s at 120).
+    bundle(&song(vec![stretch(7, 8, 4)], 120.0), &p);
+    // A prefix of a song with a change of meter: every cut is a valid bundle.
+    let (pcm, _) = render(&song(vec![stretch(4, 4, 16), stretch(7, 8, 24)], 120.0));
+    let front = front_with(&pcm, &p);
+    for share in [0.2, 0.37, 0.5, 0.64, 0.8, 0.95, 1.0] {
+        let n = (pcm.len() as f64 * share) as usize;
+        back_bundle_with(&front, Some(n), &p)
+            .validate()
+            .unwrap_or_else(|e| panic!("a prefix of {share}: {e}"));
+    }
+    // Numbers at the edge of what `Params::validate` allows.
+    let (pcm, _) = render(&song(vec![stretch(5, 4, 16), stretch(7, 8, 20)], 150.0));
+    for q in [
+        Params {
+            odd_triplet_acf_ratio: 0.01,
+            odd_triplet_margin: -100.0,
+            odd_support_ratio: 0.0,
+            odd_margin: 0.0,
+            odd_min_contrast: 0.0,
+            odd_switch_penalty: 0.0,
+            ..on()
+        },
+        Params {
+            odd_support_ratio: 1.0,
+            odd_margin: 100.0,
+            odd_min_contrast: 100.0,
+            odd_switch_penalty: 100.0,
+            odd_triplet_margin: 100.0,
+            ..on()
+        },
+    ] {
+        q.validate().expect("legal numbers");
+        back_bundle_with(&front_with(&pcm, &q), None, &q)
+            .validate()
+            .unwrap_or_else(|e| panic!("{q:?}: {e}"));
+    }
 }

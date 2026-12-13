@@ -144,7 +144,7 @@ pub struct Rhythm {
     pub octave: Option<OctaveEvidence>,
     /// The meter search's result (`Params::enable_odd_meter`, see `meter`): when it is there, `beats`,
     /// `beats_t`, `meter` and `tempo.bpm` above are its own.
-    pub odd: Option<crate::meter::Plan>,
+    pub(crate) odd: Option<crate::meter::Plan>,
 }
 
 /// The loudness curve of the first `nc` coarse frames, 0 to 1 against the song's own range. A

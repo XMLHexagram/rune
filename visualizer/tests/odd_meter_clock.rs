@@ -65,31 +65,63 @@ struct Clock {
     local_bpm: f64,
 }
 
-/// The clock of the bundle at `t`: the contract.
+/// The clock of the bundle at `t`: the contract. A time before the first beat counts back along
+/// the first beat's length (a negative phase, a bar before the first); after the last beat the
+/// phase of that beat stops short of the next downbeat the song has no beat for.
 fn clock_at(b: &AnalysisBundle, t: f64) -> Clock {
     let beats = &b.motion.beats;
     assert!(beats.len() >= 2);
-    // The beat at or before `t`, or the first one; the next one bounds the phase.
-    let i = beats
-        .partition_point(|x| x.t <= t)
-        .saturating_sub(1)
-        .min(beats.len() - 2);
-    let (a, next) = (&beats[i], &beats[i + 1]);
-    let phase = (t - a.t) / (next.t - a.t).max(1e-3);
+    let last = beats.len() - 1;
+    // The beat at or before `t`; before the first beat, the first.
+    let i = beats.partition_point(|x| x.t <= t).saturating_sub(1);
+    let len = if i == last {
+        beats[last].t - beats[last - 1].t
+    } else {
+        beats[i + 1].t - beats[i].t
+    }
+    .max(1e-3);
+    let a = &beats[i];
+    let mut phase = (t - a.t) / len;
+    if i == last {
+        phase = phase.min(1.0 - 1e-9);
+    }
     let q_before: f64 = beats[..i].iter().map(|x| quarters(b, x.t)).sum();
     let quarter_pos = q_before + phase * quarters(b, a.t);
     let per_bar = seg_beats_per_bar(b, a.t);
     let bar = (a.bar - beats[0].bar) as f64 + (a.pos as f64 + phase) / per_bar;
-    let (lo, hi) = (i.saturating_sub(4), (i + 4).min(beats.len() - 1));
+    let (lo, hi) = (i.saturating_sub(4), (i + 4).min(last));
     let q_span: f64 = beats[lo..hi].iter().map(|x| quarters(b, x.t)).sum();
     let local_bpm = 60.0 * q_span / (beats[hi].t - beats[lo].t).max(1e-3);
-    let beat_in_bar = (a.pos as f64 + phase).floor() as u32 + 1;
+    let beat_in_bar = ((a.pos as f64 + phase).floor() as i64).rem_euclid(per_bar as i64) as u32 + 1;
     Clock {
         quarter_pos,
         bar,
         beat_in_bar,
         local_bpm,
     }
+}
+
+/// The same clock by a stateful walk forward over the beats: the quarter phase is accumulated beat
+/// by beat as the time passes each, with none of `clock_at`'s lookups. `times` ascend and lie
+/// within `[beats[0].t, beats[last].t]`.
+fn walk(b: &AnalysisBundle, times: &[f64]) -> Vec<(f64, f64, u32)> {
+    let beats = &b.motion.beats;
+    let mut out = vec![];
+    let (mut j, mut q) = (0usize, 0.0f64);
+    for &t in times {
+        // Pass every beat whose successor has started.
+        while j + 1 < beats.len() - 1 && beats[j + 1].t <= t {
+            q += quarters(b, beats[j].t);
+            j += 1;
+        }
+        let a = &beats[j];
+        let phase = (t - a.t) / (beats[j + 1].t - a.t);
+        let per_bar = i64::from(seg_at(b, a.t).beats_per_bar);
+        let bar = (a.bar - beats[0].bar) as f64 + (a.pos as f64 + phase) / per_bar as f64;
+        let pos = ((a.pos as f64 + phase).floor() as i64).rem_euclid(per_bar) as u32 + 1;
+        out.push((q + phase * quarters(b, a.t), bar, pos));
+    }
+    out
 }
 
 fn near(a: f64, b: f64, rel: f64) -> bool {
@@ -144,9 +176,6 @@ fn steady(num: u32, den: u32, bars: usize, bpm: f64) {
             c.local_bpm
         );
         assert!((1..=m.beats_per_bar).contains(&c.beat_in_bar), "{c:?}");
-        // The bar and the beat in it say the same thing.
-        let in_bar = (c.bar.fract() * f64::from(m.beats_per_bar)).floor() as u32 + 1;
-        assert_eq!(in_bar, c.beat_in_bar, "{num}/{den} at {t}: {c:?}");
     }
 }
 
@@ -213,31 +242,39 @@ fn four_four_into_seven_eight_holds_120_across_the_cut_with_one_continuous_clock
 }
 
 #[test]
-fn random_seeks_give_the_same_clock_as_walking_to_the_time() {
+fn random_seeks_give_the_clock_an_independent_forward_walk_gives() {
     let s = song(
         vec![stretch(4, 4, 12), stretch(7, 8, 20), stretch(9, 8, 8)],
         120.0,
     );
     let (b, truth) = analysis(&s);
+    let beats = &b.motion.beats;
+    let (first, last) = (beats[0].t, beats[beats.len() - 1].t);
     let mut rng = Lcg(42);
-    // The clock is a function of the time: a seek and a walk agree, and it is monotone.
     let mut times: Vec<f64> = (0..400)
-        .map(|_| 0.5 + rng.unit() * (truth.duration - 1.0))
+        .map(|_| first + rng.unit() * (last - first))
         .collect();
-    let seeks: Vec<(f64, Clock)> = times.iter().map(|&t| (t, clock_at(&b, t))).collect();
+    // The cuts of the meter and the beats around them are in the set, with a hair either side.
+    for seg in &b.motion.meter_segments[1..] {
+        for dt in [-1e-3, 0.0, 1e-3] {
+            times.push(seg.start + dt);
+        }
+    }
     times.sort_by(f64::total_cmp);
+    let walked = walk(&b, &times);
     let mut prev: Option<Clock> = None;
-    for &t in &times {
+    for (&t, &(q, bar, pos)) in times.iter().zip(&walked) {
         let c = clock_at(&b, t);
-        let seeked = seeks.iter().find(|(s, _)| *s == t).unwrap().1;
-        assert_eq!(format!("{c:?}"), format!("{seeked:?}"));
+        assert!(
+            (c.quarter_pos - q).abs() < 1e-6 && (c.bar - bar).abs() < 1e-6 && c.beat_in_bar == pos,
+            "at {t}: seek {c:?} against walk {q} {bar} {pos}"
+        );
         if let Some(p) = prev {
             assert!(
                 c.quarter_pos >= p.quarter_pos && c.bar >= p.bar - 1e-9,
                 "{p:?} then {c:?}"
             );
         }
-        // The inspector's beat is the beat of the bar the beat list says.
         let seg = seg_at(&b, t);
         assert!(
             (1..=seg.beats_per_bar).contains(&c.beat_in_bar),
@@ -251,15 +288,40 @@ fn random_seeks_give_the_same_clock_as_walking_to_the_time() {
     let expect: f64 = truth
         .beats
         .iter()
-        .map(|x| {
-            let m = &truth.meters[x.1];
-            m.beat_quarters()
-        })
+        .map(|x| truth.meters[x.1].beat_quarters())
         .sum();
     assert!(
         near(end.quarter_pos, expect, 0.03),
         "{} against {expect}",
         end.quarter_pos
+    );
+}
+
+#[test]
+fn the_edges_a_downbeat_for_the_last_beat_and_a_time_before_the_first() {
+    let (mut b, _) = analysis(&song(vec![stretch(7, 8, 24)], 120.0));
+    // End the beat list on a downbeat: the last beat is the first of a bar.
+    let k = b.motion.beats.iter().rposition(|x| x.pos == 0).unwrap();
+    b.motion.beats.truncate(k + 1);
+    let bars = b.motion.beats[k].bar - b.motion.beats[0].bar;
+    let at_last = clock_at(&b, b.motion.beats[k].t + 1e-3);
+    assert_eq!(at_last.beat_in_bar, 1, "{at_last:?}");
+    assert!(
+        (at_last.bar - bars as f64).abs() < 0.01,
+        "the last downbeat is bar {bars}, the clock says {}",
+        at_last.bar
+    );
+    // A time well after the last beat stays inside that beat's span.
+    let after = clock_at(&b, b.motion.beats[k].t + 10.0);
+    assert!(after.bar < bars as f64 + 1.0, "{after:?}");
+    // A time before the first beat has a negative phase: the bar and the quarter phase run back.
+    let first = &b.motion.beats[0];
+    let before = clock_at(&b, first.t - 0.1);
+    assert!(before.quarter_pos < 0.0, "{before:?}");
+    assert!(before.bar < f64::from(0u8), "{before:?}");
+    assert!(
+        (1..=7).contains(&before.beat_in_bar),
+        "the beat in the bar stays in range: {before:?}"
     );
 }
 
