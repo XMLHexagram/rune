@@ -20,7 +20,7 @@ use std::path::Path;
 use chart_analyzer::Params;
 
 /// The files whose constants the ledger covers.
-const SOURCES: [&str; 14] = [
+const SOURCES: [&str; 15] = [
     "back.rs",
     "drum.rs",
     "tempo.rs",
@@ -35,6 +35,7 @@ const SOURCES: [&str; 14] = [
     "curves.rs",
     "operators.rs",
     "bundle.rs",
+    "meter.rs",
 ];
 
 /// The longest value a row spells out.

@@ -1,0 +1,284 @@
+//! The offline check of the beat segments of an `AnalysisBundle` (`motion.meter_segments`) before
+//! the chart wire carries them (Phase 2b: `VERSION = 3`). `visualizer::chart::Chart` is still the
+//! version 2 layout, so this harness is the contract of `architecture-v3.md` section 3 written as
+//! a few small functions over the bundle, and the tests hold the bundle of E1's analysis to it:
+//!
+//! - the scene clock is the accumulated *quarter* phase: each beat adds its own length in quarter
+//!   notes (1 for a quarter-note beat, 1/2 for the eighth-note beat of 5/8 and 7/8, 3/2 for the
+//!   dotted-quarter beat of 6/8, 9/8 and 12/8), so a steady 7/8 at 120 quarter notes a minute runs
+//!   at 2 quarters a second and never fights four eighth-note ticks;
+//! - the tempo around a time is the sum of the quarter notes of the beats around it over the time
+//!   they took: 120 across 4/4 into 7/8, in 9/8 and in 12/8;
+//! - the bar and the readout of the beat in it are the segment's own grid: `Beat.bar` and
+//!   `Beat.pos` over the beats per bar of the segment the beat is in.
+//!
+//! The version 2 `Chart::at`, which counts every beat as a quarter note and divides by one
+//! `beats_per_bar`, is run on the same songs to show what the contract fixes.
+
+#[path = "../../chart-analyzer/tests/support/odd_meter_synth.rs"]
+mod synth;
+
+use chart_analyzer::Params;
+use chart_analyzer::back::back_bundle_with;
+use chart_analyzer::bundle::{AnalysisBundle, MeterSegment};
+use chart_analyzer::front::front_with;
+use synth::*;
+use visualizer::Chart;
+
+fn analysis(s: &Song) -> (AnalysisBundle, Truth) {
+    let (pcm, truth) = render(s);
+    let p = Params {
+        enable_odd_meter: true,
+        ..Params::default()
+    };
+    let b = back_bundle_with(&front_with(&pcm, &p), None, &p);
+    b.validate().expect("a valid bundle");
+    (b, truth)
+}
+
+/// The segment that owns time `t` (half open `[start, end)`, the last one closed).
+fn seg_at(b: &AnalysisBundle, t: f64) -> &MeterSegment {
+    let segs = &b.motion.meter_segments;
+    segs.iter().rev().find(|s| s.start <= t).unwrap_or(&segs[0])
+}
+
+fn seg_beats_per_bar(b: &AnalysisBundle, t: f64) -> f64 {
+    f64::from(seg_at(b, t).beats_per_bar)
+}
+
+/// Quarter notes in the beat that starts at `t`.
+fn quarters(b: &AnalysisBundle, t: f64) -> f64 {
+    let s = seg_at(b, t);
+    f64::from(s.beat_quarter_num) / f64::from(s.beat_quarter_den)
+}
+
+/// What the scene clock and the readouts say at one moment.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    /// Quarter notes since the first beat, the phase within the beat as the fraction.
+    quarter_pos: f64,
+    /// Bars since the bar of the first beat, the phase within the bar as the fraction.
+    bar: f64,
+    /// The beat of the bar for an inspector, from 1.
+    beat_in_bar: u32,
+    /// Quarter notes a minute over up to 8 beats around now.
+    local_bpm: f64,
+}
+
+/// The clock of the bundle at `t`: the contract.
+fn clock_at(b: &AnalysisBundle, t: f64) -> Clock {
+    let beats = &b.motion.beats;
+    assert!(beats.len() >= 2);
+    // The beat at or before `t`, or the first one; the next one bounds the phase.
+    let i = beats
+        .partition_point(|x| x.t <= t)
+        .saturating_sub(1)
+        .min(beats.len() - 2);
+    let (a, next) = (&beats[i], &beats[i + 1]);
+    let phase = (t - a.t) / (next.t - a.t).max(1e-3);
+    let q_before: f64 = beats[..i].iter().map(|x| quarters(b, x.t)).sum();
+    let quarter_pos = q_before + phase * quarters(b, a.t);
+    let per_bar = seg_beats_per_bar(b, a.t);
+    let bar = (a.bar - beats[0].bar) as f64 + (a.pos as f64 + phase) / per_bar;
+    let (lo, hi) = (i.saturating_sub(4), (i + 4).min(beats.len() - 1));
+    let q_span: f64 = beats[lo..hi].iter().map(|x| quarters(b, x.t)).sum();
+    let local_bpm = 60.0 * q_span / (beats[hi].t - beats[lo].t).max(1e-3);
+    let beat_in_bar = (a.pos as f64 + phase).floor() as u32 + 1;
+    Clock {
+        quarter_pos,
+        bar,
+        beat_in_bar,
+        local_bpm,
+    }
+}
+
+fn near(a: f64, b: f64, rel: f64) -> bool {
+    (a - b).abs() <= rel * b.abs()
+}
+
+/// A small generator, so that the seeks are the same every run.
+struct Lcg(u64);
+impl Lcg {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Steady songs: the scene clock runs at the quarter-note tempo, the bar at one bar per
+/// `bar_quarters`, the beat in the bar counts 1 to the segment's beats, the tempo is `bpm`.
+fn steady(num: u32, den: u32, bars: usize, bpm: f64) {
+    let m = meter(num, den);
+    let (b, truth) = analysis(&song(vec![stretch(num, den, bars)], bpm));
+    assert_eq!(b.motion.meter_segments.len(), 1, "{num}/{den}");
+    let seg = &b.motion.meter_segments[0];
+    assert_eq!(
+        (seg.numerator, seg.denominator, seg.beats_per_bar),
+        (num, den, m.beats_per_bar)
+    );
+    let (t0, t1) = (4.0, truth.duration - 4.0);
+    let (c0, c1) = (clock_at(&b, t0), clock_at(&b, t1));
+    // Quarter phase: bpm / 60 quarters a second.
+    let rate = (c1.quarter_pos - c0.quarter_pos) / (t1 - t0);
+    assert!(
+        near(rate, bpm / 60.0, 0.01),
+        "{num}/{den}: {rate} quarters a second"
+    );
+    // Bars: one per `bar_quarters` quarters.
+    let bar_rate = (c1.bar - c0.bar) / (t1 - t0);
+    assert!(
+        near(bar_rate, bpm / 60.0 / m.bar_quarters(), 0.01),
+        "{num}/{den}: {bar_rate} bars a second"
+    );
+    // The tempo everywhere inside the song.
+    let mut rng = Lcg(1);
+    for _ in 0..300 {
+        let t = 3.0 + rng.unit() * (truth.duration - 6.0);
+        let c = clock_at(&b, t);
+        assert!(
+            near(c.local_bpm, bpm, 0.02),
+            "{num}/{den} at {t}: {}",
+            c.local_bpm
+        );
+        assert!((1..=m.beats_per_bar).contains(&c.beat_in_bar), "{c:?}");
+        // The bar and the beat in it say the same thing.
+        let in_bar = (c.bar.fract() * f64::from(m.beats_per_bar)).floor() as u32 + 1;
+        assert_eq!(in_bar, c.beat_in_bar, "{num}/{den} at {t}: {c:?}");
+    }
+}
+
+#[test]
+fn a_steady_seven_eight_runs_at_two_quarters_a_second_and_seven_beats_a_bar() {
+    steady(7, 8, 24, 120.0);
+}
+
+#[test]
+fn a_steady_nine_eight_and_twelve_eight_count_the_dotted_quarter_as_three_halves() {
+    steady(9, 8, 20, 120.0);
+    steady(12, 8, 14, 120.0);
+}
+
+#[test]
+fn a_steady_five_four_seven_four_and_five_eight_hold_their_bars() {
+    steady(5, 4, 20, 120.0);
+    steady(7, 4, 14, 100.0);
+    steady(5, 8, 32, 120.0);
+}
+
+#[test]
+fn four_four_into_seven_eight_holds_120_across_the_cut_with_one_continuous_clock() {
+    let s = song(vec![stretch(4, 4, 16), stretch(7, 8, 24)], 120.0);
+    let (b, truth) = analysis(&s);
+    assert_eq!(b.motion.meter_segments.len(), 2);
+    let cut = b.motion.meter_segments[1].start;
+    assert!((cut - truth.starts[1]).abs() < 0.1);
+    // The tempo before, across and after the cut.
+    for dt in [-6.0, -3.0, -1.0, -0.2, 0.0, 0.2, 1.0, 3.0, 6.0] {
+        let c = clock_at(&b, cut + dt);
+        assert!(
+            near(c.local_bpm, 120.0, 0.02),
+            "{dt} s from the cut: {}",
+            c.local_bpm
+        );
+    }
+    // The quarter clock never goes back and never jumps: it moves 2 quarters a second all through.
+    let mut prev = clock_at(&b, 1.0);
+    let mut t = 1.0;
+    while t < truth.duration - 1.0 {
+        t += 0.05;
+        let c = clock_at(&b, t);
+        let step = (c.quarter_pos - prev.quarter_pos) / 0.05;
+        assert!(
+            step > 0.0 && near(step, 2.0, 0.35),
+            "at {t}: {step} quarters a second"
+        );
+        assert!(c.bar >= prev.bar - 1e-9, "the bar went back at {t}");
+        prev = c;
+    }
+    // At the cut the bar is a whole number and the beat in it is 1: it is a downbeat.
+    let c = clock_at(&b, cut);
+    assert!(
+        (c.bar - c.bar.round()).abs() < 1e-9 && c.beat_in_bar == 1,
+        "{c:?}"
+    );
+    // Before the cut the bar has 4 beats, after it 7.
+    assert!((1..=4).contains(&clock_at(&b, cut - 0.3).beat_in_bar));
+    let after: Vec<u32> = (0..40)
+        .map(|i| clock_at(&b, cut + 0.01 + f64::from(i) * 0.1).beat_in_bar)
+        .collect();
+    assert_eq!(*after.iter().max().unwrap(), 7, "{after:?}");
+}
+
+#[test]
+fn random_seeks_give_the_same_clock_as_walking_to_the_time() {
+    let s = song(
+        vec![stretch(4, 4, 12), stretch(7, 8, 20), stretch(9, 8, 8)],
+        120.0,
+    );
+    let (b, truth) = analysis(&s);
+    let mut rng = Lcg(42);
+    // The clock is a function of the time: a seek and a walk agree, and it is monotone.
+    let mut times: Vec<f64> = (0..400)
+        .map(|_| 0.5 + rng.unit() * (truth.duration - 1.0))
+        .collect();
+    let seeks: Vec<(f64, Clock)> = times.iter().map(|&t| (t, clock_at(&b, t))).collect();
+    times.sort_by(f64::total_cmp);
+    let mut prev: Option<Clock> = None;
+    for &t in &times {
+        let c = clock_at(&b, t);
+        let seeked = seeks.iter().find(|(s, _)| *s == t).unwrap().1;
+        assert_eq!(format!("{c:?}"), format!("{seeked:?}"));
+        if let Some(p) = prev {
+            assert!(
+                c.quarter_pos >= p.quarter_pos && c.bar >= p.bar - 1e-9,
+                "{p:?} then {c:?}"
+            );
+        }
+        // The inspector's beat is the beat of the bar the beat list says.
+        let seg = seg_at(&b, t);
+        assert!(
+            (1..=seg.beats_per_bar).contains(&c.beat_in_bar),
+            "{t}: {c:?}"
+        );
+        prev = Some(c);
+    }
+    // The whole song's accumulated quarter notes are the beats' quarter notes (one per beat in
+    // 4/4, a half in 7/8, three halves in 9/8).
+    let end = clock_at(&b, truth.duration - 0.01);
+    let expect: f64 = truth
+        .beats
+        .iter()
+        .map(|x| {
+            let m = &truth.meters[x.1];
+            m.beat_quarters()
+        })
+        .sum();
+    assert!(
+        near(end.quarter_pos, expect, 0.03),
+        "{} against {expect}",
+        end.quarter_pos
+    );
+}
+
+#[test]
+fn the_version_2_chart_reads_an_eighth_note_pulse_as_a_quarter_note_one() {
+    // What the contract fixes: `Chart::at` counts every beat as a quarter note, so 7/8 at 120
+    // quarter notes a minute reads 240 beats a minute there.
+    let (b, truth) = analysis(&song(vec![stretch(7, 8, 24)], 120.0));
+    let v2 = Chart::from_analysis(b.to_chart());
+    let state = v2.at(truth.duration / 2.0);
+    assert!(
+        near(state.bpm, 240.0, 0.02),
+        "version 2 reads {}",
+        state.bpm
+    );
+    let c = clock_at(&b, truth.duration / 2.0);
+    assert!(
+        near(c.local_bpm, 120.0, 0.02),
+        "the contract reads {}",
+        c.local_bpm
+    );
+}

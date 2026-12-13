@@ -5,7 +5,7 @@ work (plan-v4, TASK-4.39). The code is unchanged in behaviour: `Params::default(
 bit for bit, and the tunable ones can be injected (`analyze_with`, `back_with`, `front_with`).
 
 `tests/ledger.rs` checks that every `const` in `back.rs`, `tempo.rs`, `sections.rs`, `streams.rs`,
-`front.rs`, `ndimage.rs`, `decode.rs`, `pulse.rs`, `loudness.rs`, `curves.rs`, `operators.rs` and `bundle.rs`, and every field of `Params` has exactly one row here, that no
+`front.rs`, `ndimage.rs`, `decode.rs`, `pulse.rs`, `loudness.rs`, `curves.rs`, `operators.rs`, `bundle.rs` and `meter.rs`, and every field of `Params` has exactly one row here, that no
 row names something that is gone, that the `file:line` of a row is the line that declares it, that the
 value cell is the code's (the right-hand side of a constant, `{:?}` of the default for a field), and
 that the class is one of A, B, C, D, E or none. Rows of the inline table are not checked.
@@ -110,6 +110,20 @@ the tuning history is TASK-4.7 (read only); both are in the outer repository.
 | `SCHEMA_VERSION` | `bundle.rs:31` | `1` | version each block starts at | C | derivation: as `CONTAINER_VERSION`, one per block, changed alone when its block's layout does | Phase 1. |
 | `BUNDLE_ANALYZER` | `bundle.rs:33` | `"rune-3"` | the name a bundle carries | C | derivation: an identifier (the chart's `ANALYZER` stays `"rune-2"`, its wire format is unchanged) | Phase 1. |
 | `DEFAULT_DENOMINATOR` | `bundle.rs:35` | `4` | a beat is a quarter note | C | derivation: `Meter` has always counted its beats in quarter notes, and a tempo in bpm is quarter notes per minute | Phase 1. What a meter written without a denominator reads as. |
+| `MIN_LAG_BEATS` | `meter.rs:35` | `2.0` | least bar, in beats, searched | C | derivation: the shortest bar of the catalog (2/4) has 2 beats | Phase 2a. |
+| `MAX_LAG_BEATS` | `meter.rs:37` | `7.0` | greatest bar, in beats | C | derivation: the longest bar of the catalog (7/4) has 7 beats | Phase 2a. |
+| `MIN_LAG_S` | `meter.rs:39` | `0.45` | least lag searched (s) | C | derivation: 2 beats at `max_bpm` 220 is 0.545 s; a margin below it so that the shortest bar at the fastest tempo is inside | Phase 2a. |
+| `MAX_LAG_S` | `meter.rs:41` | `5.5` | least greatest lag (s) | C | derivation: 7 beats at 76 bpm = 5.53 s, the 7/4 bar at the slow end of the tempo range | Phase 2a. |
+| `WINDOW_LAGS` | `meter.rs:44` | `3.0` | autocorrelation window in greatest lags | C | derivation: at the greatest lag the two copies overlap over 2/3 of the window | Phase 2a. |
+| `WINDOW_MIN_S` | `meter.rs:46` | `16.0` | shortest autocorrelation window (s) | C | derivation: 3 x 5.33 s, `WINDOW_LAGS` times a 7/4 bar at 79 bpm; keeps the window of a song with short beats long enough for 4 bars of the longest | Phase 2a. |
+| `WINDOW_MAX_S` | `meter.rs:47` | `28.0` | longest autocorrelation window (s) | C | derivation: 4 bars of 7/4 at 60 bpm; a longer window would average over a change of meter | Phase 2a. |
+| `WINDOW_STEP_SHARE` | `meter.rs:49` | `0.25` | share of the window it steps by | C | derivation: a quarter, so that a window overlaps its neighbour by 3/4 | Phase 2a. |
+| `ACCENT_WINDOW_BEATS` | `meter.rs:51` | `32` | accent window (beats) | C | derivation: 8 bars of 4/4, 4.6 of 7/4: enough downbeats for a contrast of each catalog meter | Phase 2a. |
+| `ACCENT_STEP_BEATS` | `meter.rs:53` | `8` | accent window step (beats) | C | derivation: a quarter of `ACCENT_WINDOW_BEATS`, as `WINDOW_STEP_SHARE` | Phase 2a. |
+| `LAG_SLACK_FRAMES` | `meter.rs:56` | `2` | fine frames either side of a lag looked at for a peak | C | derivation: 20 ms, the beat-tracking tolerance scale of the metrics (one frame is 10 ms) | Phase 2a. |
+| `LAG_SLACK_SHARE` | `meter.rs:57` | `0.02` | share of a lag looked at either side of it | C | derivation: half of the 4 % of Gouyon et al. tempo accuracy (Acc1 tolerance) | Phase 2a. |
+| `CUT_RADIUS_BEATS` | `meter.rs:60` | `16` | beats either side of a window change a cut of meter is searched | C | derivation: half of `ACCENT_WINDOW_BEATS` | Phase 2a. |
+| `CATALOG` | `meter.rs:97` | `(long)` | the meters tried (time signature, beats, eighths to a bar) | C | derivation: 2/4, 3/4, 4/4, 5/4, 7/4 (beat 1/1), 5/8, 7/8 (beat 1/2), 9/8, 12/8 (beat 3/2): the meters the task asks for | Phase 2a. Nine rows of a table, not a tuning number. |
 
 ## `Params` fields (tunable)
 
@@ -220,6 +234,13 @@ One row per field of `Params` in `params.rs`; "Was" names the constant (or liter
 | `Params::anticipation_window_s` | `params.rs:226` | `2.0` | 2.0 s; 40 coarse frames | E (pending Phase 4 hand test) | editorial: about one bar of 4/4 at 120 bpm (4 x 0.5 s), the owner's to tune by eye on the scenes; no fit behind it | Phase 1. How long before a section boundary the anticipation curve rises. Neither `to_chart()` nor the visualizer reads `CurvesBlock::anticipation` yet: before Phase 4 wires it in, the owner confirms this number (and the two thresholds) by hand on the scenes. |
 | `Params::anticipation_min_rise` | `params.rs:230` | `0.25` | 0.25 of the 0 to 1 section energy | E (pending Phase 4 hand test) | editorial: a quarter of the energy scale, the owner's to tune by eye on the scenes | Phase 1. A boundary is announced when the next section's energy is this much above the current one's. Neither `to_chart()` nor the visualizer reads the anticipation yet; the owner confirms it by hand before Phase 4 wires it in. |
 | `Params::anticipation_high_energy` | `params.rs:231` | `0.75` | 0.75 of the 0 to 1 section energy | E (pending Phase 4 hand test) | editorial: three quarters of the energy scale | Phase 1. A section that repeats an earlier one and is at least this loud is announced even without a rise (a chorus coming back). |
+| `Params::enable_odd_meter` | `params.rs:237` | `false` | the meter search of `meter.rs` runs | C | derivation: a switch; off is the baseline to the byte (`v1_frozen` fixes it) | Phase 2a. Opt-in. |
+| `Params::odd_support_ratio` | `params.rs:240` | `0.85` | share of the strongest autocorrelation peak a meter's bar lag needs | D | `chart-analyzer/E1-PHASE2A.md`, dev sweep 0.6 / 0.85: at 0.6 a Ballroom track is moved wrongly (downbeat F -0.24); 0.85 is clean | Phase 2a. |
+| `Params::odd_margin` | `params.rs:244` | `1.0` | accent contrast an odd meter must win by, per 8 eighths of bar | D | `chart-analyzer/E1-PHASE2A.md`, dev sweep 0.2 / 0.5 / 1.0: 0.2 gives 7 false odd meters on Ballroom/GTZAN; 0.5 and 1.0 give 0 | Phase 2a. |
+| `Params::odd_min_contrast` | `params.rs:247` | `2.0` | least accent contrast of an odd meter (z-scored accents) | D | `chart-analyzer/E1-PHASE2A.md`, dev sweep 0 / 1 / 2 / 3: 0 and 1 let a weak 3/2 move 3 GTZAN tracks to a wrong tempo; 2 and 3 are the same | Phase 2a. |
+| `Params::odd_switch_penalty` | `params.rs:249` | `1.0` | price of a change of meter between two windows | D | `chart-analyzer/E1-PHASE2A.md`, dev sweep 0.5 / 1.0 / 2.0: flat on dev (0 false); 1.0 kept for the synthetic change-of-meter songs | Phase 2a. Dev has no change of meter; the synthetic matrix is the other half of the evidence. |
+| `Params::odd_triplet_acf_ratio` | `params.rs:252` | `0.3` | share of the beat's autocorrelation the peak at 2/3 of a beat needs to try a tempo 3/2 as fast | D | `chart-analyzer/E1-PHASE2A.md`, dev sweep 0.15 / 0.3 / 0.5: 0.15 moves GTZAN tracks wrongly (Acc1 -4); 0.5 loses the corpus repair | Phase 2a. |
+| `Params::odd_triplet_margin` | `params.rs:255` | `0.3` | how much better the fast pulse must fit (mean score per window) | D | `chart-analyzer/E1-PHASE2A.md`, dev sweep 0 / 0.3 / 0.6: 0 moves 20 tracks (GTZAN Acc1 -7); 0.6 loses the corpus repair | Phase 2a. |
 
 ## Inline literals
 

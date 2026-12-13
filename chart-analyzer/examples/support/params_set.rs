@@ -37,6 +37,16 @@ impl Parse for f64 {
     }
 }
 
+impl Parse for bool {
+    fn parse(v: &str) -> Result<Self> {
+        match v.trim() {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            other => bail!("{other:?} is not true or false"),
+        }
+    }
+}
+
 impl Parse for f32 {
     fn parse(v: &str) -> Result<Self> {
         Ok(exactly::<1>(v)?[0] as f32)
@@ -230,6 +240,13 @@ fields! {
     anticipation_window_s: f64,
     anticipation_min_rise: f64,
     anticipation_high_energy: f64,
+    enable_odd_meter: bool,
+    odd_support_ratio: f64,
+    odd_margin: f64,
+    odd_min_contrast: f64,
+    odd_switch_penalty: f64,
+    odd_triplet_acf_ratio: f64,
+    odd_triplet_margin: f64,
 }
 
 /// `name=value` split at the first `=`.

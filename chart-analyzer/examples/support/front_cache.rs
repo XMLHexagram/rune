@@ -119,7 +119,7 @@ pub fn cache_key(p: &Params) -> u64 {
     fnv1a(text.as_bytes())
 }
 
-const MAGIC: &[u8; 8] = b"RFRONT02";
+const MAGIC: &[u8; 8] = b"RFRONT03";
 
 fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -457,6 +457,12 @@ mod tests {
         // Another key, a cut file and a file with extra bytes are errors.
         assert!(decode(&encode(&front, key), key ^ 1).is_err());
         let bytes = encode(&front, key);
+        // RFRONT03: Phase 1's `is_flat` changed the `dominant_pitch` of constant frames, so a
+        // cache of RFRONT02 holds frames this analysis would not make, and is refused.
+        assert_eq!(&bytes[..8], b"RFRONT03");
+        let mut old = bytes.clone();
+        old[..8].copy_from_slice(b"RFRONT02");
+        assert!(decode(&old, key).is_err());
         assert!(decode(&bytes[..bytes.len() - 3], key).is_err());
         let mut longer = bytes.clone();
         longer.push(0);

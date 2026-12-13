@@ -142,6 +142,9 @@ pub struct Rhythm {
     pub beats: Vec<Beat>,
     /// What decided the tempo's octave; `None` for a song too short for a tempo.
     pub octave: Option<OctaveEvidence>,
+    /// The meter search's result (`Params::enable_odd_meter`, see `meter`): when it is there, `beats`,
+    /// `beats_t`, `meter` and `tempo.bpm` above are its own.
+    pub odd: Option<crate::meter::Plan>,
 }
 
 /// The loudness curve of the first `nc` coarse frames, 0 to 1 against the song's own range. A
@@ -195,7 +198,7 @@ pub fn find_beats(odf: &[f64], km: &[f64], period: &[f64], params: &Params) -> V
 
 /// The onset strength with kick and snare added: they sit on the beat more than hats do, so
 /// they also steer where the beats go.
-fn period_steered(odf: &[f64], km: &[f64]) -> Vec<f64> {
+pub(crate) fn period_steered(odf: &[f64], km: &[f64]) -> Vec<f64> {
     let s = std(km) + EPS;
     odf.iter().zip(km).map(|(o, k)| o + k / s).collect()
 }
@@ -396,6 +399,7 @@ pub fn rhythm_with_beat_odf(
         },
         beats: vec![],
         octave: None,
+        odd: None,
     };
     // How fast it sounds is a curve of its own, so it is there for a song too short for a tempo.
     let fl = feel(&f.flux[..nf], params);
@@ -497,6 +501,16 @@ pub fn rhythm_with_beat_odf(
             r.conf_w = fast_conf;
         }
     }
+    if params.enable_odd_meter
+        && r.tempo.bpm > 0.0
+        && let Some(plan) = crate::meter::plan(f, nc, &r, params)
+    {
+        r.beats_t = plan.beats_t.clone();
+        r.beats = plan.beats.clone();
+        r.meter = plan.meter.clone();
+        r.tempo.bpm = plan.bpm;
+        r.odd = Some(plan);
+    }
     r
 }
 
@@ -586,13 +600,13 @@ pub fn back_with(f: &Front, samples: Option<usize>, params: &Params) -> Chart {
 /// features the chart does not carry.
 pub fn back_bundle_with(f: &Front, samples: Option<usize>, params: &Params) -> AnalysisBundle {
     let nc = cut(f, samples).2;
-    let (chart, _, octave) = back_impl(f, samples, params);
-    bundle::from_chart(chart, octave.as_ref(), f, nc, params)
+    let (chart, _, octave, odd) = back_impl(f, samples, params);
+    bundle::from_chart(chart, octave.as_ref(), odd.as_ref(), f, nc, params)
 }
 
 /// [`back_with`] and the [`Diagnostics`] of the analysis; the chart is the same one, to the byte.
 pub fn back_with_diag(f: &Front, samples: Option<usize>, params: &Params) -> (Chart, Diagnostics) {
-    let (chart, nf, octave) = back_impl(f, samples, params);
+    let (chart, nf, octave, _) = back_impl(f, samples, params);
     let diag = diagnostics(f, nf, &chart, octave, params);
     (chart, diag)
 }
@@ -602,7 +616,12 @@ fn back_impl(
     f: &Front,
     samples: Option<usize>,
     params: &Params,
-) -> (Chart, usize, Option<OctaveEvidence>) {
+) -> (
+    Chart,
+    usize,
+    Option<OctaveEvidence>,
+    Option<crate::meter::Plan>,
+) {
     let (samples, nf, nc) = cut(f, samples);
     let duration = samples as f64 / SR as f64;
     let r = rhythm(f, nf, nc, params);
@@ -714,7 +733,7 @@ fn back_impl(
         )),
     };
     chart.lra = round_to(crate::loudness::loudness_range(&short_term), 2);
-    (chart, nf, r.octave)
+    (chart, nf, r.octave, r.odd)
 }
 
 #[cfg(test)]

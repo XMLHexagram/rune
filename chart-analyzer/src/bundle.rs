@@ -269,6 +269,7 @@ fn band_energy<const N: usize>(frames: &[[f32; N]]) -> [f64; N] {
 pub(crate) fn from_chart(
     chart: Chart,
     octave: Option<&OctaveEvidence>,
+    odd: Option<&crate::meter::Plan>,
     f: &Front,
     nc: usize,
     params: &Params,
@@ -293,16 +294,27 @@ pub(crate) fn from_chart(
     let dominant = &f.dominant_pitch[..nc];
     let stats = section_stats(&sections, &curves);
     let anticipation = anticipation(&sections, nc, params);
-    let meter_segments = vec![MeterSegment {
-        start: 0.0,
-        end: duration,
-        numerator: meter.beats_per_bar,
-        denominator: DEFAULT_DENOMINATOR,
-        beats_per_bar: meter.beats_per_bar,
-        beat_quarter_num: 1,
-        beat_quarter_den: 1,
-        confidence: meter.confidence,
-    }];
+    let meter_segments = match odd {
+        // The meter search's own segments, the last one running to the end of the song.
+        Some(plan) => {
+            let mut segments = plan.segments.clone();
+            if let Some(last) = segments.last_mut() {
+                last.end = duration;
+            }
+            segments
+        }
+        None => vec![MeterSegment {
+            start: 0.0,
+            end: duration,
+            numerator: meter.beats_per_bar,
+            denominator: DEFAULT_DENOMINATOR,
+            beats_per_bar: meter.beats_per_bar,
+            beat_quarter_num: 1,
+            beat_quarter_den: 1,
+            confidence: meter.confidence,
+        }],
+    };
+    let denominator = odd.map_or(DEFAULT_DENOMINATOR, |p| p.denominator);
     AnalysisBundle {
         container_version: CONTAINER_VERSION,
         analyzer: BUNDLE_ANALYZER.to_string(),
@@ -319,7 +331,7 @@ pub(crate) fn from_chart(
             song_drum_weight: drum_weight,
             adjustments: TempoAdjustments {
                 halved_weak_drum: octave.is_some_and(|o| o.slow_taken),
-                scaled_3_over_2: false,
+                scaled_3_over_2: odd.is_some_and(|p| p.scaled_3_over_2),
                 doubled_fast_feel: octave.is_some_and(|o| o.feel_fast_fired),
                 prior_shifted: false,
             },
@@ -330,7 +342,7 @@ pub(crate) fn from_chart(
             beats,
             meter: BundleMeter {
                 beats_per_bar: meter.beats_per_bar,
-                denominator: DEFAULT_DENOMINATOR,
+                denominator,
                 confidence: meter.confidence,
             },
             meter_segments,

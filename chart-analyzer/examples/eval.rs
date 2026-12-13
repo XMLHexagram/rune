@@ -29,7 +29,8 @@
 //! regenerated. The analysis is the public API as it is: `analyze_file`.
 //!
 //! `--check-bundle` makes each track's `AnalysisBundle` (`back_bundle_with`) beside its chart, and
-//! puts in the row: `bundle_valid` (`validate()` is `Ok`), `bundle_chart_equal` (`to_chart()` is
+//! puts in the row: `meters` (the meter segments' time signatures, `+` between), `meter_segments`,
+//! `scaled_3_over_2`, `bundle_valid` (`validate()` is `Ok`), `bundle_chart_equal` (`to_chart()` is
 //! `back_with`'s chart, byte for byte but for `analysis_seconds`), `bundle_error` for what failed,
 //! and the frames `pitch_frames` (all), `pitch_passing` (not silent: they have a pitch when
 //! `pitch_inband_min_share` is 0) and `pitch_share_rejected` (of those, the ones that default's
@@ -322,6 +323,20 @@ fn check_bundle_row(
     let mut bundle = back::back_bundle_with(&front, None, params);
     let mut chart = back::back_with(&front, None, params);
     let valid = bundle.validate();
+    // What the meter search (`Params::enable_odd_meter`) made of the track: its meters in order, and
+    // whether it moved the tempo by 3/2.
+    let meters: Vec<String> = bundle
+        .motion
+        .meter_segments
+        .iter()
+        .map(|s| format!("{}/{}", s.numerator, s.denominator))
+        .collect();
+    row.insert("meters".into(), json!(meters.join("+")));
+    row.insert("meter_segments".into(), json!(meters.len()));
+    row.insert(
+        "scaled_3_over_2".into(),
+        json!(bundle.tempo.adjustments.scaled_3_over_2),
+    );
     row.insert("bundle_valid".into(), json!(valid.is_ok()));
     if let Err(e) = &valid {
         row.insert("bundle_error".into(), json!(e));

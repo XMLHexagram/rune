@@ -16,6 +16,7 @@ pub mod front;
 #[cfg(test)]
 mod front_whole;
 pub mod loudness;
+pub mod meter;
 pub mod ndimage;
 pub mod np;
 pub mod onset_diag;

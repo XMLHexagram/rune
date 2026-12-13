@@ -229,6 +229,30 @@ pub struct Params {
     /// `anticipation_high_energy`.
     pub anticipation_min_rise: f64,
     pub anticipation_high_energy: f64,
+
+    // ---- viz-arch phase 2a: E1, odd and changing meter (`meter.rs`), opt-in
+    /// Whether the meter search of `meter.rs` runs: the meters 2/4, 5/4, 7/4, 5/8, 7/8, 9/8 and 12/8
+    /// beside 3/4 and 4/4, a change of meter inside a song, a tempo a third too slow. Off, the analysis is
+    /// `back::rhythm`'s, to the byte.
+    pub enable_odd_meter: bool,
+    /// A meter that `back::rhythm` does not choose is a candidate in a stretch only where the
+    /// audio's autocorrelation at its bar's lag is at least this share of its strongest peak.
+    pub odd_support_ratio: f64,
+    /// How much better (in accent contrast) a meter that `back::rhythm` does not choose must fit
+    /// than the favourites 3/4 and 4/4, for a bar of 8 eighth notes; a longer bar pays more in
+    /// proportion, a shorter one less.
+    pub odd_margin: f64,
+    /// ... and its accent contrast must be at least this much (z-scored accents): a long bar fits
+    /// the noise of a short window better than the favourites do.
+    pub odd_min_contrast: f64,
+    /// The price (in accent contrast) of a change of meter between two windows.
+    pub odd_switch_penalty: f64,
+    /// A tempo 3/2 as fast is looked at only where the audio's autocorrelation at two thirds of
+    /// the beat is at least this share of that at the beat.
+    pub odd_triplet_acf_ratio: f64,
+    /// ... and it replaces the tempo when its meters fit the accents better by this much (the mean
+    /// per window of the score).
+    pub odd_triplet_margin: f64,
 }
 
 impl Default for Params {
@@ -343,6 +367,14 @@ impl Default for Params {
             anticipation_window_s: 2.0,
             anticipation_min_rise: 0.25,
             anticipation_high_energy: 0.75,
+
+            enable_odd_meter: false,
+            odd_support_ratio: 0.85,
+            odd_margin: 1.0,
+            odd_min_contrast: 2.0,
+            odd_switch_penalty: 1.0,
+            odd_triplet_acf_ratio: 0.3,
+            odd_triplet_margin: 0.3,
         }
     }
 }
@@ -472,6 +504,7 @@ impl Params {
             local_floor: 0.1,
             pitch_silence_db: -60.0,
             pitch_inband_min_share: 0.05,
+            enable_odd_meter: false,
             ..Params::default()
         }
     }
@@ -695,6 +728,29 @@ impl Params {
         positive(p.anticipation_window_s, "anticipation_window_s")?;
         fraction(p.anticipation_min_rise, "anticipation_min_rise")?;
         fraction(p.anticipation_high_energy, "anticipation_high_energy")?;
+        // viz-arch phase 2a
+        fraction(p.odd_support_ratio, "odd_support_ratio")?;
+        ensure(
+            p.odd_min_contrast.is_finite() && p.odd_min_contrast >= 0.0,
+            "odd_min_contrast",
+            "must be finite and not negative",
+        )?;
+        ensure(
+            p.odd_margin.is_finite() && p.odd_margin >= 0.0,
+            "odd_margin",
+            "must be finite and not negative",
+        )?;
+        ensure(
+            p.odd_switch_penalty.is_finite() && p.odd_switch_penalty >= 0.0,
+            "odd_switch_penalty",
+            "must be finite and not negative",
+        )?;
+        positive(p.odd_triplet_acf_ratio, "odd_triplet_acf_ratio")?;
+        ensure(
+            p.odd_triplet_margin.is_finite(),
+            "odd_triplet_margin",
+            "must be finite",
+        )?;
         Ok(())
     }
 }
