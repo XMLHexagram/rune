@@ -1089,7 +1089,17 @@ impl Evaluator {
             } => {
                 let unit = if *bars { music.meter.max(1.0) } else { 1.0 };
                 let every = env.num(*every).max(1e-6) * unit;
-                let t = (reading.value + env.num(*offset)).max(0.0) / every;
+                // The bars of a clock are counted by the song's own bars: with a chart, `clock /
+                // meter` goes wrong after a change of meter (the clock counts quarter notes, and
+                // a bar is no longer as long as the one the count started in). The clock is
+                // moved to where the bar says it is, in the quarter notes of this meter; with no
+                // chart that is where it is.
+                let value = if *bars && self.source_name == "clock" {
+                    reading.value + (music.bar_position() - music.clock / unit) * unit
+                } else {
+                    reading.value
+                };
+                let t = (value + env.num(*offset)).max(0.0) / every;
                 let counted = match ease {
                     Ease::None => t.floor(),
                     _ => ease.apply(t, power.map(|p| env.num(p))),
@@ -2318,6 +2328,57 @@ mod tests {
         assert!(
             error("source = \"clock\"\nhow = \"step\"\nwhen = { unit = \"year\" }")
                 .contains("no `when.unit`")
+        );
+    }
+
+    /// 4/4 for 8 bars (32 quarter notes), then 7/8: a bar is 3.5 quarter notes, so the bars of the
+    /// 7/8 start at 35.5, 39, ... and not where `clock / meter` (10.14 at 35.5) says.
+    #[test]
+    fn a_step_in_bars_follows_the_charts_bars_across_a_change_of_meter() {
+        let at = |clock: f32| {
+            if clock < 32.0 {
+                MusicValues {
+                    clock,
+                    bar: clock / 4.0,
+                    meter: 4.0,
+                    beats_per_bar: 4.0,
+                    has_chart: 1,
+                    ..a()
+                }
+            } else {
+                MusicValues {
+                    clock,
+                    bar: 8.0 + (clock - 32.0) / 3.5,
+                    meter: 3.5,
+                    beats_per_bar: 7.0,
+                    has_chart: 1,
+                    ..a()
+                }
+            }
+        };
+        let mut e = evaluator(
+            "source = \"clock\"\nhow = \"step\"\nease = \"none\"\nwhen = { every = 1, unit = \"bar\" }",
+        );
+        let frames: Vec<MusicValues> = [31.9, 32.1, 35.4, 35.6, 38.9, 39.1, 42.4, 42.6]
+            .map(at)
+            .to_vec();
+        // The 9th bar of the song starts at 35.5, the 10th at 39 and the 11th at 42.5.
+        assert_eq!(
+            run(&mut e, &frames),
+            [7.0, 8.0, 8.0, 9.0, 9.0, 10.0, 10.0, 11.0]
+        );
+        // Without a chart it is the clock in bars of the meter, as it was.
+        let mut e = evaluator(
+            "source = \"clock\"\nhow = \"step\"\nease = \"none\"\nwhen = { every = 1, unit = \"bar\" }",
+        );
+        let plain = |clock: f32| MusicValues {
+            clock,
+            meter: 3.5,
+            ..a()
+        };
+        assert_eq!(
+            run(&mut e, &[plain(3.4), plain(3.6), plain(7.1)]),
+            [0.0, 1.0, 2.0]
         );
     }
 

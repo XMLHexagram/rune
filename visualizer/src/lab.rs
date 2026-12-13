@@ -194,7 +194,7 @@ fn signal_kind(name: &str, event: bool) -> (ColumnKind, (f32, f32), &'static str
         return (ColumnKind::Event, (0.0, 4.0), "");
     }
     match name {
-        "clock" | "flow" | "bar" | "beat" => (ColumnKind::Phase, (0.0, 1.0), ""),
+        "clock" | "flow" | "bar" | "bar_clock" | "beat" => (ColumnKind::Phase, (0.0, 1.0), ""),
         "locked" => (ColumnKind::Bool, (0.0, 1.0), ""),
         "band_low" | "band_mid" | "band_high" => (ColumnKind::Number, (0.0, 2.0), ""),
         "tempo" | "beat_tempo" => (ColumnKind::Number, (60.0, 240.0), "bpm"),

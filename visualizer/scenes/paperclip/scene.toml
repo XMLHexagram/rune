@@ -211,9 +211,22 @@ label = "The brows' lift on an impact, fading"
 id = "lift_env"
 label = "A section that lifts the energy: brows and wide eyes, fading"
 
+# The bars the song has run (the bar of the chart, which holds across a change of meter), read raw
+# like the clock: its phase is where in the bar the dancers are, and `floor` which bar.
+[[input]]
+id = "bar_clock"
+label = "The bars run, with the phase in the bar"
+range = [-1000.0, 1000000.0]
+
 [[bind]]
 target = "clock"
 source = "clock"
+how = "follow"
+when = { clamp = false, to = [0.0, 1.0] }
+
+[[bind]]
+target = "bar_clock"
+source = "bar_clock"
 how = "follow"
 when = { clamp = false, to = [0.0, 1.0] }
 

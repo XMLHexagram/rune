@@ -322,7 +322,7 @@ Each source has a value and, if it is an event, a count of events this frame (th
 
 | Source | Kind | Means something at | |
 |---|---|---|---|
-| `tempo` `beat_tempo` `clock` `flow` `meter` `locked` | value | A B C | The tempo and clock signals |
+| `tempo` `beat_tempo` `clock` `flow` `meter` `bar_clock` `locked` | value | A B C | The tempo and clock signals; `bar_clock` is the bars the song has run (the chart's own bar, which holds across a change of meter, else `clock / meter`) |
 | `drive` `intensity` | value | A B C | The energy signals |
 | `section_level` | value | A B C | How high the section is in the song, 0 to 1: half its loudness, half its rank among the song's sections by time (without a chart, the slow energy and its rank among the last minutes). Every song has quiet and high parts; a loud one more high ones. The director's and the looks' tiers read it |
 | `audible` | value | A B C | How much is heard: the loudness against a usual one (`loudness / 0.25`, at most 1), so 1 while the music plays, falling with a fade-out and 0 in silence. Multiply a steady motion by it (`mul = "audible"`) so that it slows with the song's own fade and stops where nothing is heard; smooth it in the bind (`smooth`) as the motion needs |

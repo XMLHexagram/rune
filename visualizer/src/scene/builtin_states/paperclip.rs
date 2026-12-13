@@ -223,6 +223,7 @@ const IN_CUE_WEAK: usize = 11;
 const IN_SECTION: usize = 12;
 const IN_IMPACT_ENV: usize = 13;
 const IN_LIFT_ENV: usize = 14;
+const IN_BAR_CLOCK: usize = 15;
 
 // Params order from paperclip/scene.toml (Color expands to 3 floats):
 const PM_DANCE: usize = 0;
@@ -408,9 +409,8 @@ impl PaperclipState {
     fn pose_at(&self, ctx: &UpdateContext, late: f32, scale: f32) -> Pose {
         let mut p = Pose::default();
         let amp = self.amp * scale;
-        let b = inp(ctx, IN_CLOCK) - late;
         let meter = inp(ctx, IN_METER).max(1.0);
-        let bar = b / meter;
+        let bar = inp(ctx, IN_BAR_CLOCK) - late / meter;
         let n = bar.floor();
         let u = fract(bar);
         let mv = self.move_of(n);
@@ -484,9 +484,8 @@ impl PaperclipState {
         if face_lock > 0.5 {
             return v2(face_lock - 1.0, 1.0);
         }
-        let b = inp(ctx, IN_CLOCK) - late;
         let meter = inp(ctx, IN_METER).max(1.0);
-        let bar = b / meter;
+        let bar = inp(ctx, IN_BAR_CLOCK) - late / meter;
         let n = bar.floor();
         let mood = if bar < self.mood_bar {
             self.mood_prev
@@ -558,7 +557,7 @@ impl PaperclipState {
         if mood != self.mood {
             self.mood_prev = self.mood;
             self.mood = mood;
-            self.mood_bar = inp(ctx, IN_CLOCK) / inp(ctx, IN_METER).max(1.0);
+            self.mood_bar = inp(ctx, IN_BAR_CLOCK);
         }
     }
 
@@ -713,7 +712,6 @@ impl PaperclipState {
         let dt = ctx.dt();
         let t = ctx.frame.time;
         let meter = inp(ctx, IN_METER).max(1.0);
-        let clock = inp(ctx, IN_CLOCK);
 
         if ctx.frame.first {
             self.level = 0.5;
@@ -723,12 +721,12 @@ impl PaperclipState {
             self.rec_bar = [-1.0; 4];
             self.move_bar = -1000.0;
             self.move_gap = 1.0;
-            self.gate_last = (clock / meter).floor() - 1.0;
+            self.gate_last = inp(ctx, IN_BAR_CLOCK).floor() - 1.0;
             self.hit_last = -1000.0;
         }
 
         let bar_len = meter * Self::beat_len(ctx);
-        let now_bar = clock / meter;
+        let now_bar = inp(ctx, IN_BAR_CLOCK);
         if ctx.frame.first {
             self.bar_idx = now_bar.floor();
         }

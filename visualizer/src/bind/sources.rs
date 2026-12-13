@@ -166,6 +166,12 @@ pub static SOURCES: &[Source] = &[
         |m, _| value(m.meter),
     ),
     level_source(
+        "bar_clock",
+        ALL,
+        "The bars the song has run, the fraction the phase in the bar: the chart's own bar, which holds across a change of meter, else `clock` in bars.",
+        |m, _| value(m.bar_position()),
+    ),
+    level_source(
         "locked",
         ALL,
         "1 while the beat is followed, else 0.",

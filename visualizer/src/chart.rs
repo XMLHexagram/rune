@@ -492,7 +492,7 @@ impl Chart {
     /// what they lack. A prefix with another version is an error, and so is a chart whose meter
     /// segments cannot be used: the scenes divide by them.
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
-        let chart = if bytes.first() == Some(&MAGIC[0]) {
+        let (chart, legacy) = if bytes.first() == Some(&MAGIC[0]) {
             let body = bytes
                 .strip_prefix(&MAGIC)
                 .ok_or_else(|| anyhow::anyhow!("chart has a bad magic"))?;
@@ -500,13 +500,24 @@ impl Chart {
                 .split_first()
                 .ok_or_else(|| anyhow::anyhow!("chart has no version"))?;
             match version {
-                3 => decode_whole::<Self>(body)?,
-                2 => decode_whole::<ChartV2>(body)?.into(),
+                3 => (decode_whole::<Self>(body)?, false),
+                2 => (decode_whole::<ChartV2>(body)?.into(), true),
                 _ => anyhow::bail!("chart has unknown version {version}"),
             }
         } else {
-            decode_whole::<ChartV1>(bytes)?.into()
+            (decode_whole::<ChartV1>(bytes)?.into(), true)
         };
+        // A chart of version 1 or 2 has one meter, the beats to the bar it says; it must be a
+        // whole number of 2 to 7 (what the analyzer writes), and the one segment it reads as must
+        // fit its beats and sections, as the segments of version 3 do (decoding it checked those).
+        if legacy {
+            anyhow::ensure!(
+                chart.beats_per_bar.fract() == 0.0 && (2.0..=7.0).contains(&chart.beats_per_bar),
+                "chart has {} beats to the bar",
+                chart.beats_per_bar
+            );
+            chart.check_meter().map_err(anyhow::Error::msg)?;
+        }
         anyhow::ensure!(
             chart.beats_per_bar.is_finite(),
             "chart has a beats per bar that is not a number"
@@ -1868,12 +1879,31 @@ mod tests {
         });
         // The same, in the layout of version 2, which has no segments of its own to check but
         // the beats per bar: a division by a number that is not one is refused.
-        let mut v2: ChartV2 = decode_whole(&from_hex(V2_CHART)[MAGIC.len() + 1..]).unwrap();
-        v2.beats_per_bar = f64::NAN;
-        let mut bytes = MAGIC.to_vec();
-        bytes.push(2);
-        bytes.extend(bincode_serde::encode_to_vec(&v2, config::standard()).unwrap());
-        assert!(Chart::decode(&bytes).is_err());
+        let v2_with = |edit: &dyn Fn(&mut ChartV2)| {
+            let mut v2: ChartV2 = decode_whole(&from_hex(V2_CHART)[MAGIC.len() + 1..]).unwrap();
+            edit(&mut v2);
+            let mut bytes = MAGIC.to_vec();
+            bytes.push(2);
+            bytes.extend(bincode_serde::encode_to_vec(&v2, config::standard()).unwrap());
+            Chart::decode(&bytes)
+        };
+        assert!(v2_with(&|_| {}).is_ok());
+        for beats_per_bar in [f64::NAN, f64::INFINITY, 0.0, 1.0, 8.0, 3.5, -4.0] {
+            assert!(
+                v2_with(&|v2| v2.beats_per_bar = beats_per_bar).is_err(),
+                "{beats_per_bar} beats to the bar"
+            );
+        }
+        assert!(v2_with(&|v2| v2.beats[0].t = f64::NAN).is_err());
+        assert!(v2_with(&|v2| v2.beats[2].t = 0.1).is_err());
+        assert!(v2_with(&|v2| v2.beats[1].pos = 4).is_err());
+        assert!(v2_with(&|v2| v2.sections[1].end = f64::NAN).is_err());
+        // The same of a chart of version 1, whose layout is read only: its bytes with the first
+        // beat's time (the 8 bytes after the count) a number that is not one.
+        let mut v1 = from_hex(V1_CHART);
+        assert!(Chart::decode(&v1).is_ok());
+        v1[1..9].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(Chart::decode(&v1).is_err());
         // A song with nothing in it has a segment of no length, and is whole.
         let empty = Chart::from_analysis(chart_analyzer::Chart::empty(0.0));
         assert!(Chart::decode(&empty.encode().unwrap()).is_ok());

@@ -132,6 +132,17 @@ impl MusicValues {
         }
     }
 
+    /// The bars the song has run with the phase in the bar as the fraction (`bar_clock`): with a
+    /// chart its own bar, which holds across a change of meter (where `clock / meter` does not: the
+    /// clock counts quarter notes and the bars have changed length); else the clock in bars.
+    pub fn bar_position(&self) -> f32 {
+        if self.has_chart != 0 && self.beats_per_bar >= 1.0 {
+            self.bar
+        } else {
+            self.clock / self.meter.max(1.0)
+        }
+    }
+
     /// How long a beat of the grid is in the quarter notes `clock` counts: 1 where the beat is
     /// a quarter note, 1/2 for an eighth, 3/2 for a dotted quarter.
     pub fn beat_quarters(&self) -> f32 {
@@ -693,6 +704,60 @@ mod tests {
         let (a, _) = owner(&b, cut);
         let read = crate::inspect::InspectMusic::of(&after);
         assert_eq!((i64::from(read.bar), read.beat_in_bar), (a.bar, 1));
+    }
+
+    /// The bar gates of a scene (`floor(bar_clock)`, the paperclip's and a step in bars of
+    /// `clock`) open at the downbeats of the chart, also after 4/4 gives way to 7/8, where
+    /// `floor(clock / meter)` opens them at other times.
+    #[test]
+    fn the_bar_gates_open_at_the_downbeats_across_a_change_of_meter() {
+        let (b, chart) = grid_song(&[FOUR_FOUR, SEVEN_EIGHT]);
+        let downbeats: Vec<f64> = b
+            .motion
+            .beats
+            .iter()
+            .filter(|x| x.pos == 0 && x.t > 1.0)
+            .map(|x| x.t)
+            .collect();
+        let mut events = EventCounter::default();
+        let dt = 1.0 / 240.0;
+        let cut = b.motion.meter_segments[1].start;
+        let mut old_gate = vec![];
+        let mut gates = vec![];
+        let mut last = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut t = cut - 4.0;
+        while t < cut + 6.0 {
+            let m = frame(&chart, &mut events, t).1;
+            let now = (m.bar_position().floor(), (m.clock / m.meter).floor());
+            if now.0 > last.0 && last.0.is_finite() {
+                gates.push(t);
+            }
+            if now.1 > last.1 && last.1.is_finite() {
+                old_gate.push(t);
+            }
+            last = now;
+            t += dt;
+        }
+        // Every downbeat in the window opens one gate, within a frame of it.
+        let window: Vec<f64> = downbeats
+            .iter()
+            .copied()
+            .filter(|d| *d > cut - 4.0 && *d < cut + 6.0)
+            .collect();
+        assert_eq!(gates.len(), window.len(), "{gates:?} {window:?}");
+        for (g, d) in gates.iter().zip(&window) {
+            assert!((g - d).abs() <= 2.0 * dt, "gate {g} for the downbeat {d}");
+        }
+        // The first two bars after the cut: at the cut and one 7/8 bar (1.75 s) on.
+        assert!(window.iter().any(|d| (d - cut).abs() < 1e-9));
+        assert!(window.iter().any(|d| (d - (cut + 1.75)).abs() < 1e-9));
+        // The old gates are not at the downbeats after the cut.
+        assert!(
+            old_gate
+                .iter()
+                .zip(&gates)
+                .any(|(o, g)| (o - g).abs() > 0.1)
+        );
     }
 
     #[test]
