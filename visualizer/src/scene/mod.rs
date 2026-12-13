@@ -45,6 +45,7 @@ pub use manifest::{Bind, Effects, FallbackDecl, InputDecl, Pace, Param, ParamKin
 pub use manifest::{MANIFEST, argb_to_linear};
 use manifest::{Manifest, ShotMove, Value};
 pub use rv::DeviceTier;
+pub use signals::{CUE_GAP, DYNAMICS_UNKNOWN, LRA_HALF};
 pub use stepper::{SongChart, song_seed};
 use stepper::{Stepped, Stepper};
 

@@ -50,10 +50,13 @@ They are added at the end of `struct Music`, after `hit`; the existing fields ke
 |---|---|---|
 | `drive` | f32, 0 to 1 | Slow energy, at the scale of a section. |
 | `intensity` | f32, 0 to 1 | Fast energy, at the scale of a phrase. |
+| `dynamics` | f32, 0 to 1 | How widely the loudness of this song moves (since phase 4). A property of the song. |
 
 **`drive`.** With a chart it is the energy of the current section, moving to the next section's energy along a squared curve over the last 4 bars of the section (8 s when there is no beat). Without a chart it is the smoothed loudness with a time constant of 1.5 s. Drive with it: brightness, bloom, colour richness, how busy a scene is. It changes slowly on purpose. It can scale a speed by about plus or minus 20 % but should not replace `tempo`.
 
 **`intensity`.** How loud it is now, relative to the song, with a time constant of 0.8 s. Drive with it: the size of a core, the strength of a light, what changes within a phrase. Do not read `loudness` or `energy` for this.
+
+**`dynamics`.** How widely the loudness of the whole song moves, 0 to 1: a brick-walled master reads low and a solo piano piece with a wide range reads high. It is not a level (that is `intensity`) and it does not change within a song: it is the chart's loudness range `lra` (EBU Tech 3342, in LU) mapped by `lra / (lra + LRA_HALF)`, with `LRA_HALF` the median range of the 864 tracks of the dev split, 5.57 LU (`P4-SIGNALS.md`), so a song of the median range reads 0.5, and the mapping is monotone and stays under 1. Where no range was measured (no chart, a chart of version 1, a song with no sound above -70 LUFS: `lra` is 0) it reads 0.5. A strictly constant synthetic tone also has a range of 0 and reads 0.5. When the source changes (the chart arrives, a new song) it glides to the new value with a time constant of 1 s, as `tempo` does; a seek changes nothing. Drive with it: how deep a reaction to the loudness should be (a light that follows `intensity` over a wider span in a song of wide range). Bind it as the source `dynamics`.
 
 ### Moments
 
@@ -66,6 +69,7 @@ They are added at the end of `struct Music`, after `hit`; the existing fields ke
 | `note` | f32, 0 to 1 | Strength envelope of the last note. |
 | `impacts` | u32 | Hard hits in the middle of a section since the last frame. |
 | `impact` | f32, 0 to 1 | Strength envelope of the last impact, time constant 0.35 s. |
+| `build` | f32, 0 to 1 | How strongly the next section's start is being announced (since phase 4). |
 
 **`cues` and `cue`.** A cue is a time that suits a change of view, colour scheme or formation, or a special effect. Where it comes from:
 
@@ -82,6 +86,8 @@ Two cues are at least 4 s apart, and with a chart neither fallback (eight bars, 
 **`cue_in`.** The time until the next cue that is known in advance. For now that is the chart's `section_left`; it is -1 when nothing is known, which is always the case in C. Use it to start a camera slide early so that the new view arrives on the section's start, and as a lead-in for transitions. Test for `cue_in >= 0.0` before using it.
 
 **`notes` and `note`.** Notes of the melody. With a chart they are onsets of the harmonic stream of strength 0.3 or more. Without one a note is the mid band rising above its recent average (rising threshold 0.35, slow average with a time constant of 0.6 s, with hysteresis, as Emoji Tunnel did). With a chart, `pick` keeps harmonic events more than 0.1 s apart (`pick_gaps`; a plateau of equal values gives one event). In a song with drum weight below 1 (it sounds like it has no drums) the analysis also moves the `mid` events it removes from the `mid` stream into the harmonic stream and merges harmonic events within 0.03 s of each other into one at their mean time: there, notes can be as close as 0.03 s, not 0.1 s. Without a chart, notes are at least 0.1 s apart. Use them for melodic decoration (a spark, a ripple). Do not write note detection in a scene.
+
+**`build`.** The anticipation of a section that comes in hard. With a chart, over the last 2 s before a section whose energy is 0.25 or more above the one before it (or that repeats an earlier section at an energy of 0.75 or more) it rises linearly from 0 to the section's confidence, and it falls to 0 within one hop (about 50 ms) at the section's start, which is the frame the cue of that start fires in. It is 0 everywhere else, in a song of fewer than two sections, and without a chart (C). It is a function of the song time alone: nothing carries over a seek. A chart of version 3 or older, and a chart not made from an analysis bundle, has it made from its sections by the same function (`chart_analyzer::anticipation_spans`), so every song has it. The window and the two thresholds are the analyzer's `anticipation_*` parameters (`chart-analyzer/PARAMS.md`), whose values still wait for the owner's hand test. `build` does not change `cues`. Drive with it: a rise before a change (a light that gathers, a camera that leans in), not an effect of its own. Bind it as the source `build`.
 
 **`impacts` and `impact`.** One hard hit inside a section: the low onset (the chart's `low` stream, or the live kick without a chart) rising above 0.95 while the music is loud enough (`drive > 0.55`), at least 6 s after the last one. An impact does not trigger a camera change; it is for a raised eyebrow, a jump, a single shake. The name avoids `frame.accent`, which is the player's theme colour.
 
@@ -104,6 +110,8 @@ They rise with a time constant of 0.03 s and fall with 0.2 s. They are three sca
 | `meter` | chart's | chart's | 4 |
 | `locked` | 0 or 1 by beats | 0 | 0 |
 | `drive` | section energy | section energy | smoothed loudness |
+| `dynamics` | from `lra` | from `lra` | 0.5 |
+| `build` | the chart's anticipation | the chart's anticipation | 0 |
 | `cues` | section starts, and every 8 bars without one | section starts, and the first hit after 16 s without one | every 8 bars if locked, else the first hit after 16 s without one |
 | `cue_in` | `section_left` | `section_left` | -1 |
 
@@ -176,9 +184,9 @@ Notes on the table:
 
 Always allowed besides these fields: `rv_spectrum`, `rv_waveform`, and every `frame.*` field.
 
-### The chart's beat-free curves (stage 3, not yet signals)
+### The chart's beat-free curves (stage 3; `lra` and the anticipation are signals since phase 4)
 
-The chart carries four curves that do not depend on a beat, so that music without a clear beat (a piano piece, ambient music) still has something to drive a scene with, and one number for the whole song. They are analysis outputs only: no scene field reads them yet (stage 4 wires them in). All are sampled every `curves.hop` seconds (1102 samples, about 50 ms) with the other curves, every value is finite, and an old chart that lacks them reads as empty curves and `lra` 0.
+The chart carries four curves that do not depend on a beat, so that music without a clear beat (a piano piece, ambient music) still has something to drive a scene with, and one number for the whole song. `lra` reaches the scenes as `dynamics` and the anticipation curve (which is not in this table: the analysis bundle's `anticipation`, version 4 of the feed layout) as `build`. The other three curves are analysis outputs only: no scene field reads them yet. All are sampled every `curves.hop` seconds (1102 samples, about 50 ms) with the other curves, every value is finite, and an old chart that lacks them reads as empty curves and `lra` 0.
 
 | chart field | what it means | unit |
 |---|---|---|
@@ -325,7 +333,7 @@ Every frame is at one of three levels, said in one place (`bind::Level::of`): **
 
 The names of the sources are an ABI: a source is **never removed or renamed** (a manifest that binds an unknown name is refused whole), and a new one goes at the end of the registry. Each has a **tier** (`bind::Tier`), which says what a scene should bind, not what loads:
 
-- **core**: the signals a scene is drawn from. Time: `tempo`, `beat_tempo`, `clock`, `meter`, `locked`. Energy: `drive`, `intensity`, `section_level`. Moments: `hits`, `cues`, `notes`, `impacts`.
+- **core**: the signals a scene is drawn from. Time: `tempo`, `beat_tempo`, `clock`, `meter`, `locked`. Energy: `drive`, `intensity`, `section_level`, `dynamics`. Moments: `hits`, `cues`, `notes`, `impacts`. Anticipation: `build`.
 - **context**: the companions of those: the envelopes (`hit`, `cue`, `note`, `impact`), `bar_clock`, `bars`, `beats`, `bar`, `audible`, `flow`, the three percussive bands and the three live bands, `cue_in`, `section`, `section_label`, `section_energy`, `next_energy`, `cut`, `local_time` and the two runtime moments.
 - **legacy**: `beat` (the absolute beat number, at A only; read `clock` or `bar_clock`). Still registered for scenes that bind it.
 
@@ -337,6 +345,8 @@ Each source has a value and, if it is an event, a count of events this frame (th
 |---|---|---|---|
 | `tempo` `beat_tempo` `clock` `flow` `meter` `bar_clock` `locked` | value | A B C | The tempo and clock signals; `bar_clock` is the bars the song has run (the chart's own bar, which holds across a change of meter, else `clock / meter`) |
 | `drive` `intensity` | value | A B C | The energy signals |
+| `dynamics` | value | A B | How widely the loudness of the song moves, 0 to 1 (0.5 where unknown; since phase 4) |
+| `build` | value | A B | How strongly the next section's start is being announced, 0 to 1 (0 at C; since phase 4) |
 | `section_level` | value | A B C | How high the section is in the song, 0 to 1: half its loudness, half its rank among the song's sections by time (without a chart, the slow energy and its rank among the last minutes). Every song has quiet and high parts; a loud one more high ones. The director's and the looks' tiers read it |
 | `audible` | value | A B C | How much is heard: the loudness against a usual one (`loudness / 0.25`, at most 1), so 1 while the music plays, falling with a fade-out and 0 in silence. Multiply a steady motion by it (`mul = "audible"`) so that it slows with the song's own fade and stops where nothing is heard; smooth it in the bind (`smooth`) as the motion needs |
 | `hits` `cues` `impacts` `notes` | event | A B C | Count, with the envelope (`hit`, `cue`, ...) as strength |

@@ -119,6 +119,13 @@ pub struct MusicValues {
     /// what `feel` says (as `tempo`). Durations in beats and everything in phase with `clock` take it. Where the
     /// motion octave is 0 it equals `tempo`.
     pub beat_tempo: f32,
+    /// How strongly the next section's start is being announced, 0 to 1: it rises over the last
+    /// seconds before a section that comes in hard and falls to 0 where the section starts. 0
+    /// without a chart. Since phase 4.
+    pub build: f32,
+    /// How widely the loudness of this song moves, 0 to 1 (from the chart's loudness range; 0.5
+    /// where it is not known). A property of the song, not of the moment. Since phase 4.
+    pub dynamics: f32,
 }
 
 impl MusicValues {
@@ -150,7 +157,7 @@ impl MusicValues {
     }
 
     /// Name and value of every field, in the order of `struct Music`. New fields go at the end.
-    pub fn fields(&self) -> [(&'static str, Word); 59] {
+    pub fn fields(&self) -> [(&'static str, Word); 61] {
         use Word::{F, U};
         [
             ("song_time", F(self.song_time)),
@@ -212,10 +219,12 @@ impl MusicValues {
             ("flow", F(self.flow)),
             ("level", F(self.level)),
             ("beat_tempo", F(self.beat_tempo)),
+            ("build", F(self.build)),
+            ("dynamics", F(self.dynamics)),
         ]
     }
 
-    /// Export all 59 fields as `f32` values in the exact order of `struct Music`.
+    /// Export all 61 fields as `f32` values in the exact order of `struct Music`.
     pub fn to_floats(self) -> Vec<f32> {
         self.fields()
             .into_iter()
@@ -869,10 +878,10 @@ mod tests {
             ..Default::default()
         };
         let bytes = m.bytes();
-        // 59 words padded to a multiple of 16 bytes; the newest are last and the old ones have
+        // 61 words padded to a multiple of 16 bytes; the newest are last and the old ones have
         // not moved.
-        assert_eq!(m.fields().len(), 59);
-        assert_eq!(bytes.len(), 240);
+        assert_eq!(m.fields().len(), 61);
+        assert_eq!(bytes.len(), 256);
         assert_eq!(&bytes[0..4], &2.0f32.to_le_bytes());
         assert_eq!(&bytes[140..144], &1u32.to_le_bytes());
         assert_eq!(&bytes[152..156], &3u32.to_le_bytes());
@@ -883,12 +892,88 @@ mod tests {
         assert_eq!(&bytes[224..228], &7.5f32.to_le_bytes());
         assert_eq!(&bytes[228..232], &[0; 4]);
         assert_eq!(&bytes[232..236], &100.0f32.to_le_bytes());
-        assert_eq!(&bytes[236..240], &[0; 4]);
+        assert_eq!(&bytes[236..244], &[0; 8]);
         let names: Vec<_> = m.fields().iter().map(|(name, _)| *name).collect();
         assert_eq!(&names[39..42], ["hit", "tempo", "clock"]);
         assert_eq!(names[55], "impact");
         assert_eq!(names[56], "flow");
         assert_eq!(names[58], "beat_tempo");
+        assert_eq!(names[59..], ["build", "dynamics"]);
+    }
+
+    /// The names of the fields at `a86fe6351` in order: a scene reads them by name or place, so
+    /// none moves and a new one goes at the end.
+    const FIELDS_AT_PHASE_4: [&str; 59] = [
+        "song_time",
+        "playing",
+        "bpm",
+        "beat",
+        "beat_confidence",
+        "beats_per_bar",
+        "bar",
+        "meter_confidence",
+        "beats",
+        "bars",
+        "sections",
+        "section",
+        "section_label",
+        "section_repeat",
+        "section_energy",
+        "next_label",
+        "next_energy",
+        "section_time",
+        "section_left",
+        "section_confidence",
+        "low",
+        "mid",
+        "high",
+        "harmonic",
+        "phrase",
+        "lead",
+        "lead_onset",
+        "loudness",
+        "brightness",
+        "percussive",
+        "pulse",
+        "bass",
+        "mids",
+        "treble",
+        "energy",
+        "has_chart",
+        "feel",
+        "song_feel",
+        "hits",
+        "hit",
+        "tempo",
+        "clock",
+        "meter",
+        "locked",
+        "drive",
+        "intensity",
+        "cues",
+        "cue",
+        "cue_in",
+        "notes",
+        "note",
+        "band_low",
+        "band_mid",
+        "band_high",
+        "impacts",
+        "impact",
+        "flow",
+        "level",
+        "beat_tempo",
+    ];
+
+    #[test]
+    fn the_old_fields_keep_their_places_and_the_music_row_fits_the_state_texture() {
+        let fields = MusicValues::default().fields();
+        for (i, name) in FIELDS_AT_PHASE_4.iter().enumerate() {
+            assert_eq!(fields[i].0, *name, "field {i} moved");
+        }
+        assert_eq!((fields[59].0, fields[60].0), ("build", "dynamics"));
+        // The music row of the state texture (`StatePacker`, row 0, columns 128 to 191) holds 64.
+        assert!(fields.len() <= 64);
     }
 
     #[test]

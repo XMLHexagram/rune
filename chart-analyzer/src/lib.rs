@@ -37,7 +37,7 @@ use fsio::FsIo;
 /// What [`analyze_source`] reads: symphonia's, as the player's own sources are.
 pub use symphonia::core::io::MediaSource;
 
-pub use bundle::AnalysisBundle;
+pub use bundle::{AnalysisBundle, AnticipationSpan, anticipation_spans};
 pub use chart::Chart;
 pub use params::Params;
 pub use prior::{PriorValue, SanitizedPrior, SemanticPrior};
@@ -256,6 +256,44 @@ pub fn analyze_source_with(
     chart.title = name.to_owned();
     chart.audio = name.to_owned();
     Ok(chart)
+}
+
+/// The analysis bundle of audio that is no file at a path (see [`analyze_source`]): what
+/// [`analyze_source`] reads, with what the bundle holds besides the chart. `to_chart` of it is
+/// the chart of [`analyze_source`] but for its `analysis_seconds`.
+pub fn analyze_source_bundle(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<AnalysisBundle> {
+    analyze_source_bundle_with(source, extension, name, cancel, &Params::default())
+}
+
+/// [`analyze_source_bundle`] with `params` in place of the defaults. Fails when
+/// [`Params::validate`] does, before anything is read.
+pub fn analyze_source_bundle_with(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    name: &str,
+    cancel: &AtomicBool,
+    params: &Params,
+) -> Result<AnalysisBundle> {
+    params.validate()?;
+    let start = Instant::now();
+    let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
+    decode::decode_source_with(source, extension, cancel, &mut |samples| {
+        front.push(samples)
+    })?;
+    // The back end takes a good part of a second and cannot be stopped half way.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(decode::Cancelled.into());
+    }
+    let mut bundle = back::back_bundle_with_prior(&front.finish(), None, None, params);
+    bundle.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
+    bundle.title = name.to_owned();
+    bundle.audio = name.to_owned();
+    Ok(bundle)
 }
 
 /// The back end of an analysis whose samples `front` took, unless it was cancelled meanwhile.

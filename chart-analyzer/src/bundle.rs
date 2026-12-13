@@ -193,8 +193,37 @@ pub struct AnalysisBundle {
 /// of the section before it), to the new section's confidence at its start. 0 elsewhere, and
 /// everywhere for a song of fewer than two sections.
 pub fn anticipation(sections: &[Section], nc: usize, params: &Params) -> Vec<f64> {
+    let spans: Vec<AnticipationSpan> = sections
+        .iter()
+        .map(|s| AnticipationSpan {
+            start: s.start,
+            energy: s.energy,
+            repeat: s.repeat,
+            confidence: s.confidence,
+        })
+        .collect();
+    anticipation_spans(&spans, nc, params)
+}
+
+/// What [`anticipation_spans`] reads of a section: the chart's [`Section`] without its end and
+/// label, so that a reader that keeps its own sections (the visualizer's chart) makes the same
+/// curve from them as the analysis does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnticipationSpan {
+    /// Seconds.
+    pub start: f64,
+    pub energy: f64,
+    /// How often the section's label has come before.
+    pub repeat: u32,
+    pub confidence: f64,
+}
+
+/// [`anticipation`] of sections given as spans: the one place the curve is made, so that the
+/// bundle's curve and the one a reader of an older chart makes from its sections are the same to
+/// the bit.
+pub fn anticipation_spans(spans: &[AnticipationSpan], nc: usize, params: &Params) -> Vec<f64> {
     let mut out = vec![0.0_f64; nc];
-    for pair in sections.windows(2) {
+    for pair in spans.windows(2) {
         let (cur, next) = (&pair[0], &pair[1]);
         let hard = next.energy - cur.energy >= params.anticipation_min_rise
             || (next.repeat >= 1 && next.energy >= params.anticipation_high_energy);
@@ -1218,5 +1247,65 @@ mod tests {
 
     fn empty_curves() -> Curves {
         Chart::empty(0.0).curves
+    }
+
+    /// A song of many sections: hard entries, soft ones, repeats, and sections that start off the
+    /// frame grid, so that every branch of the curve is drawn.
+    fn many_sections() -> Vec<Section> {
+        let mut x = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut start = 0.0;
+        (0..40)
+            .map(|i| {
+                let end = start + 3.0 + 30.0 * next();
+                let s = Section {
+                    start,
+                    end,
+                    label: ["A", "B", "C"][i % 3].to_string(),
+                    energy: round_to(next(), 3),
+                    repeat: (next() * 3.0) as u32,
+                    confidence: round_to(next(), 3),
+                };
+                start = end;
+                s
+            })
+            .collect()
+    }
+
+    #[test]
+    fn anticipation_spans_is_the_bundles_anticipation_to_the_bit() {
+        let sections = many_sections();
+        let nc = (sections.last().unwrap().end * CFPS) as usize + 3;
+        for params in [
+            Params::default(),
+            Params {
+                anticipation_window_s: 5.0,
+                anticipation_min_rise: 0.05,
+                ..Params::default()
+            },
+        ] {
+            let spans: Vec<AnticipationSpan> = sections
+                .iter()
+                .map(|s| AnticipationSpan {
+                    start: s.start,
+                    energy: s.energy,
+                    repeat: s.repeat,
+                    confidence: s.confidence,
+                })
+                .collect();
+            let a = anticipation(&sections, nc, &params);
+            let b = anticipation_spans(&spans, nc, &params);
+            assert_eq!(a.len(), nc);
+            assert!(a.iter().any(|&v| v > 0.0), "a curve to compare");
+            assert!(
+                a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+                "the two curves differ"
+            );
+        }
     }
 }

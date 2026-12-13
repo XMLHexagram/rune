@@ -432,6 +432,20 @@ pub static SOURCES: &[Source] = &[
             _ => value(m.impact),
         },
     ),
+    level_source(
+        "build",
+        A_AND_B,
+        Tier::Core,
+        "How strongly the next section's start is being announced, 0 to 1: it rises over the last seconds before a section that comes in hard and falls to 0 where the section starts. 0 without a chart.",
+        |m, _| value(m.build),
+    ),
+    level_source(
+        "dynamics",
+        A_AND_B,
+        Tier::Core,
+        "How widely the loudness of this song moves, 0 to 1: a brick-walled master is low, a solo piano piece high. A property of the song, 0.5 where its range is not known.",
+        |m, _| value(m.dynamics),
+    ),
 ];
 
 /// The names of the sources that count events, for messages.
@@ -657,6 +671,41 @@ mod tests {
     }
 
     #[test]
+    fn build_and_dynamics_read_their_fields() {
+        let music = MusicValues {
+            build: 0.75,
+            dynamics: 0.3,
+            ..Default::default()
+        };
+        assert_eq!(read("build", &music), value(0.75));
+        assert_eq!(read("dynamics", &music), value(0.3));
+        assert!(!find("build").unwrap().event && !find("dynamics").unwrap().event);
+    }
+
+    #[test]
+    fn build_and_dynamics_mean_something_at_a_and_b() {
+        for name in ["build", "dynamics"] {
+            let source = find(name).unwrap();
+            assert!(
+                source.meaningful_at(Level::A) && source.meaningful_at(Level::B),
+                "{name}"
+            );
+            assert!(!source.meaningful_at(Level::C), "{name}");
+            assert_eq!(source.tier, Tier::Core);
+        }
+    }
+
+    #[test]
+    fn the_new_sources_are_last() {
+        assert_eq!(SOURCES.len(), SOURCES_AT_PHASE_4.len() + 2);
+        let last: Vec<_> = SOURCES[SOURCES_AT_PHASE_4.len()..]
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(last, ["build", "dynamics"]);
+    }
+
+    #[test]
     fn every_source_has_a_tier_and_the_signals_of_the_contract_are_core() {
         let tier = |name: &str| find(name).unwrap().tier;
         for core in [
@@ -672,6 +721,8 @@ mod tests {
             "cues",
             "notes",
             "impacts",
+            "build",
+            "dynamics",
         ] {
             assert_eq!(tier(core), Tier::Core, "{core}");
         }

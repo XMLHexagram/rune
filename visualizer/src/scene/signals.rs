@@ -155,6 +155,14 @@ impl HitCounter {
 /// trusted or is lost, when the chart arrives, when the trusted tempo steps, and while it
 /// follows `feel`.
 pub const TEMPO_GLIDE: f64 = 1.0;
+/// The loudness range (LU, EBU Tech 3342) that `dynamics` reads as one half: the median `lra` of
+/// the 864 tracks of the pinned dev split (a normalisation of the song-level range, not a tuned
+/// fit). `dynamics` is `lra / (lra + LRA_HALF)`: monotone, continuous, strictly inside 0 to 1.
+/// Protocol and the command that made it: `P4-SIGNALS.md`.
+pub const LRA_HALF: f64 = 5.57;
+/// What `dynamics` says where no range was measured (no chart, a chart of version 1, silence): the
+/// mapping's value at the dev median, `x / (x + m)` at `x = m`.
+pub const DYNAMICS_UNKNOWN: f64 = 0.5;
 /// A glide starts when the source of the tempo switches (the beat becoming trusted or lost,
 /// the chart arriving or leaving) or its target steps by more than this many bpm in one frame,
 /// as when the tracker finds twice the tempo; small changes are told as they come.
@@ -338,6 +346,8 @@ pub struct Signals {
     clock_target: f64,
     clock_trusted: bool,
     flow: f64,
+    /// `dynamics`, gliding to the range of the song (see [`Signals::follow_dynamics`]).
+    dynamics: f64,
     /// Wall seconds since the last frame with a beat, and `locked`.
     since_beat: f64,
     locked: f64,
@@ -378,6 +388,7 @@ impl Default for Signals {
             clock_target: 0.0,
             clock_trusted: false,
             flow: 0.0,
+            dynamics: DYNAMICS_UNKNOWN,
             since_beat: f64::INFINITY,
             locked: 0.0,
             drive: 0.0,
@@ -441,6 +452,7 @@ impl Signals {
         self.follow_bands(m, dt);
         let impacts = self.impacts(input, m, steady, dt);
         self.follow_flow(dt);
+        self.follow_dynamics(input, first, dt);
         self.section_energy = f64::from(m.section_energy);
 
         m.tempo = self.tempo.value as f32;
@@ -462,6 +474,26 @@ impl Signals {
         m.impacts = impacts;
         m.impact = self.impact as f32;
         m.flow = self.flow as f32;
+        m.build = input.chart.map_or(0.0, |c| c.anticipation.clamp(0.0, 1.0)) as f32;
+        m.dynamics = self.dynamics.clamp(0.0, 1.0) as f32;
+    }
+
+    /// `dynamics`: how widely the loudness of this song moves, 0 to 1, from the chart's loudness
+    /// range: `lra / (lra + LRA_HALF)`. Where no range was measured (no chart, a chart of version
+    /// 1 or a silent song, which read `lra` 0) it is [`DYNAMICS_UNKNOWN`]. The range is a
+    /// property of the song, so within one the target never moves and a seek changes nothing; when
+    /// the source switches (the chart arrives or goes, a new song) it glides with the time
+    /// constant of the tempo ([`TEMPO_GLIDE`]).
+    fn follow_dynamics(&mut self, input: &SignalInput, first: bool, dt: f64) {
+        let target = match input.chart {
+            Some(chart) if chart.lra > 0.0 => chart.lra / (chart.lra + LRA_HALF),
+            _ => DYNAMICS_UNKNOWN,
+        };
+        self.dynamics = if first {
+            target
+        } else {
+            approach(self.dynamics, target, dt, TEMPO_GLIDE)
+        };
     }
 
     /// `tempo` and `beat_tempo`. With a beat to trust, the beat's tempo is the local grid's
@@ -1806,6 +1838,195 @@ mod tests {
         let mut rig = Rig::default();
         rig.hold(loud, None, &kick(0.0), 1.0);
         assert_eq!(rig.jump(loud, None, &kick(1.0), 500.0).impacts, 0);
+    }
+
+    // ---- dynamics and build (phase 4) ----
+
+    /// A state of a chart whose loudness range is `lra` LU.
+    fn ranged(lra: f64) -> ChartState {
+        ChartState { lra, ..sectioned() }
+    }
+
+    #[test]
+    fn without_a_chart_or_a_measured_range_dynamics_is_one_half() {
+        let nothing = Rhythm::default();
+        let mut rig = Rig::default();
+        assert_eq!(
+            rig.step(MusicValues::default(), None, &nothing).dynamics,
+            0.5
+        );
+        // A chart of version 1 reads `lra` 0, so does one of silence.
+        let mut rig = Rig::default();
+        let m = rig.hold(MusicValues::default(), Some(&ranged(0.0)), &nothing, 2.0);
+        assert_eq!(m.dynamics, 0.5);
+        assert_eq!(DYNAMICS_UNKNOWN, 0.5);
+    }
+
+    #[test]
+    fn dynamics_rises_with_the_range_and_stays_inside_0_1() {
+        let nothing = Rhythm::default();
+        let dynamics = |lra: f64| {
+            Rig::default()
+                .step(MusicValues::default(), Some(&ranged(lra)), &nothing)
+                .dynamics
+        };
+        let mut last = 0.0f32;
+        for lra in [
+            0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 5.57, 6.0, 10.0, 25.0, 60.0, 1.0e6,
+        ] {
+            let d = dynamics(lra);
+            assert!(d > last && d < 1.0, "{lra}: {d} after {last}");
+            last = d;
+        }
+        // A range of the dev median reads one half, as the unknown one does.
+        assert!((dynamics(LRA_HALF) - 0.5).abs() < 1e-6);
+        // Twice the median is two thirds.
+        assert!((dynamics(2.0 * LRA_HALF) - 2.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dynamics_glides_when_the_chart_arrives_and_is_steady_within_a_song() {
+        let nothing = Rhythm::default();
+        let mut rig = Rig::default();
+        let raw = MusicValues::default();
+        rig.hold(raw, None, &nothing, 1.0);
+        let chart = ranged(15.0);
+        let target = 15.0 / (15.0 + LRA_HALF);
+        let mut before = 0.5f64;
+        let step = 1.0 - (-DT / TEMPO_GLIDE).exp();
+        for _ in 0..200 {
+            let d = f64::from(rig.step(raw, Some(&chart), &nothing).dynamics);
+            // Never further than a frame's share of what was left, never past the target.
+            assert!(
+                (d - before).abs() <= (target - before).abs() * step + 1e-6,
+                "{d} {before}"
+            );
+            assert!(d >= before - 1e-6 && d <= target + 1e-6);
+            before = d;
+        }
+        assert!((before - target).abs() < 1e-3, "{before} {target}");
+        // Within the song it does not move, with a seek or without one.
+        let settled = rig.hold(raw, Some(&chart), &nothing, 20.0).dynamics;
+        let after_seek = rig.jump(raw, Some(&chart), &nothing, 300.0).dynamics;
+        assert_eq!(settled, after_seek);
+        let later = rig.hold(raw, Some(&chart), &nothing, 5.0).dynamics;
+        assert_eq!(settled, later);
+        // A song of another range glides to it, and the chart leaving brings it back to one half.
+        let m = rig.hold(raw, None, &nothing, 20.0);
+        assert!((m.dynamics - 0.5).abs() < 1e-3, "{}", m.dynamics);
+    }
+
+    #[test]
+    fn build_is_the_charts_anticipation_and_0_without_a_chart() {
+        let nothing = Rhythm::default();
+        let mut rig = Rig::default();
+        let mut chart = ChartState {
+            anticipation: 0.625,
+            ..sectioned()
+        };
+        assert_eq!(
+            rig.step(MusicValues::default(), Some(&chart), &nothing)
+                .build,
+            0.625
+        );
+        chart.anticipation = 0.0;
+        assert_eq!(
+            rig.step(MusicValues::default(), Some(&chart), &nothing)
+                .build,
+            0.0
+        );
+        assert_eq!(rig.step(MusicValues::default(), None, &nothing).build, 0.0);
+    }
+
+    /// The signals of the chart `song`, played from the start at the step of a plan, as the scene
+    /// on screen takes them: every frame's `MusicValues`. With `announce` off the chart's
+    /// anticipation is taken out of each frame.
+    fn play(chart: &crate::Chart, seconds: f64, announce: bool) -> Vec<MusicValues> {
+        let mut events = EventCounter::default();
+        let rhythm = Rhythm::default();
+        let steps = (seconds / DT).round() as usize;
+        (0..steps)
+            .map(|i| {
+                let t = i as f64 * DT;
+                let mut state = chart.at(t);
+                if !announce {
+                    state.anticipation = 0.0;
+                }
+                let rhythm = crate::chart::trusted_rhythm(rhythm, Some(&state));
+                music(
+                    &rhythm,
+                    Some(&state),
+                    Levels::default(),
+                    (t, true),
+                    &mut events,
+                    DT,
+                )
+            })
+            .collect()
+    }
+
+    /// The song of `test_songs`, its sections lifting at 22.5 s and 67.5 s (energy 0.35, 0.75,
+    /// 0.4, 0.95: hard entries into the second and the fourth).
+    fn lifting() -> crate::Chart {
+        crate::test_songs::drum_chart()
+    }
+
+    #[test]
+    fn a_build_ramp_ends_on_the_frame_its_section_cue_fires() {
+        let frames = play(&lifting(), 90.0, true);
+        let ramps: Vec<usize> = (0..frames.len() - 1)
+            .filter(|&i| frames[i].build > 0.0 && frames[i + 1].build == 0.0)
+            .collect();
+        assert_eq!(ramps.len(), 2, "two hard entries: {ramps:?}");
+        let first_end = ramps[0];
+        for end in ramps {
+            // The curve is read between its frames, so the last frame of a ramp is already on its
+            // way down to 0; the ramp rose to the section's confidence before it.
+            let top = (end.saturating_sub(4)..=end)
+                .map(|i| frames[i].build)
+                .fold(0.0, f32::max);
+            assert!(top > 0.5, "{top}");
+            let cue = (end..frames.len()).find(|&i| frames[i].cues > 0).unwrap();
+            assert!(cue - end <= 2, "ramp ends at {end}, cue at {cue}");
+            assert_eq!(frames[cue].cue, 1.0);
+        }
+        // The ramp is as long as the window and rises only.
+        let first = frames.iter().position(|m| m.build > 0.0).unwrap();
+        assert!(
+            ((first_end - first) as f64 * DT - 2.0).abs() < 0.2,
+            "{first} {first_end}"
+        );
+        assert!(
+            frames[first..first_end]
+                .windows(2)
+                .all(|w| w[1].build >= w[0].build - 1e-6)
+        );
+        assert!(frames.iter().all(|m| (0.0..=1.0).contains(&m.build)));
+    }
+
+    #[test]
+    fn cues_do_not_change_with_the_anticipation() {
+        let song = lifting();
+        let with = play(&song, 90.0, true);
+        let without = play(&song, 90.0, false);
+        let cues = |frames: &[MusicValues]| -> Vec<(usize, u32, f32)> {
+            frames
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.cues > 0)
+                .map(|(i, m)| (i, m.cues, m.cue))
+                .collect()
+        };
+        assert!(cues(&with).len() >= 3);
+        assert_eq!(cues(&with), cues(&without));
+        // And nothing but `build` differs between the two plays.
+        for (a, b) in with.iter().zip(&without) {
+            assert_eq!(
+                MusicValues { build: 0.0, ..*a },
+                MusicValues { build: 0.0, ..*b }
+            );
+        }
+        assert!(without.iter().all(|m| m.build == 0.0));
     }
 
     #[test]

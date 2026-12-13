@@ -24,6 +24,7 @@ use std::{
 use chart_analyzer::MediaSource;
 use chart_analyzer::chart::{Beat, Curves};
 use chart_analyzer::decode::Cancelled;
+use chart_analyzer::{AnticipationSpan, anticipation_spans};
 use fsio::FsIo;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -140,16 +141,21 @@ pub struct Chart {
     /// The meters the song passes through, in order and with no gap (version 3 of the feed
     /// layout; a chart of an older version has one segment of quarter-note beats).
     meter_segments: Vec<MeterSeg>,
+    /// How much the next section's start is being announced, 0 to 1, a value for each frame of
+    /// the loudness curve (version 4 of the feed layout; a chart of an older one, or of an
+    /// analysis with no bundle, has it made from its sections, see [`Chart::finish`]). Empty only
+    /// for a chart with no curves.
+    anticipation: Vec<f64>,
     /// The quarter notes before each beat, from the first (see [`Chart::finish`]); not in the
     /// feed layout, made again by whoever makes or decodes the chart.
     #[serde(skip)]
     quarter_pos: Vec<f64>,
 }
 
-/// What [`Chart`] reads from the version 3 layout: its fields but for those made from the rest.
-/// A chart is only ever made from it through [`Chart::check_meter`] and [`Chart::finish`], so
-/// whatever deserializes one (the feed's decode or serde on its own) gets a chart the lookups can
-/// use.
+/// What [`Chart`] reads from the version 4 layout: its fields but for those made from the rest.
+/// A chart is only ever made from it through [`Chart::check_meter`], [`Chart::check_anticipation`]
+/// and [`Chart::finish`], so whatever deserializes one (the feed's decode or serde on its own)
+/// gets a chart the lookups can use.
 #[derive(Deserialize)]
 struct ChartWire {
     beats: Vec<Beat>,
@@ -166,6 +172,7 @@ struct ChartWire {
     drum_weight: f64,
     lra: f64,
     meter_segments: Vec<MeterSeg>,
+    anticipation: Vec<f64>,
 }
 
 impl TryFrom<ChartWire> for Chart {
@@ -187,6 +194,58 @@ impl TryFrom<ChartWire> for Chart {
             drum_weight: w.drum_weight,
             lra: w.lra,
             meter_segments: w.meter_segments,
+            anticipation: w.anticipation,
+            quarter_pos: vec![],
+        };
+        chart.check_meter()?;
+        chart.check_anticipation()?;
+        Ok(chart.finish())
+    }
+}
+
+/// Version 3 of the feed layout (the prefix, meter segments, no anticipation), frozen: what
+/// [`ChartWire`] was before the anticipation. A chart written then still decodes through it (see
+/// the byte-pinned `V3_CHART` of the tests), and reads with an anticipation made from its
+/// sections.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct ChartV3 {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesWire,
+    song_feel: f64,
+    tempo_confidence: f64,
+    motion_octave: i32,
+    drum_weight: f64,
+    lra: f64,
+    meter_segments: Vec<MeterSeg>,
+}
+
+impl TryFrom<ChartV3> for Chart {
+    type Error = String;
+
+    fn try_from(v3: ChartV3) -> Result<Self, String> {
+        let chart = Self {
+            beats: v3.beats,
+            beats_per_bar: v3.beats_per_bar,
+            meter_confidence: v3.meter_confidence,
+            sections: v3.sections,
+            song: v3.song,
+            streams: v3.streams,
+            lead: v3.lead,
+            curves: v3.curves,
+            song_feel: v3.song_feel,
+            tempo_confidence: v3.tempo_confidence,
+            motion_octave: v3.motion_octave,
+            drum_weight: v3.drum_weight,
+            lra: v3.lra,
+            meter_segments: v3.meter_segments,
+            anticipation: vec![],
             quarter_pos: vec![],
         };
         chart.check_meter()?;
@@ -287,7 +346,7 @@ struct ChartV2 {
 /// mistaken, and an old decoder fails on a new chart at once.
 const MAGIC: [u8; 4] = *b"\xFFRCH";
 /// The version of the feed layout [`Chart::encode`] writes, the byte after [`MAGIC`].
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 /// A song whose drum weight is under this has no drums (see [`Chart::drumless`]).
 pub const DRUMLESS_BELOW: f64 = 0.5;
 /// The motion octave a decoded chart may hold; the analyzer writes -1, 0 or 1.
@@ -372,6 +431,7 @@ impl From<ChartV1> for Chart {
             drum_weight: 1.0,
             lra: 0.0,
             meter_segments: vec![],
+            anticipation: vec![],
             quarter_pos: vec![],
         }
         .finish()
@@ -397,6 +457,7 @@ impl From<ChartV2> for Chart {
             drum_weight: v2.drum_weight,
             lra: v2.lra,
             meter_segments: vec![],
+            anticipation: vec![],
             quarter_pos: vec![],
         }
         .finish()
@@ -522,10 +583,19 @@ pub struct ChartState {
     /// How much the song sounds like it has drums, 0 to 1. [`Chart::at`] fills it in; a
     /// default state, which is no chart, has 0.
     pub drum_weight: f64,
+    /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
+    /// not measured (a chart of version 1, or silence). [`Chart::at`] fills it in.
+    pub lra: f64,
+    /// How much the next section's start is being announced, 0 to 1 (0 in a song of fewer than
+    /// two sections): the chart's anticipation curve at this time.
+    pub anticipation: f64,
+    /// The drum weight here, 0 to 1 (see [`Chart::drum_at`]). `None` in a state that
+    /// [`Chart::at`] did not make, which counts the beats it trusts as hits, as before.
+    pub drum_local: Option<f64>,
 }
 
 impl Chart {
-    /// Encode a completed analysis for the renderer feed: the version 3 layout, which opens with
+    /// Encode a completed analysis for the renderer feed: the version 4 layout, which opens with
     /// [`MAGIC`] and [`VERSION`].
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
         let mut bytes = MAGIC.to_vec();
@@ -534,9 +604,9 @@ impl Chart {
         Ok(bytes)
     }
 
-    /// Decode a chart supplied by the renderer feed: version 3 (with the prefix), version 2 (with
-    /// it, without meter segments) or version 1 (without it), which read with the defaults of
-    /// what they lack. A prefix with another version is an error, and so is a chart whose meter
+    /// Decode a chart supplied by the renderer feed: version 4 (with the prefix), version 3 (with
+    /// it, without the anticipation), version 2 (without meter segments either) or version 1
+    /// (without the prefix), which read with the defaults of what they lack. A prefix with another version is an error, and so is a chart whose meter
     /// segments cannot be used: the scenes divide by them.
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
         let (chart, legacy) = if bytes.first() == Some(&MAGIC[0]) {
@@ -547,7 +617,11 @@ impl Chart {
                 .split_first()
                 .ok_or_else(|| anyhow::anyhow!("chart has no version"))?;
             match version {
-                3 => (decode_whole::<Self>(body)?, false),
+                4 => (decode_whole::<Self>(body)?, false),
+                3 => (
+                    Self::try_from(decode_whole::<ChartV3>(body)?).map_err(anyhow::Error::msg)?,
+                    false,
+                ),
                 2 => (decode_whole::<ChartV2>(body)?.into(), true),
                 _ => anyhow::bail!("chart has unknown version {version}"),
             }
@@ -597,7 +671,8 @@ impl Chart {
                 &c.harmonic_change,
                 &c.note_density,
                 &c.swell,
-                &c.drum_weight
+                &c.drum_weight,
+                &chart.anticipation
             ]
             .iter()
             .all(|curve| curve.iter().all(|v| v.is_finite())),
@@ -675,6 +750,7 @@ impl Chart {
             drum_weight: chart.drum_weight,
             lra: chart.lra,
             meter_segments: vec![],
+            anticipation: vec![],
             quarter_pos: vec![],
         }
         .finish()
@@ -683,6 +759,10 @@ impl Chart {
     /// The chart of an analysis bundle, with the meter segments of its beats: what a song in an
     /// odd or changing meter needs for a tempo, a beat clock and a bar that hold across it. A
     /// bundle whose segments cannot be used reads as one meter of quarter-note beats, as
+    /// [`Chart::from_analysis`] does.
+    ///
+    /// The chart's anticipation is the bundle's own curve where the bundle is valid and the curve
+    /// has a value for each frame of the loudness; else it is made from the sections, as
     /// [`Chart::from_analysis`] does.
     pub fn from_bundle(bundle: &chart_analyzer::AnalysisBundle) -> Self {
         let mut chart = Self::from_analysis(bundle.to_chart());
@@ -700,15 +780,39 @@ impl Chart {
             })
             .collect();
         let fallback = std::mem::replace(&mut chart.meter_segments, segments);
-        if bundle.validate().is_err() || chart.check_meter().is_err() {
+        let valid = bundle.validate().is_ok();
+        if !valid || chart.check_meter().is_err() {
             chart.meter_segments = fallback;
+        }
+        let curve = &bundle.curves.anticipation;
+        if valid && curve.len() == chart.curves.loudness.len() {
+            chart.anticipation.clone_from(curve);
         }
         chart.finish()
     }
 
     /// The chart with what is made from the rest of it: one meter of quarter-note beats if it has
-    /// no meter segments, and the quarter notes before each beat. Every way to a chart ends here.
+    /// no meter segments, the anticipation of its sections if it has none (and has a loudness
+    /// curve to be as long as), and the quarter notes before each beat. Every way to a chart ends
+    /// here.
     fn finish(mut self) -> Self {
+        if self.anticipation.is_empty() && !self.curves.loudness.is_empty() {
+            let spans: Vec<AnticipationSpan> = self
+                .sections
+                .iter()
+                .map(|s| AnticipationSpan {
+                    start: s.start,
+                    energy: s.energy,
+                    repeat: s.repeat as u32,
+                    confidence: s.confidence,
+                })
+                .collect();
+            self.anticipation = anticipation_spans(
+                &spans,
+                self.curves.loudness.len(),
+                &chart_analyzer::Params::default(),
+            );
+        }
         if self.meter_segments.is_empty() {
             let end = self
                 .beats
@@ -762,6 +866,22 @@ impl Chart {
     /// The meter segment that owns song time `t`. There is always one.
     fn meter_at(&self, t: f64) -> &MeterSeg {
         &self.meter_segments[self.meter_index(t)]
+    }
+
+    /// Whether the anticipation fits the chart: every value is 0 to 1, and there is none or one
+    /// for each frame of the loudness curve. The first thing wrong is the error.
+    fn check_anticipation(&self) -> Result<(), String> {
+        if !self
+            .anticipation
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        {
+            return Err("chart has an anticipation value out of 0 to 1".into());
+        }
+        if !self.anticipation.is_empty() && self.anticipation.len() != self.curves.loudness.len() {
+            return Err("chart has an anticipation of the wrong length".into());
+        }
+        Ok(())
     }
 
     /// Whether the meter segments fit the chart, so that every lookup is defined: some, from 0, in
@@ -920,6 +1040,8 @@ impl Chart {
             motion_octave: self.motion_octave,
             tempo_confidence: self.tempo_confidence,
             drum_weight: self.drum_weight.clamp(0.0, 1.0),
+            lra: self.lra,
+            drum_local: Some(self.drum_at(t)),
             ..ChartState::default()
         };
         self.beats_at(t, &mut state);
@@ -940,6 +1062,7 @@ impl Chart {
         state.brightness = curve(&c.brightness, c.hop, t);
         state.percussive = curve(&c.percussive, c.hop, t);
         state.pulse = curve(&c.beat_conf, c.hop, t);
+        state.anticipation = curve(&self.anticipation, c.hop, t);
         if !c.feel.is_empty() {
             state.feel = curve(&c.feel, c.hop, t);
             state.song_feel = self.song_feel;
@@ -1004,6 +1127,18 @@ impl Chart {
     /// plays a kick for a beat should not (a kick it heard is a `Low` event).
     pub fn drumless(&self) -> bool {
         self.drum_weight < DRUMLESS_BELOW
+    }
+
+    /// The drum weight at song time `t`, 0 to 1: the chart's drum curve (the larger of the song's
+    /// weight and the local one) where it has one, else the song's. A chart of version 1 has no
+    /// curve and a song weight of 1.
+    pub fn drum_at(&self, t: f64) -> f64 {
+        let c = &self.curves;
+        if c.drum_weight.is_empty() {
+            self.drum_weight.clamp(0.0, 1.0)
+        } else {
+            curve(&c.drum_weight, c.hop, t).clamp(0.0, 1.0)
+        }
     }
 
     fn section_at(&self, t: f64, state: &mut ChartState) {
@@ -1578,9 +1713,9 @@ impl ChartFollower {
             let start = Instant::now();
             let name = analysis.name();
             let chart = match analysis.run(&cancel) {
-                Ok(chart) => {
+                Ok(bundle) => {
                     info!("Analysed {name} in {:.2?}", start.elapsed());
-                    Some(Chart::from_analysis(chart))
+                    Some(Chart::from_bundle(&bundle))
                 }
                 Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
                     info!("Analysis of {name} cancelled");
@@ -1644,9 +1779,9 @@ impl Analysis {
         }
     }
 
-    fn run(self, cancel: &AtomicBool) -> anyhow::Result<chart_analyzer::Chart> {
+    fn run(self, cancel: &AtomicBool) -> anyhow::Result<chart_analyzer::AnalysisBundle> {
         match self {
-            Self::File { fsio, path, prior } => chart_analyzer::analyze_file_with_prior(
+            Self::File { fsio, path, prior } => chart_analyzer::analyze_file_bundle_with_prior(
                 &fsio,
                 &path,
                 cancel,
@@ -1657,7 +1792,7 @@ impl Analysis {
                 reader,
                 extension,
                 name,
-            } => chart_analyzer::analyze_source(reader, extension.as_deref(), &name, cancel),
+            } => chart_analyzer::analyze_source_bundle(reader, extension.as_deref(), &name, cancel),
         }
     }
 }
@@ -1765,6 +1900,9 @@ mod tests {
         assert_eq!(old.curves, now.curves);
         assert_eq!(now.lra, 0.0);
         assert_eq!(old.lead.len(), now.lead.len());
+        // It has an anticipation made from its sections, as long as its loudness curve.
+        assert_eq!(old.anticipation, synthesized(&old));
+        assert_eq!(old.anticipation.len(), old.curves.loudness.len());
         assert_eq!(old.at(1.75), {
             let mut s = now.at(1.75);
             s.tempo_confidence = 0.0;
@@ -1785,6 +1923,8 @@ mod tests {
         let back = Chart::decode(&bytes).unwrap();
         assert_eq!(back.at(1.75), chart().at(1.75));
         assert_eq!(back.meter_segments.len(), 1);
+        assert_eq!(back.anticipation, synthesized(&back));
+        assert_eq!(back.anticipation.len(), back.curves.loudness.len());
         let seg = back.meter_segments[0];
         assert_eq!((seg.beats_per_bar, seg.quarters()), (4, 1.0));
         // Every beat is a quarter note: the beat clock is the beat count, as it was.
@@ -1794,13 +1934,13 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_of_version_3_round_trips_with_its_prefix() {
+    fn a_chart_of_version_4_round_trips_with_its_prefix() {
         let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
         json["tempo"]["motion_octave"] = 1.into();
         json["drum_weight"] = 0.25.into();
         let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
         let bytes = chart.encode().unwrap();
-        assert_eq!(&bytes[..5], b"\xFFRCH\x03");
+        assert_eq!(&bytes[..5], b"\xFFRCH\x04");
         let back = Chart::decode(&bytes).unwrap();
         assert_eq!(back.encode().unwrap(), bytes);
         let state = back.at(1.75);
@@ -1869,15 +2009,305 @@ mod tests {
 
     #[test]
     fn the_version_3_layout_is_pinned_byte_by_byte() {
+        // The frozen `ChartV3` writes the same bytes it reads, and `Chart` reads them as the chart
+        // it was, with an anticipation made from its sections.
         let bytes = from_hex(V3_CHART);
-        assert_eq!(changing().encode().unwrap(), bytes);
+        let v3: ChartV3 = decode_whole(&bytes[MAGIC.len() + 1..]).unwrap();
+        let mut again = MAGIC.to_vec();
+        again.push(3);
+        again.extend(bincode_serde::encode_to_vec(&v3, config::standard()).unwrap());
+        assert!(again == bytes, "the frozen layout of version 3 moved");
         let back = Chart::decode(&bytes).unwrap();
-        assert_eq!(back.encode().unwrap(), bytes);
         assert_eq!(back.meter_segments, changing().meter_segments);
         assert_eq!(back.quarter_pos, changing().quarter_pos);
         for t in [0.0, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
             assert_eq!(back.at(t), changing().at(t), "{t}");
         }
+        assert_eq!(back.anticipation, synthesized(&back));
+        // It is the same chart as `changing()` but for the anticipation the version 4 layout writes.
+        assert!(back.encode().unwrap() == changing().encode().unwrap());
+    }
+
+    /// The anticipation of a chart's sections as `finish` makes it: the analyzer's one function
+    /// over spans of the chart's own sections.
+    fn synthesized(chart: &Chart) -> Vec<f64> {
+        let spans: Vec<AnticipationSpan> = chart
+            .sections
+            .iter()
+            .map(|s| AnticipationSpan {
+                start: s.start,
+                energy: s.energy,
+                repeat: s.repeat as u32,
+                confidence: s.confidence,
+            })
+            .collect();
+        anticipation_spans(
+            &spans,
+            chart.curves.loudness.len(),
+            &chart_analyzer::Params::default(),
+        )
+    }
+
+    /// `changing()` with an anticipation that is not all 0.
+    fn announcing() -> Chart {
+        let mut chart = changing();
+        chart.anticipation = vec![0.0, 0.25, 0.75];
+        chart
+    }
+
+    /// `announcing()` as the version 4 layout writes it, pinned byte by byte: the version 3 layout
+    /// and the anticipation. A change to `Chart` or to anything it holds changes these bytes and
+    /// needs a version bump with a frozen copy of this layout, as `ChartV3` is.
+    const V4_CHART: &str = concat!(
+        "ff524348040c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f9a",
+        "9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000f03f",
+        "9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f00000000000016400202000000000000f0",
+        "3f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a400206000000000000",
+        "f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a0000000000",
+        "00f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f0000000000002140040000000000",
+        "0000f03f9a9999999999e93f0000000000001040666666666666e63f0200000000000000000000000000002040000000000000",
+        "0000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f0000000000002040000000000000344000",
+        "0000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f020000000000000041000080",
+        "3e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000",
+        "000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f0000000000002040000000",
+        "00000034400000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f0100000000",
+        "000000000100000000000000000100000000000000000200000000000010400000000000001840000000000000000000001440",
+        "cdccccccccccec3f00000000000000f03f00000000000000000200000000000000000000000000001440040101000000000000",
+        "e83f00000000000014400000000000003440070102000000000000e83f030000000000000000000000000000d03f0000000000",
+        "00e83f",
+    );
+
+    #[test]
+    fn the_version_4_layout_is_pinned_byte_by_byte() {
+        let chart = announcing();
+        let bytes = chart.encode().unwrap();
+        if std::env::var_os("PRINT_V4").is_some() {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            println!("V4 {hex}");
+        }
+        let pinned = from_hex(V4_CHART);
+        assert!(bytes == pinned, "the layout of version 4 moved");
+        let back = Chart::decode(&pinned).unwrap();
+        assert!(back.encode().unwrap() == pinned);
+        assert_eq!(back.anticipation, [0.0, 0.25, 0.75]);
+        assert_eq!(back.meter_segments, chart.meter_segments);
+        for t in [0.0, 0.5, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
+            assert_eq!(back.at(t), chart.at(t), "{t}");
+        }
+        // The curve is read at its frames (a hop of 0.5 s).
+        assert_eq!(back.at(0.5).anticipation, 0.25);
+        assert_eq!(back.at(1.0).anticipation, 0.75);
+        assert_eq!(back.at(0.75).anticipation, 0.5);
+    }
+
+    #[test]
+    fn an_anticipation_out_of_range_or_of_the_wrong_length_is_refused() {
+        let with = |anticipation: Vec<f64>| {
+            let mut chart = announcing();
+            chart.anticipation = anticipation;
+            Chart::decode(&chart.encode().unwrap())
+        };
+        assert!(with(vec![0.0, 0.5, 1.0]).is_ok());
+        for (what, bad) in [
+            ("nan", vec![0.0, f64::NAN, 0.5]),
+            ("negative", vec![0.0, -0.01, 0.5]),
+            ("over one", vec![0.0, 1.01, 0.5]),
+            ("infinite", vec![0.0, f64::INFINITY, 0.5]),
+            ("one short", vec![0.0, 0.5]),
+            ("one long", vec![0.0, 0.1, 0.2, 0.3]),
+        ] {
+            assert!(with(bad).is_err(), "{what} was accepted");
+        }
+        // None is accepted, and made from the sections.
+        let none = with(vec![]).unwrap();
+        assert_eq!(none.anticipation, synthesized(&none));
+        assert_eq!(none.anticipation.len(), 3);
+    }
+
+    /// The decoder of version 3: the arms `a86fe6351` had. A chart of version 4 is not one of
+    /// them, which is what an old controller does with a chart from a new hub.
+    fn decode_as_version_3(bytes: &[u8]) -> anyhow::Result<()> {
+        let body = bytes.strip_prefix(&MAGIC).unwrap();
+        let (&version, body) = body.split_first().unwrap();
+        match version {
+            3 => decode_whole::<ChartV3>(body).map(drop),
+            2 => decode_whole::<ChartV2>(body).map(drop),
+            _ => anyhow::bail!("chart has unknown version {version}"),
+        }
+    }
+
+    #[test]
+    fn a_decoder_of_version_3_refuses_a_version_4_chart() {
+        let v4 = announcing().encode().unwrap();
+        assert!(decode_as_version_3(&v4).is_err());
+        // The same decoder takes the version 3 chart, and ours takes both.
+        assert!(decode_as_version_3(&from_hex(V3_CHART)).is_ok());
+        assert!(Chart::decode(&from_hex(V3_CHART)).is_ok());
+        assert!(Chart::decode(&v4).is_ok());
+    }
+
+    #[test]
+    fn a_song_of_fewer_than_two_sections_has_no_anticipation() {
+        let mut one = chart();
+        one.sections.truncate(1);
+        let one = one.finish();
+        assert_eq!(one.anticipation.len(), one.curves.loudness.len());
+        assert!(one.anticipation.iter().all(|&v| v == 0.0));
+        let mut none = chart();
+        none.sections.clear();
+        let none = none.finish();
+        assert!(none.anticipation.iter().all(|&v| v == 0.0));
+        for t in [0.0, 0.5, 1.0, 7.9, 19.0] {
+            assert_eq!(one.at(t).anticipation, 0.0);
+            assert_eq!(none.at(t).anticipation, 0.0);
+        }
+        // A chart with no loudness curve has no anticipation to be as long as.
+        let mut bare = chart();
+        bare.curves = CurvesWire::default();
+        bare.anticipation.clear();
+        let bare = bare.finish();
+        assert!(bare.anticipation.is_empty());
+        assert_eq!(bare.at(3.0).anticipation, 0.0);
+    }
+
+    #[test]
+    fn the_drum_weight_here_is_the_curve_else_the_songs() {
+        // A chart of version 1 has no curve and the song's weight of 1.
+        let v1 = Chart::decode(&from_hex(V1_CHART)).unwrap();
+        assert_eq!(v1.drum_at(3.0), 1.0);
+        assert_eq!(v1.at(3.0).drum_local, Some(1.0));
+        // A chart with a curve reads it, between its frames as `curve` does.
+        let mut chart = changing();
+        chart.curves.drum_weight = vec![0.0, 1.0, 0.5];
+        assert_eq!(chart.drum_at(0.0), 0.0);
+        assert_eq!(chart.drum_at(0.25), 0.5);
+        assert_eq!(chart.drum_at(0.5), 1.0);
+        assert_eq!(chart.at(0.5).drum_local, Some(1.0));
+        // Without a curve, the song's weight, kept to 0 to 1.
+        chart.curves.drum_weight.clear();
+        chart.drum_weight = 0.25;
+        assert_eq!(chart.drum_at(7.0), 0.25);
+        chart.drum_weight = 1.5;
+        assert_eq!(chart.drum_at(7.0), 1.0);
+        // A state `Chart::at` did not make has none.
+        assert_eq!(ChartState::default().drum_local, None);
+    }
+
+    #[test]
+    fn the_state_carries_the_loudness_range() {
+        let mut chart = changing();
+        chart.lra = 7.5;
+        assert_eq!(chart.at(2.0).lra, 7.5);
+        assert_eq!(Chart::decode(&from_hex(V1_CHART)).unwrap().at(2.0).lra, 0.0);
+    }
+
+    /// A 30 s analysis bundle whose structure is three sections that come in hard, with the
+    /// anticipation the analysis makes of them.
+    fn bundle_of_a_song() -> chart_analyzer::AnalysisBundle {
+        let samples: Vec<f32> = (0..22_050 * 30)
+            .map(|i| (i as f32 * 0.05).sin() * 0.3)
+            .collect();
+        let mut bundle = chart_analyzer::analyze_bundle(&samples);
+        let d = bundle.duration;
+        let section = |start, end, energy, repeat, confidence| chart_analyzer::chart::Section {
+            start,
+            end,
+            label: "A".into(),
+            energy,
+            repeat,
+            confidence,
+        };
+        bundle.structure.sections = vec![
+            section(0.0, d / 3.0, 0.3, 0, 0.9),
+            section(d / 3.0, 2.0 * d / 3.0, 0.9, 0, 0.8),
+            section(2.0 * d / 3.0, d, 0.4, 1, 0.7),
+        ];
+        bundle.structure.section_stats = vec![
+            chart_analyzer::bundle::SectionStats {
+                avg_drum_weight: 0.0,
+                avg_feel: 0.0,
+                avg_note_density: 0.0,
+                avg_brightness: 0.0,
+                avg_loudness: 0.0,
+            };
+            3
+        ];
+        let nc = bundle.curves.loudness.len();
+        bundle.curves.anticipation = chart_analyzer::bundle::anticipation(
+            &bundle.structure.sections,
+            nc,
+            &chart_analyzer::Params::default(),
+        );
+        bundle.validate().unwrap();
+        bundle
+    }
+
+    #[test]
+    fn from_bundle_and_from_analysis_agree_on_every_lookup_with_the_meter_search_off() {
+        let bundle = bundle_of_a_song();
+        let from_bundle = Chart::from_bundle(&bundle);
+        let from_analysis = Chart::from_analysis(bundle.to_chart());
+        assert!(from_bundle.anticipation.iter().any(|&v| v > 0.0));
+        assert!(
+            from_bundle
+                .anticipation
+                .iter()
+                .zip(&from_analysis.anticipation)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+                && from_bundle.anticipation.len() == from_analysis.anticipation.len()
+        );
+        let mut t = -1.0;
+        while t < bundle.duration + 2.0 {
+            assert_eq!(from_bundle.at(t), from_analysis.at(t), "{t}");
+            t += 0.173;
+        }
+        // The one segment of the bundle ends with the song, the one of `from_analysis` with the
+        // last of the beats and sections: that may differ, and no lookup does.
+        assert_eq!(from_bundle.meter_segments.len(), 1);
+    }
+
+    #[test]
+    fn from_bundle_carries_the_bundles_anticipation_to_the_bit() {
+        let mut bundle = bundle_of_a_song();
+        let nc = bundle.curves.loudness.len();
+        // A curve of the bundle's own that the sections do not make.
+        bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
+        bundle.validate().unwrap();
+        let chart = Chart::from_bundle(&bundle);
+        assert!(
+            chart.anticipation.len() == nc
+                && chart
+                    .anticipation
+                    .iter()
+                    .zip(&bundle.curves.anticipation)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_ne!(chart.anticipation, synthesized(&chart));
+        assert_eq!(
+            chart.at(0.3).anticipation,
+            curve(&chart.anticipation, chart.curves.hop, 0.3)
+        );
+        // The default analysis makes the same curve as the one the version 3 reader makes.
+        let analysis = bundle_of_a_song();
+        assert_eq!(
+            Chart::from_analysis(analysis.to_chart()).anticipation,
+            analysis.curves.anticipation
+        );
+    }
+
+    #[test]
+    fn an_invalid_bundle_falls_back_to_the_synthesized_anticipation() {
+        let mut bundle = bundle_of_a_song();
+        bundle.curves.anticipation[3] = 2.0;
+        assert!(bundle.validate().is_err());
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.anticipation, synthesized(&chart));
+        // So does a curve of the wrong length.
+        let mut bundle = bundle_of_a_song();
+        bundle.curves.anticipation.pop();
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.anticipation, synthesized(&chart));
+        assert_eq!(chart.anticipation.len(), chart.curves.loudness.len());
     }
 
     #[test]

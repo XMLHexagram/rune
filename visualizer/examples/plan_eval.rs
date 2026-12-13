@@ -389,7 +389,7 @@ fn loudness_at(loudness: &[f64], hop: f64, t: f64) -> f64 {
 }
 
 /// The series a run keeps of each track, for `compare`: the lab's columns of these names.
-const KEPT: [&str; 7] = [
+const KEPT: [&str; 10] = [
     "tempo",
     "beat_tempo",
     "locked",
@@ -397,7 +397,65 @@ const KEPT: [&str; 7] = [
     "hit",
     "intensity",
     "drive",
+    "build",
+    "dynamics",
+    "cues",
 ];
+
+/// A ramp of `build` ends within this many buckets (1/20 s each) of the bucket of a cue: one plan
+/// step (1/60 s) and one hop of the chart's curves (about 50 ms), as the buckets fall.
+const RAMP_CUE_BUCKETS: usize = 2;
+
+/// What a run says of the `build` series against the `cues` one (see [`ramps_and_cues`]).
+#[derive(Debug, Default, PartialEq)]
+struct Ramps {
+    /// Where each ramp ends: the last bucket of a run of buckets above 0, the one before it fell.
+    ends: Vec<usize>,
+    /// How many of them have a cue within [`RAMP_CUE_BUCKETS`] after, and how many have none but
+    /// follow a cue by less than `CUE_GAP` (the cue was held back), and how many have neither.
+    on_cue: usize,
+    gap_held: usize,
+    unexplained: usize,
+}
+
+/// The ramps of `build` (each ends where the series falls) and whether a cue of `cues` (a count
+/// per bucket) comes where it ends. A cue held back by the least gap between two (`CUE_GAP`) is
+/// told apart from a ramp with none to be seen.
+fn ramps_and_cues(build: &[f32], cues: &[f32]) -> Ramps {
+    let value = |i: usize| {
+        build
+            .get(i)
+            .copied()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    };
+    let cue = |i: usize| {
+        cues.get(i)
+            .copied()
+            .is_some_and(|c| c.is_finite() && c > 0.0)
+    };
+    let gap = (visualizer::CUE_GAP * f64::from(LAB_RATE)).ceil() as usize;
+    let mut out = Ramps::default();
+    // A ramp ends where the series first falls; it may take more than one bucket to reach 0.
+    let mut falling = false;
+    for i in 0..build.len().saturating_sub(1) {
+        let (now, next) = (value(i), value(i + 1));
+        if next > now {
+            falling = false;
+        } else if next < now && now > 0.0 && !falling {
+            falling = true;
+            out.ends.push(i);
+            if (i..=i + RAMP_CUE_BUCKETS).any(cue) {
+                out.on_cue += 1;
+            } else if (i.saturating_sub(gap)..i).any(cue) {
+                out.gap_held += 1;
+            } else {
+                out.unexplained += 1;
+            }
+        }
+    }
+    out
+}
 
 /// The value at the quantile `q` (0 to 1) of the sorted `values`, nearest rank; none when empty.
 fn quantile(values: &[f64], q: f64) -> Option<f64> {
@@ -448,6 +506,20 @@ fn evaluate_full(
     setup: &Setup,
 ) -> Result<Evaluated> {
     let (loudness, hop) = (analysis.curves.loudness.clone(), analysis.curves.hop);
+    let song = json!({
+        "bpm": analysis.tempo.bpm,
+        "sections": analysis.sections.len(),
+        "lra": analysis.lra,
+        "drum_weight": analysis.drum_weight,
+        // The least of the drum curve over the song (the song's weight where it has no curve).
+        "drum_curve_min": analysis
+            .curves
+            .drum_weight
+            .iter()
+            .copied()
+            .reduce(f64::min)
+            .unwrap_or(analysis.drum_weight),
+    });
     let chart = Chart::from_analysis(analysis);
     let (plan, columns) = plan_builtin(&chart, &setup.scene, setup.seed, setup.chances)?;
     let series = plan.series.as_ref().context("the plan has no series")?;
@@ -569,6 +641,14 @@ fn evaluate_full(
         .map(|c| c.id.as_str())
         .collect();
     let locked = col("locked");
+    let signals = signals_of_phase_4(
+        &song,
+        &plan,
+        col("build"),
+        col("dynamics"),
+        col("cues"),
+        minutes,
+    );
 
     let kept: Vec<(&'static str, Vec<f32>)> = KEPT
         .iter()
@@ -625,8 +705,94 @@ fn evaluate_full(
         },
         "pixel_city": {"events": pixel, "per_min": pixel_per_minute},
         "unseen_columns": unseen,
+        "chart": song,
+        "build": signals["build"],
+        "dynamics": signals["dynamics"],
     });
     Ok(Evaluated { row, series: kept })
+}
+
+/// The new signals of phase 4 in a track's row: `build` (its range, the ramps, how many end on a
+/// cue) and `dynamics` (its range, whether it is steady after the first 5 s and what the mapping
+/// of the track's `lra` says).
+fn signals_of_phase_4(
+    song: &Value,
+    plan: &SongPlan,
+    build: Option<&[f32]>,
+    dynamics: Option<&[f32]>,
+    cues: Option<&[f32]>,
+    minutes: f64,
+) -> Value {
+    let rate = f64::from(LAB_RATE);
+    let finite = |series: Option<&[f32]>| -> Vec<f32> {
+        series
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect()
+    };
+    let unit = |v: &[f32]| v.iter().all(|x| (0.0..=1.0).contains(x));
+    let sections = song["sections"].as_u64().unwrap_or(0);
+
+    let b = finite(build);
+    let ramps = ramps_and_cues(build.unwrap_or_default(), cues.unwrap_or_default());
+    let strong: Vec<usize> = plan
+        .moments
+        .iter()
+        .filter(|m| m.strength == Strength::Strong)
+        .map(|m| (m.time * rate).floor() as usize)
+        .collect();
+    let with_ramp = strong
+        .iter()
+        .filter(|&&at| {
+            ramps
+                .ends
+                .iter()
+                .any(|&e| e <= at && at <= e + RAMP_CUE_BUCKETS)
+        })
+        .count();
+    let explained = ramps.ends.len() - ramps.gap_held;
+    let build = json!({
+        "in_unit": unit(&b),
+        "max": b.iter().copied().fold(0.0f32, f32::max),
+        "zero_without_two_sections": sections >= 2 || b.iter().all(|&v| v == 0.0),
+        "ramps": ramps.ends.len(),
+        "ramps_per_min": opt((minutes > 0.0).then(|| ramps.ends.len() as f64 / minutes)),
+        "ramps_on_cue": ramps.on_cue,
+        "ramps_gap_held": ramps.gap_held,
+        "ramps_unexplained": ramps.unexplained,
+        "ramps_on_cue_share": opt((explained > 0).then(|| ramps.on_cue as f64 / explained as f64)),
+        "strong_moments": strong.len(),
+        "strong_moments_with_ramp": with_ramp,
+    });
+
+    let all = dynamics.unwrap_or_default();
+    let after: Vec<f32> = all
+        .iter()
+        .enumerate()
+        .filter(|&(i, v)| i as f64 / rate >= 5.0 && v.is_finite())
+        .map(|(_, &v)| v)
+        .collect();
+    let lra = song["lra"].as_f64().unwrap_or(0.0);
+    let expected = if lra > 0.0 {
+        lra / (lra + visualizer::LRA_HALF)
+    } else {
+        visualizer::DYNAMICS_UNKNOWN
+    };
+    let (lo, hi) = (
+        after.iter().copied().fold(f32::INFINITY, f32::min),
+        after.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+    );
+    let d = finite(dynamics);
+    let dynamics = json!({
+        "in_unit": unit(&d),
+        "value": opt(after.last().map(|&v| f64::from(v))),
+        "expected": round(expected),
+        "steady_after_5s": after.is_empty() || (hi - lo) <= 1e-6,
+        "matches_lra": after.last().is_none_or(|&v| (f64::from(v) - expected).abs() < 1e-4),
+    });
+    json!({"build": build, "dynamics": dynamics})
 }
 
 // ---- The run: files in, JSONL and Markdown out. ----
@@ -672,7 +838,7 @@ fn markdown(setup: &Setup, cells: &BTreeMap<String, Vec<Value>>) -> String {
          `strict` counts the effects that may flash, `worst` adds every hard cut. `flow` and `band_*` are not measured.\n\n",
         setup.scene, setup.seed, setup.effects
     );
-    let columns: [(&str, &[&str], usize); 11] = [
+    let columns: [(&str, &[&str], usize); 13] = [
         ("hits/min", &["hits_per_min"], 1),
         ("cuts/min", &["cuts_per_min"], 1),
         ("strong/min", &["moments_strong_per_min"], 2),
@@ -688,6 +854,8 @@ fn markdown(setup: &Setup, cells: &BTreeMap<String, Vec<Value>>) -> String {
         ("flash worst", &["flash_lower_bound", "worst_max_per_s"], 0),
         ("r(intensity)", &["corr_loudness", "intensity"], 2),
         ("r(drive)", &["corr_loudness", "drive"], 2),
+        ("ramps/min", &["build", "ramps_per_min"], 2),
+        ("dynamics", &["dynamics", "value"], 2),
     ];
     let pixel = ["beat", "low", "mid", "high", "accent"];
     let mut over: Vec<String> = Vec::new();
@@ -1285,8 +1453,139 @@ fn main() -> Result<()> {
             args.next();
             tolerances_command(args)
         }
+        Some("stats") => {
+            args.next();
+            stats_command(args)
+        }
         _ => run(&parse_args(args)?),
     }
+}
+
+// ---- `stats`: one number of every chart of a split. ----
+
+/// The statistics of one analyzer field over the tracks of a split:
+/// `plan_eval stats --field lra --tracks tracks.jsonl --charts DIR --split dev
+/// [--split-file split.json] [--expect N] [--md FILE]`.
+///
+/// The tracks are those of an `eval` run, as `plan_eval` reads them. With `--split-file` the run's
+/// tracks of the split must be exactly the ones the file assigns to it (`assignments`: audio path
+/// to split), and with `--expect N` there must be N of them (864 for dev): a run with another set
+/// of tracks is an error, not a number for a constant. Prints the count, the median (the mean of
+/// the two middle values for an even count), the mean, the deciles and a histogram.
+fn stats_command(args: impl IntoIterator<Item = String>) -> Result<()> {
+    let mut args = args.into_iter();
+    let (mut field, mut tracks, mut charts, mut split) = (None, None, None, "dev".to_string());
+    let (mut split_file, mut expect, mut md) = (None, None, None);
+    while let Some(arg) = args.next() {
+        let mut value = |what: &str| args.next().with_context(|| format!("{arg} needs {what}"));
+        match arg.as_str() {
+            "--field" => field = Some(value("a field")?),
+            "--tracks" => tracks = Some(PathBuf::from(value("a file")?)),
+            "--charts" => charts = Some(PathBuf::from(value("a directory")?)),
+            "--split" => split = value("dev, test or excluded")?,
+            "--split-file" => split_file = Some(PathBuf::from(value("a file")?)),
+            "--expect" => expect = Some(value("a number")?.parse::<usize>().context("--expect")?),
+            "--md" => md = Some(PathBuf::from(value("a path")?)),
+            other => bail!("unknown option {other}"),
+        }
+    }
+    let field = field.context("stats needs --field (lra)")?;
+    anyhow::ensure!(field == "lra", "stats reads --field lra, not {field:?}");
+    let (tracks, charts) = (
+        tracks.context("stats needs --tracks")?,
+        charts.context("stats needs --charts")?,
+    );
+    let items: Vec<Item> = load_tracks(&tracks, &charts, None)?
+        .into_iter()
+        .filter(|item| item.split == split)
+        .collect();
+    if let Some(n) = expect {
+        anyhow::ensure!(
+            items.len() == n,
+            "{} tracks of {split}, not {n}",
+            items.len()
+        );
+    }
+    if let Some(path) = &split_file {
+        let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let file: Value = serde_json::from_str(&text)?;
+        let pinned: BTreeSet<String> = file["assignments"]
+            .as_object()
+            .context("the split file has no assignments")?
+            .iter()
+            .filter(|(_, s)| s.as_str() == Some(split.as_str()))
+            .map(|(audio, _)| audio.clone())
+            .collect();
+        let mut seen = BTreeSet::new();
+        for line in fs::read_to_string(&tracks)?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+        {
+            let row: Value = serde_json::from_str(line)?;
+            if row["split"].as_str() == Some(split.as_str()) {
+                seen.insert(row["audio"].as_str().unwrap_or_default().to_string());
+            }
+        }
+        anyhow::ensure!(
+            seen == pinned,
+            "the tracks of {split} are not those of {}: {} only in the run, {} only in the file",
+            path.display(),
+            seen.difference(&pinned).count(),
+            pinned.difference(&seen).count()
+        );
+    }
+    let mut values = Vec::with_capacity(items.len());
+    for item in &items {
+        let text = fs::read_to_string(&item.chart)
+            .with_context(|| format!("the chart of {}", item.name))?;
+        let chart: Value =
+            serde_json::from_str(&text).with_context(|| format!("the chart of {}", item.name))?;
+        // A chart made before the range was measured has none: 0, as the visualizer reads it.
+        let v = chart["lra"].as_f64().unwrap_or(0.0);
+        anyhow::ensure!(v.is_finite() && v >= 0.0, "{} has an lra of {v}", item.name);
+        values.push(v);
+    }
+    values.sort_by(f64::total_cmp);
+    anyhow::ensure!(!values.is_empty(), "no track of {split}");
+    let n = values.len();
+    let median = if n % 2 == 1 {
+        values[n / 2]
+    } else {
+        (values[n / 2 - 1] + values[n / 2]) / 2.0
+    };
+    let zeros = values.iter().filter(|&&v| v == 0.0).count();
+    let mean = values.iter().sum::<f64>() / n as f64;
+    let mut out = format!(
+        "field {field}, split {split}, n = {n}, tracks with 0: {zeros}\n\nmedian {median}\nmean {mean:.4}\nmin {}\nmax {}\n\n| quantile | {field} |\n|---:|---:|\n",
+        values[0],
+        values[n - 1]
+    );
+    for d in 0..=10 {
+        let q = f64::from(d) / 10.0;
+        out += &format!(
+            "| {:.1} | {} |\n",
+            q,
+            quantile(&values, q).unwrap_or(f64::NAN)
+        );
+    }
+    let top = values[n - 1].max(1.0);
+    out += "\n| from | to | tracks |\n|---:|---:|---:|\n";
+    let width = 2.0;
+    let mut low = 0.0;
+    while low < top {
+        let count = values
+            .iter()
+            .filter(|&&v| v >= low && v < low + width)
+            .count()
+            + usize::from(low + width >= top && values[n - 1] == low + width);
+        out += &format!("| {low} | {} | {count} |\n", low + width);
+        low += width;
+    }
+    match md {
+        Some(path) => fs::write(&path, &out).with_context(|| path.display().to_string())?,
+        None => print!("{out}"),
+    }
+    Ok(())
 }
 
 // ---- Series files, the paired comparison and the tolerances. ----
@@ -2981,5 +3280,96 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
         assert!(err.contains("twice"), "{err}");
         assert_eq!(ok.len(), 2);
+    }
+
+    #[test]
+    fn a_ramp_of_build_ends_where_it_falls_and_is_told_apart_by_its_cue() {
+        // Buckets of 1/20 s. A ramp, a fall in two steps (counted once), the cue a bucket later.
+        let mut build = vec![0.0f32; 400];
+        let mut cues = vec![0.0f32; 400];
+        for (k, i) in (100..130).enumerate() {
+            build[i] = 0.02 * (k + 1) as f32;
+        }
+        build[130] = 0.3;
+        let r = ramps_and_cues(&build, &cues);
+        assert_eq!((r.ends.len(), r.on_cue, r.unexplained), (1, 0, 1), "{r:?}");
+        assert_eq!(r.ends, [129]);
+        cues[131] = 1.0;
+        let r = ramps_and_cues(&build, &cues);
+        assert_eq!((r.on_cue, r.gap_held, r.unexplained), (1, 0, 0), "{r:?}");
+        // A cue three seconds before the end of the ramp that no cue follows: it was held back.
+        cues[131] = 0.0;
+        cues[129 - 60] = 1.0;
+        let r = ramps_and_cues(&build, &cues);
+        assert_eq!((r.on_cue, r.gap_held, r.unexplained), (0, 1, 0), "{r:?}");
+        // Two ramps, the second starting where the first falls: two ends.
+        let mut build = vec![0.0f32; 400];
+        for (k, i) in (10..40).enumerate() {
+            build[i] = 0.03 * (k + 1) as f32;
+        }
+        for (k, i) in (40..70).enumerate() {
+            build[i] = 0.03 * (k + 1) as f32;
+        }
+        let r = ramps_and_cues(&build, &vec![0.0; 400]);
+        assert_eq!(r.ends, [39, 69]);
+        // NaN is 0, and a series with no ramp has none.
+        assert!(ramps_and_cues(&[f32::NAN; 10], &[]).ends.is_empty());
+        assert!(ramps_and_cues(&[], &[]).ends.is_empty());
+    }
+
+    #[test]
+    fn stats_refuses_a_split_that_is_not_the_pinned_one() {
+        let dir = std::env::temp_dir().join(format!("plan_eval_stats_{}", std::process::id()));
+        fs::create_dir_all(dir.join("charts")).unwrap();
+        let rows = ["/a/one.wav", "/a/two.wav"];
+        let mut tracks = String::new();
+        for (i, audio) in rows.iter().enumerate() {
+            let key = format!("{:016x}", fnv1a(audio.as_bytes()));
+            fs::write(
+                dir.join("charts").join(format!("{key}.json")),
+                format!("{{\"lra\": {}}}", 4 + 2 * i),
+            )
+            .unwrap();
+            tracks += &format!("{{\"audio\": \"{audio}\", \"split\": \"dev\"}}\n");
+        }
+        fs::write(dir.join("tracks.jsonl"), tracks).unwrap();
+        fs::write(
+            dir.join("split.json"),
+            r#"{"assignments": {"/a/one.wav": "dev", "/a/two.wav": "dev", "/a/three.wav": "test"}}"#,
+        )
+        .unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let args = |extra: &[&str]| -> Vec<String> {
+            let mut all: Vec<String> = [
+                "--field".to_string(),
+                "lra".to_string(),
+                "--tracks".to_string(),
+                path("tracks.jsonl"),
+                "--charts".to_string(),
+                path("charts"),
+                "--md".to_string(),
+                path("out.md"),
+            ]
+            .into();
+            all.extend(extra.iter().map(|s| s.to_string()));
+            all
+        };
+        let split = dir.join("split.json");
+        let split = split.to_str().unwrap();
+        stats_command(args(&["--split-file", split, "--expect", "2"])).unwrap();
+        let out = fs::read_to_string(dir.join("out.md")).unwrap();
+        assert!(out.contains("n = 2") && out.contains("median 5\n"), "{out}");
+        // Another count, another set of tracks, another field: refused.
+        assert!(stats_command(args(&["--expect", "864"])).is_err());
+        fs::write(
+            split,
+            r#"{"assignments": {"/a/one.wav": "dev", "/a/two.wav": "test"}}"#,
+        )
+        .unwrap();
+        assert!(stats_command(args(&["--split-file", split])).is_err());
+        let mut field = args(&[]);
+        field[1] = "bpm".to_string();
+        assert!(stats_command(field).is_err());
+        fs::remove_dir_all(&dir).ok();
     }
 }

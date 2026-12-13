@@ -1,6 +1,6 @@
 //! The check of the beat segments of an `AnalysisBundle` (`motion.meter_segments`) through the
 //! real chart: the bundle of E1's analysis goes to `visualizer::Chart::from_bundle`, over the
-//! version 3 wire (`encode`, `decode`), and `Chart::at` is what the scenes read. The contract of
+//! version 4 wire (`encode`, `decode`), and `Chart::at` is what the scenes read. The contract of
 //! `architecture-v3.md` section 3 it is held to:
 //!
 //! - the scene clock (`ChartState::beat`) is the accumulated *quarter* phase: each beat adds its
@@ -37,11 +37,11 @@ fn analysis(s: &Song) -> (AnalysisBundle, Truth) {
     (b, truth)
 }
 
-/// The chart of a bundle as a controller has it: over the version 3 wire.
+/// The chart of a bundle as a controller has it: over the version 4 wire.
 fn chart_of(b: &AnalysisBundle) -> Chart {
     let chart = Chart::from_bundle(b);
     let bytes = chart.encode().expect("encodes");
-    assert_eq!(&bytes[..5], b"\xFFRCH\x03");
+    assert_eq!(&bytes[..5], b"\xFFRCH\x04");
     let back = Chart::decode(&bytes).expect("decodes");
     assert_eq!(back.encode().unwrap(), bytes, "the wire round trip");
     back

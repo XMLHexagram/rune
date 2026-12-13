@@ -16,6 +16,8 @@ mod presets;
 mod rhythm;
 mod scene;
 mod switching;
+#[cfg(test)]
+mod test_songs;
 mod transition;
 
 use std::collections::VecDeque;
@@ -65,7 +67,7 @@ pub use presets::{Location, PresetInfo, PresetLoadError, VisualizerInputs};
 use presets::{Preset, PresetList};
 pub use rhythm::{BeatTracker, Rhythm};
 pub use scene::SceneInputs;
-pub use scene::{DeviceTier, ShotSize, Tier};
+pub use scene::{CUE_GAP, DYNAMICS_UNKNOWN, DeviceTier, LRA_HALF, ShotSize, Tier};
 pub use transition::{CutInStyle, TransitionUniforms};
 use transition::{Durations, Transition};
 
@@ -86,7 +88,7 @@ pub fn analyze_chart_file_with_prior(
     prior: Option<&SemanticPrior>,
 ) -> anyhow::Result<Vec<u8>> {
     let cancelled = AtomicBool::new(false);
-    Chart::from_analysis(chart_analyzer::analyze_file_with_prior(
+    Chart::from_bundle(&chart_analyzer::analyze_file_bundle_with_prior(
         fsio,
         path,
         &cancelled,
@@ -97,7 +99,7 @@ pub fn analyze_chart_file_with_prior(
 }
 
 /// [`analyze_chart_file`] of audio that is no file here, such as the whole of a streamed track
-/// (see [`chart_analyzer::analyze_source`]); `name` names it. It stops, with an error, once
+/// (see [`chart_analyzer::analyze_source_bundle`]); `name` names it. It stops, with an error, once
 /// `cancel` is set.
 pub fn analyze_chart_source(
     reader: Box<dyn MediaSource>,
@@ -105,7 +107,7 @@ pub fn analyze_chart_source(
     name: &str,
     cancel: &AtomicBool,
 ) -> anyhow::Result<Vec<u8>> {
-    Chart::from_analysis(chart_analyzer::analyze_source(
+    Chart::from_bundle(&chart_analyzer::analyze_source_bundle(
         reader, extension, name, cancel,
     )?)
     .encode()

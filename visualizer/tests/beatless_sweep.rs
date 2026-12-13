@@ -135,3 +135,31 @@ fn the_beat_events_never_rise_with_the_hint_and_a_full_hint_makes_them_silent() 
         beats.iter().map(|e| e.strength).collect::<Vec<_>>()
     );
 }
+
+/// The signals of phase 4 read the song, not the beat: the beatless hint lowers the beat's
+/// confidence and the pulse, and leaves `build` and `dynamics` (which come from the sections and
+/// the loudness range) where they were.
+#[test]
+fn build_and_dynamics_do_not_move_with_the_beatless_hint() {
+    let (pcm, _) = render(&song(vec![stretch(4, 4, 18)], 120.0));
+    let front = front_with(&pcm, &Params::default());
+    let base = chart_with_hint(&front, None);
+    let t_end = 130.0;
+    let mut t = 0.0;
+    let at = |chart: &Chart, t: f64| {
+        let s = chart.at(t);
+        (
+            s.anticipation.to_bits(),
+            s.lra.to_bits(),
+            s.drum_weight.to_bits(),
+        )
+    };
+    while t < t_end {
+        let want = at(&base, t);
+        for i in 1..=10 {
+            let chart = chart_with_hint(&front, Some(f64::from(i) / 10.0));
+            assert_eq!(at(&chart, t), want, "hint {i} at {t}");
+        }
+        t += 7.3;
+    }
+}
