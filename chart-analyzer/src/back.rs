@@ -10,14 +10,15 @@
 use crate::bundle::{self, AnalysisBundle};
 use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
 use crate::diag::{Diagnostics, diagnostics};
-use crate::drum::{Streams, drum_weight, relabel, song_measure};
+use crate::drum::{Streams, drum_weight, fused_drum_weight, relabel, song_measure};
 use crate::front::{CFPS, CHOP, EPS, EPS32, FPS, Front, SR};
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{floor_div, interp, mean, median, modulo, percentile, round_to, searchsorted, std};
 use crate::params::Params;
+use crate::prior::{SanitizedPrior, SemanticPrior};
 use crate::sections::{SectionInput, feature_stack, phrase_starts, sections};
 use crate::streams::{lead_stream, pick};
-use crate::tempo::{OctaveEvidence, dp_beats, feel, near_max, tempo_diag, tempo_window};
+use crate::tempo::{OctaveEvidence, dp_beats, feel, near_max, tempo_diag_with_prior, tempo_window};
 use std::cmp::Ordering;
 
 /// A prefix shorter than this is too short for the tempo windows (8 s, see `window_acfs`).
@@ -114,8 +115,14 @@ pub fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
 /// What the rhythm half of `back()` finds, and 1b's sections, lead and curves need.
 pub struct Rhythm {
     pub odfs: Odfs,
-    /// The song's drum weight, 0 to 1 (see `drum`).
+    /// The song's drum weight, 0 to 1 (see `drum`): the one the streams are relabelled with and
+    /// the chart carries. With a semantic prior it may be lower than `drum_weight_octave`.
     pub drum_weight: f64,
+    /// The song's drum weight from the signal alone: the one the slow candidate (C3) reads, so
+    /// that a prior never halves the tempo of a song with drums in it.
+    pub drum_weight_octave: f64,
+    /// The song's measure (see `drum::song_measure`), 0 with no events.
+    pub song_measure: f64,
     /// The events of the stream the drum measure read (`Params::drum_stream`: low or mid), as
     /// picked: the chart's events of that stream.
     pub measured: Vec<[f64; 2]>,
@@ -351,6 +358,19 @@ pub fn rhythm_with_beat_odf(
     params: &Params,
     beat_odf: Option<&[f64]>,
 ) -> Rhythm {
+    rhythm_with_prior(f, nf, nc, params, beat_odf, None)
+}
+
+/// [`rhythm_with_beat_odf`] with the semantic prior `sem` (already sanitized, and `None` when
+/// nothing in it is read: see `prior::effective`).
+pub fn rhythm_with_prior(
+    f: &Front,
+    nf: usize,
+    nc: usize,
+    params: &Params,
+    beat_odf: Option<&[f64]>,
+    sem: Option<&SanitizedPrior>,
+) -> Rhythm {
     let odfs = odf_streams(f, nf, params);
     // The measure reads the events of one percussive stream as they are picked, before the drum
     // weight is applied to them.
@@ -364,17 +384,28 @@ pub fn rhythm_with_beat_odf(
     } else {
         pick(measured, gap, params)
     };
-    let w_song = if nf == 0 {
-        1.0
+    let m_song = if nf == 0 {
+        0.0
     } else {
-        drum_weight(song_measure(f, nf, &events, gap), params)
+        song_measure(f, nf, &events, gap)
+    };
+    // The octave stage reads the signal's weight; the relabel and the chart the fused one.
+    let (w_song, w_relabel) = if nf == 0 {
+        (1.0, 1.0)
+    } else {
+        (
+            drum_weight(m_song, params),
+            fused_drum_weight(m_song, sem, params),
+        )
     };
     let odf = onset_strength_with(f, nf, params);
     let ctimes: Vec<f64> = (0..nc).map(|i| i as f64 / CFPS).collect();
     let loud01 = loudness01(&f.loud[..nc], params);
     let mut r = Rhythm {
         odfs,
-        drum_weight: w_song,
+        drum_weight: w_relabel,
+        drum_weight_octave: w_song,
+        song_measure: m_song,
         measured: events,
         odf,
         song_feel: 0.0,
@@ -418,7 +449,7 @@ pub fn rhythm_with_beat_odf(
         / (act_sum + EPS);
     r.feels = fl.values;
     r.fcenters = fl.centers;
-    let (t, octave) = tempo_diag(&r.odf, r.song_feel, w_song, params);
+    let (t, octave) = tempo_diag_with_prior(&r.odf, r.song_feel, w_song, sem, params);
     r.octave = Some(octave);
     let slow_periods = t.slow_periods.clone();
     let slow_clarity = t.slow_clarity.clone();
@@ -592,21 +623,54 @@ pub fn back(f: &Front, samples: Option<usize>) -> Chart {
 
 /// [`back`] with `params` in place of the defaults.
 pub fn back_with(f: &Front, samples: Option<usize>, params: &Params) -> Chart {
-    back_impl(f, samples, params).0
+    back_with_prior(f, samples, None, params)
+}
+
+/// [`back_with`] with a semantic prior. A prior that is `None`, empty, all rejected or holds
+/// nothing a stage reads gives the very chart `back_with` gives, to the bit (`prior::effective`
+/// sends all of them through the path of `None`).
+pub fn back_with_prior(
+    f: &Front,
+    samples: Option<usize>,
+    prior: Option<&SemanticPrior>,
+    params: &Params,
+) -> Chart {
+    let sem = crate::prior::effective(prior, params);
+    back_impl(f, samples, params, sem.as_ref()).0
 }
 
 /// The [`AnalysisBundle`] of the first `samples` samples of a `front` result: the chart `back_with`
 /// makes (`AnalysisBundle::to_chart` gives it back, to the byte) in its blocks, with the
 /// features the chart does not carry.
 pub fn back_bundle_with(f: &Front, samples: Option<usize>, params: &Params) -> AnalysisBundle {
+    back_bundle_with_prior(f, samples, None, params)
+}
+
+/// [`back_bundle_with`] with a semantic prior (see [`back_with_prior`]); the tempo block says
+/// whether a prior took part (`prior_used`) and whether it moved the octave (`prior_shifted`).
+pub fn back_bundle_with_prior(
+    f: &Front,
+    samples: Option<usize>,
+    prior: Option<&SemanticPrior>,
+    params: &Params,
+) -> AnalysisBundle {
     let nc = cut(f, samples).2;
-    let (chart, _, octave, odd) = back_impl(f, samples, params);
-    bundle::from_chart(chart, octave.as_ref(), odd.as_ref(), f, nc, params)
+    let sem = crate::prior::effective(prior, params);
+    let (chart, _, octave, odd) = back_impl(f, samples, params, sem.as_ref());
+    bundle::from_chart(
+        chart,
+        octave.as_ref(),
+        odd.as_ref(),
+        sem.is_some(),
+        f,
+        nc,
+        params,
+    )
 }
 
 /// [`back_with`] and the [`Diagnostics`] of the analysis; the chart is the same one, to the byte.
 pub fn back_with_diag(f: &Front, samples: Option<usize>, params: &Params) -> (Chart, Diagnostics) {
-    let (chart, nf, octave, _) = back_impl(f, samples, params);
+    let (chart, nf, octave, _) = back_impl(f, samples, params, None);
     let diag = diagnostics(f, nf, &chart, octave, params);
     (chart, diag)
 }
@@ -616,6 +680,7 @@ fn back_impl(
     f: &Front,
     samples: Option<usize>,
     params: &Params,
+    sem: Option<&SanitizedPrior>,
 ) -> (
     Chart,
     usize,
@@ -624,10 +689,19 @@ fn back_impl(
 ) {
     let (samples, nf, nc) = cut(f, samples);
     let duration = samples as f64 / SR as f64;
-    let r = rhythm(f, nf, nc, params);
+    let r = rhythm_with_prior(f, nf, nc, params, None, sem);
     let mut chart = Chart::empty(round_to(duration, 3));
     chart.tempo = r.tempo.clone();
     chart.beats = r.beats.clone();
+    // The beatless hint fades the beat-driven visuals, not the grid: the beats stay where the
+    // signal put them and only their confidence (and the beat curve) goes down.
+    let beat_visual = sem.map_or(1.0, |s| s.beat_visual_weight(params));
+    if beat_visual != 1.0 {
+        for b in &mut chart.beats {
+            b.confidence = round_to(b.confidence * beat_visual, 3);
+            b.strength = round_to(b.strength * beat_visual, 3);
+        }
+    }
     chart.meter = r.meter.clone();
     chart.drum_weight = round_to(r.drum_weight, 3);
 
@@ -668,6 +742,7 @@ fn back_impl(
             high: pick(high, params.pick_gaps[2], params),
             harmonic: pick(harmonic, params.pick_gaps[3], params),
         },
+        sem,
         params,
     );
     chart.streams.low.events = s.low;
@@ -697,7 +772,7 @@ fn back_impl(
             if r.conf_w.is_empty() {
                 0.0
             } else {
-                interp(t, &r.ccenters, &r.conf_w)
+                interp(t, &r.ccenters, &r.conf_w) * beat_visual
             }
         })
         .collect();
@@ -729,6 +804,7 @@ fn back_impl(
             &r.measured,
             params.pick_gaps[params.drum_stream.min(1)],
             &r.ctimes,
+            sem,
             params,
         )),
     };

@@ -54,7 +54,7 @@
 //! - `--jsonl PATH`: one JSON object per track. `--md PATH`: the summary (default: standard
 //!   output).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -820,6 +820,8 @@ struct Item {
     split: String,
     dataset: String,
     drums: String,
+    /// `none`, `some` or `absent` (`eval --priors`); `none` where the track list says nothing.
+    prior_mode: String,
     truth: TruthSource,
 }
 
@@ -875,6 +877,7 @@ fn load_tracks(tracks: &Path, charts: &Path, manifest: Option<&Path>) -> Result<
             split: text("split"),
             dataset: text("dataset"),
             drums: text("drums"),
+            prior_mode: row["prior_mode"].as_str().unwrap_or("none").to_string(),
             truth,
         });
     }
@@ -1037,6 +1040,7 @@ fn evaluate_item(item: &Item, options: &Options) -> Result<Evaluated> {
     done.row["split"] = json!(item.split);
     done.row["dataset"] = json!(item.dataset);
     done.row["drums"] = json!(item.drums);
+    done.row["prior_mode"] = json!(item.prior_mode);
     done.row["seeds"] = json!({"first": options.setup.seed, "n": options.seeds, "values": by_seed});
     Ok(done)
 }
@@ -1067,6 +1071,7 @@ fn run(options: &Options) -> Result<()> {
             split: String::new(),
             dataset: String::new(),
             drums: String::new(),
+            prior_mode: "none".to_string(),
         });
     }
     let series_dir = options.out.as_ref().map(|d| d.join("series"));
@@ -1457,6 +1462,38 @@ fn compare_runs(
     charts: (&Path, &Path),
 ) -> Result<Comparison> {
     let (base_rows, new_rows) = (load_run(base)?, load_run(new)?);
+    // A run keyed by split: two runs are compared on one split, named with `--split` unless the
+    // base has only one, and a track must be in the same split in both. An unkeyed `plan.jsonl`
+    // (one that mixes the splits) is never compared as a whole.
+    let splits: BTreeSet<&str> = base_rows
+        .values()
+        .filter(|r| r.get("error").is_none())
+        .map(|r| r["split"].as_str().unwrap_or(""))
+        .collect();
+    if split.is_none() && splits.len() > 1 {
+        bail!("the base run has the splits {splits:?}: compare one of them with --split");
+    }
+    for (key, b) in &base_rows {
+        if let Some(n) = new_rows.get(key)
+            && b["split"] != n["split"]
+            && b.get("error").is_none()
+            && n.get("error").is_none()
+        {
+            bail!(
+                "{key} is in split {} in the base and {} in the new run: the runs do not share a split",
+                b["split"],
+                n["split"]
+            );
+        }
+    }
+    let mode = |rows: &BTreeMap<String, Value>| -> String {
+        let modes: BTreeSet<&str> = rows
+            .values()
+            .map(|r| r["prior_mode"].as_str().unwrap_or("none"))
+            .collect();
+        modes.into_iter().collect::<Vec<_>>().join("+")
+    };
+    let (base_mode, new_mode) = (mode(&base_rows), mode(&new_rows));
     struct Pair {
         cell: String,
         key: String,
@@ -1579,7 +1616,8 @@ fn compare_runs(
          Gate: where the grid beats are unchanged the series must be identical; where the grid changed it is reported, not gated. Tracks that fail it: {}.\n\n",
         base.display(),
         new.display(),
-        split.map_or(String::new(), |s| format!(", split {s}")),
+        split.map_or(String::new(), |s| format!(", split {s}"))
+            + &format!(", prior mode base {base_mode} / new {new_mode}"),
         pairs.len(),
         missing.len(),
         differs.len(),

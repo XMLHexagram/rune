@@ -247,6 +247,18 @@ fields! {
     odd_switch_penalty: f64,
     odd_triplet_acf_ratio: f64,
     odd_triplet_margin: f64,
+    prior_min_conf: f64,
+    drum_clear_upper: f64,
+    prior_w_drum_presence: f64,
+    prior_w_acoustic_solo: f64,
+    prior_w_instrumental: f64,
+    prior_drum_atten_max: f64,
+    drum_w_min_ambig: f64,
+    prior_tempo_tie_delta: f64,
+    prior_tempo_alpha: f64,
+    prior_tempo_max_shift_oct: f64,
+    prior_tempo_sigma_oct: f64,
+    prior_beatless_atten: f64,
 }
 
 /// `name=value` split at the first `=`.

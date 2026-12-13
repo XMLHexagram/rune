@@ -4,6 +4,7 @@
 //! eval --out DIR [--manifest FILE] [--corpus DIR] [--dataset D]... [--cell C]...
 //!      [--subset dev|test|all] [--workers N] [--limit N] [--resume] [--dump-charts DIR]
 //!      [--dump-diagnostics DIR] [--check-bundle]
+//!      [--priors FILE] [--split-file FILE | --allow-unpinned-split]
 //! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
@@ -21,6 +22,14 @@
 //! `synthetic.jsonl` (the beats of each against its truth's), which the `same_beat_presence`
 //! constraint reads. `--drum-measure` adds `drum_measure` to each row (one analysis that also makes
 //! the diagnostics; the chart is the same to the byte), which the `drum_auc` constraint reads.
+//!
+//! `--priors FILE` analyses with the semantic priors of the JSON lines `{"audio": KEY, "prior": {...}}`
+//! (see `support/priors.rs`): each row says its `prior_mode` (`none`, `some` or `absent`) and the run
+//! its `prior_mode`, `priors` and `config_hash`. A prior run must also say which split it used:
+//! `--split-file FILE` (the pinned `split.json`) fails hard when the dev tracks of the code's rule
+//! are not the pinned ones or the GTZAN fault-filtered lists are missing; `--allow-unpinned-split`
+//! turns that off for a scratch run. `--priors` does not go with `--drum-measure`,
+//! `--dump-diagnostics` (their analyses take no prior).
 //!
 //! It writes `DIR/tracks.jsonl` (one row per track, as each finishes), `DIR/summary.json` and
 //! `DIR/summary.md` (per cell and per dev/test subset: means with bootstrap intervals). The
@@ -65,6 +74,8 @@ mod front_cache;
 mod metrics;
 #[path = "support/params_set.rs"]
 mod params_set;
+#[path = "support/priors.rs"]
+mod priors;
 #[path = "support/runtime.rs"]
 mod runtime;
 #[path = "support/select.rs"]
@@ -74,6 +85,7 @@ use data::{
     GtzanFilter, Track, Truth, assign_splits, load_corpus, load_manifest, read_beats_file,
     read_corpus_truth, read_onsets_csv, write_split,
 };
+use priors::PriorTable;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -88,7 +100,9 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use chart_analyzer::chart::Chart;
 use chart_analyzer::front::{BLOCK, Front, FrontBuilder};
-use chart_analyzer::{Params, analyze_file_diag, analyze_file_with, analyze_with, back, decode};
+use chart_analyzer::{
+    Params, SemanticPrior, analyze_file_diag, analyze_file_with_prior, analyze_with, back, decode,
+};
 use front_cache::FrontCache;
 use fsio::FsIo;
 use metrics::{Bin, ECE_BINS, TempoClass};
@@ -269,6 +283,7 @@ fn chart_through_cache(
     params: &Params,
     row: &mut serde_json::Map<String, Value>,
     measure: bool,
+    prior: Option<&SemanticPrior>,
 ) -> Result<Chart> {
     let name = hash_of(&t.audio.display().to_string());
     let front = match cache.load(&name)? {
@@ -288,7 +303,7 @@ fn chart_through_cache(
         record_measure(row, &diag, params);
         chart
     } else {
-        back::back_with(&front, None, params)
+        back::back_with_prior(&front, None, prior, params)
     };
     chart.title = t
         .audio
@@ -318,10 +333,11 @@ fn check_bundle_row(
     t: &Track,
     params: &Params,
     row: &mut serde_json::Map<String, Value>,
+    prior: Option<&SemanticPrior>,
 ) -> Result<()> {
     let front = front_of_file(fsio, &t.audio, params)?;
-    let mut bundle = back::back_bundle_with(&front, None, params);
-    let mut chart = back::back_with(&front, None, params);
+    let mut bundle = back::back_bundle_with_prior(&front, None, prior, params);
+    let mut chart = back::back_with_prior(&front, None, prior, params);
     let valid = bundle.validate();
     // What the meter search (`Params::enable_odd_meter`) made of the track: its meters in order, and
     // whether it moved the tempo by 3/2.
@@ -370,6 +386,7 @@ fn check_bundle_row(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_track(
     fsio: &FsIo,
     t: &Track,
@@ -378,8 +395,11 @@ fn run_track(
     cache: Option<&FrontCache>,
     measure: bool,
     check_bundle: bool,
+    priors: Option<&PriorTable>,
 ) -> Value {
     let mut row = serde_json::Map::new();
+    let prior = priors.and_then(|p| p.get(t, &hash_of(&t.audio.display().to_string())));
+    row.insert("prior_mode".into(), json!(priors::mode(priors, prior)));
     row.insert("dataset".into(), json!(t.dataset));
     row.insert("cell".into(), json!(t.cell));
     row.insert("sub_cell".into(), json!(t.sub));
@@ -391,7 +411,9 @@ fn run_track(
     // track (an `error` in its row), never the end of the run.
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let chart = match (cache, measure) {
-            (None, false) => analyze_file_with(fsio, &t.audio, &AtomicBool::new(false), params)?,
+            (None, false) => {
+                analyze_file_with_prior(fsio, &t.audio, &AtomicBool::new(false), prior, params)?
+            }
             // One analysis that also gives the diagnostics: its chart is the normal one to the byte.
             (None, true) => {
                 let (chart, diag) =
@@ -399,7 +421,7 @@ fn run_track(
                 record_measure(&mut row, &diag, params);
                 chart
             }
-            (Some(c), _) => chart_through_cache(fsio, t, c, params, &mut row, measure)?,
+            (Some(c), _) => chart_through_cache(fsio, t, c, params, &mut row, measure, prior)?,
         };
         let (cpu, wall) = (
             runtime::thread_cpu_seconds() - cpu0,
@@ -434,7 +456,7 @@ fn run_track(
             fs::write(dir.join(format!("{name}.json")), serde_json::to_vec(&diag)?)?;
         }
         if check_bundle {
-            check_bundle_row(fsio, t, params, &mut row)?;
+            check_bundle_row(fsio, t, params, &mut row, prior)?;
         }
         score(t, &chart, &mut row)
     }));
@@ -844,6 +866,12 @@ struct Args {
     drum_measure: bool,
     /// `--check-bundle`: make, validate and compare the bundle of each track.
     check_bundle: bool,
+    /// `--priors FILE`: the semantic priors of the tracks (JSON lines).
+    priors: Option<PathBuf>,
+    /// `--split-file FILE`: the pinned split the run must use.
+    split_file: Option<PathBuf>,
+    /// `--allow-unpinned-split`: a priors run without `--split-file`.
+    allow_unpinned: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -877,6 +905,9 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--charts-in-run" => a.charts_in_run = true,
             "--drum-measure" => a.drum_measure = true,
             "--check-bundle" => a.check_bundle = true,
+            "--priors" => a.priors = Some(val("a file")?.into()),
+            "--split-file" => a.split_file = Some(val("a file")?.into()),
+            "--allow-unpinned-split" => a.allow_unpinned = true,
             other => bail!("unknown argument {other}; see the top of eval.rs"),
         }
     }
@@ -946,6 +977,7 @@ fn run_synthetic(dir: &Path, params: &Params, out: &Path) -> Result<()> {
 }
 
 /// One run over `tracks` with `params`, into `out`.
+#[allow(clippy::too_many_arguments)]
 fn run_once(
     a: &Args,
     tracks: &[Track],
@@ -954,6 +986,7 @@ fn run_once(
     out: &Path,
     dump: Dumps,
     cache: Option<&FrontCache>,
+    priors: Option<&PriorTable>,
 ) -> Result<()> {
     let t_start = Instant::now();
     fs::create_dir_all(out)?;
@@ -1030,6 +1063,7 @@ fn run_once(
                             cache,
                             a.drum_measure,
                             a.check_bundle,
+                            priors,
                         ))
                         .is_err()
                     {
@@ -1064,6 +1098,10 @@ fn run_once(
         "workers": workers,
         "set": sets,
         "front_cache": cache.is_some(),
+        "prior_mode": if priors.is_some() { "priors" } else { "none" },
+        "priors": a.priors.as_ref().map(|p| p.display().to_string()),
+        "split_file": a.split_file.as_ref().map(|p| p.display().to_string()),
+        "config_hash": format!("{:016x}", metrics::fnv1a(format!("{params:?}").as_bytes())),
         "wall_seconds": t_start.elapsed().as_secs_f64(),
         "peak_rss_mib": runtime::peak_rss_mib(),
         "analysis_cpu_seconds": rows.iter().filter_map(|r| field(r, "analysis_seconds")).sum::<f64>(),
@@ -1127,6 +1165,26 @@ fn main() -> Result<()> {
         }
     };
     let (tracks, gtzan_lists) = load_tracks(&a)?;
+    if a.priors.is_some() && (a.drum_measure || a.dump_diagnostics.is_some()) {
+        bail!("--priors does not go with --drum-measure or --dump-diagnostics");
+    }
+    if let Some(split_file) = &a.split_file {
+        priors::check_pinned_split(split_file, &tracks, gtzan_lists)
+            .context("the split is not the pinned one")?;
+    } else if a.priors.is_some() && !a.allow_unpinned && a.make_split.is_none() {
+        bail!(
+            "a --priors run needs --split-file (the pinned split.json) or --allow-unpinned-split"
+        );
+    }
+    let prior_table = match &a.priors {
+        Some(path) => {
+            let table = PriorTable::load(path)?;
+            table.check_against(&tracks, hash_of)?;
+            eprintln!("{} priors from {}", table.len(), path.display());
+            Some(table)
+        }
+        None => None,
+    };
     if let Some(path) = &a.make_split {
         write_split(path, &tracks, gtzan_lists)?;
         println!(
@@ -1149,6 +1207,7 @@ fn main() -> Result<()> {
                 diagnostics: a.dump_diagnostics.as_deref(),
             },
             cache.as_ref(),
+            prior_table.as_ref(),
         );
     }
     for point in points {
@@ -1172,6 +1231,7 @@ fn main() -> Result<()> {
                 diagnostics: diagnostics.as_deref(),
             },
             cache.as_ref(),
+            prior_table.as_ref(),
         )?;
     }
     Ok(())

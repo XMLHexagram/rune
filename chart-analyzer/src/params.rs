@@ -254,6 +254,34 @@ pub struct Params {
     /// fits the accents (the contrast per window, less the price of its changes) better than the
     /// path on the beats' own pulse by this much.
     pub odd_triplet_margin: f64,
+
+    // ---- viz-arch phase 3: the semantic prior (`prior.rs`); nothing here acts without a prior
+    /// A hint whose confidence is under this is rejected (`prior::SemanticPrior::sanitize`).
+    pub prior_min_conf: f64,
+    /// Above this measure (the song's or a window's mid-band percussive share) the drum weight is
+    /// 1 whatever the prior says: loud real drums cannot be erased. Between `drum_b` and this the
+    /// prior may lower the weight (`drum::fused_drum_weight`).
+    pub drum_clear_upper: f64,
+    /// The weights of the heads in the semantic drum probability: presence at or above 0, solo at
+    /// or under 0 (it counts as `1 - value`), instrumental 0 (not read).
+    pub prior_w_drum_presence: f64,
+    pub prior_w_acoustic_solo: f64,
+    pub prior_w_instrumental: f64,
+    /// In the ambiguous band the weight is `1 - atten_max * conf * (1 - p_sem)`, at least
+    /// `drum_w_min_ambig`.
+    pub prior_drum_atten_max: f64,
+    pub drum_w_min_ambig: f64,
+    /// A tempo that is an octave from the song's choice is a challenger only when its whole-song
+    /// score is within this share (`total >= baseline / (1 + tie_delta)`).
+    pub prior_tempo_tie_delta: f64,
+    /// How far (share) the tempo hint pulls the prior's centre from `prior_bpm` (times its
+    /// confidence), at most `prior_tempo_max_shift_oct` octaves.
+    pub prior_tempo_alpha: f64,
+    pub prior_tempo_max_shift_oct: f64,
+    /// The width (octaves) of the prior the two candidates are re-ranked with.
+    pub prior_tempo_sigma_oct: f64,
+    /// The beat-driven visuals keep `1 - atten * confidence * hint` of their weight.
+    pub prior_beatless_atten: f64,
 }
 
 impl Default for Params {
@@ -376,6 +404,19 @@ impl Default for Params {
             odd_switch_penalty: 5.0,
             odd_triplet_acf_ratio: 0.3,
             odd_triplet_margin: 0.3,
+
+            prior_min_conf: 0.5,
+            drum_clear_upper: 0.1176,
+            prior_w_drum_presence: 1.0,
+            prior_w_acoustic_solo: -1.0,
+            prior_w_instrumental: 0.0,
+            prior_drum_atten_max: 0.7,
+            drum_w_min_ambig: 0.25,
+            prior_tempo_tie_delta: 0.1,
+            prior_tempo_alpha: 0.5,
+            prior_tempo_max_shift_oct: 0.35,
+            prior_tempo_sigma_oct: 1.0,
+            prior_beatless_atten: 0.8,
         }
     }
 }
@@ -752,6 +793,45 @@ impl Params {
             "odd_triplet_margin",
             "must be finite",
         )?;
+        // viz-arch phase 3
+        fraction(p.prior_min_conf, "prior_min_conf")?;
+        fraction(p.drum_clear_upper, "drum_clear_upper")?;
+        ensure(
+            p.drum_clear_upper >= p.drum_b,
+            "drum_clear_upper",
+            "must not be below drum_b",
+        )?;
+        ensure(
+            p.prior_w_drum_presence.is_finite() && p.prior_w_drum_presence >= 0.0,
+            "prior_w_drum_presence",
+            "must be finite and not negative",
+        )?;
+        ensure(
+            p.prior_w_acoustic_solo.is_finite() && p.prior_w_acoustic_solo <= 0.0,
+            "prior_w_acoustic_solo",
+            "must be finite and not positive",
+        )?;
+        ensure(
+            p.prior_w_instrumental.is_finite(),
+            "prior_w_instrumental",
+            "must be finite",
+        )?;
+        fraction(p.prior_drum_atten_max, "prior_drum_atten_max")?;
+        fraction(p.drum_w_min_ambig, "drum_w_min_ambig")?;
+        ensure(
+            p.prior_tempo_tie_delta.is_finite() && p.prior_tempo_tie_delta >= 0.0,
+            "prior_tempo_tie_delta",
+            "must be finite and not negative",
+        )?;
+        fraction(p.prior_tempo_alpha, "prior_tempo_alpha")?;
+        ensure(
+            p.prior_tempo_max_shift_oct.is_finite()
+                && (0.0..=0.35).contains(&p.prior_tempo_max_shift_oct),
+            "prior_tempo_max_shift_oct",
+            "must be between 0 and 0.35",
+        )?;
+        positive(p.prior_tempo_sigma_oct, "prior_tempo_sigma_oct")?;
+        fraction(p.prior_beatless_atten, "prior_beatless_atten")?;
         Ok(())
     }
 }

@@ -46,8 +46,8 @@ fn default_denominator() -> u32 {
     DEFAULT_DENOMINATOR
 }
 
-/// What the tempo's octave choice did (see `tempo::OctaveEvidence`); `scaled_3_over_2` and
-/// `prior_shifted` are for the stages that come later and are false until then.
+/// What the tempo's octave choice did (see `tempo::OctaveEvidence`); `prior_shifted` is set when the
+/// semantic prior's tempo hint moved the song's octave (`tempo::prior_challenger`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TempoAdjustments {
     pub halved_weak_drum: bool,
@@ -71,7 +71,8 @@ pub struct TempoBlock {
     pub song_drum_weight: f64,
     #[serde(default)]
     pub adjustments: TempoAdjustments,
-    /// Whether a semantic prior took part in the choice (never, in this version).
+    /// Whether a semantic prior took part in the analysis: some hint of it was valid and is read by a
+    /// stage (the drum weight, the tempo or the beat's visual weight).
     #[serde(default)]
     pub prior_used: bool,
 }
@@ -270,6 +271,7 @@ pub(crate) fn from_chart(
     chart: Chart,
     octave: Option<&OctaveEvidence>,
     odd: Option<&crate::meter::Plan>,
+    prior_used: bool,
     f: &Front,
     nc: usize,
     params: &Params,
@@ -333,9 +335,9 @@ pub(crate) fn from_chart(
                 halved_weak_drum: octave.is_some_and(|o| o.slow_taken),
                 scaled_3_over_2: odd.is_some_and(|p| p.scaled_3_over_2),
                 doubled_fast_feel: octave.is_some_and(|o| o.feel_fast_fired),
-                prior_shifted: false,
+                prior_shifted: octave.is_some_and(|o| o.prior_shifted),
             },
-            prior_used: false,
+            prior_used,
         },
         motion: MotionBlock {
             schema_version: SCHEMA_VERSION,

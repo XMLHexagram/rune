@@ -21,6 +21,7 @@
 use crate::front::{FPS, Front};
 use crate::np::{median, round_to};
 use crate::params::Params;
+use crate::prior::SanitizedPrior;
 
 /// The band of the share the measure reads: the mid band (0 is low, 1 mid, 2 high).
 pub const MEASURE_BAND: usize = 1;
@@ -86,6 +87,32 @@ pub fn drum_weight(m: f64, p: &Params) -> f64 {
     ((m - p.drum_a) / (p.drum_b - p.drum_a)).clamp(0.0, 1.0)
 }
 
+/// The drum weight of a measure `m` with a semantic prior (`prior.rs`): a bounded transfer
+/// function that can only lower the weight of an ambiguous measure.
+///
+/// - Above `drum_clear_upper` it is 1 whatever the prior says: loud real drums cannot be erased.
+/// - Under `drum_b` it is the signal's own `drum_weight` (the prior does not rescue it).
+/// - From `drum_b` to `drum_clear_upper` (a dry piano or light percussion) it is
+///   `1 - atten_max * conf * (1 - p_sem)`, at least `drum_w_min_ambig`, with `p_sem` the semantic
+///   drum probability (`SanitizedPrior::drum_evidence`).
+///
+/// With no prior, or a prior with no head to read, it is `drum_weight` to the bit.
+pub fn fused_drum_weight(m: f64, prior: Option<&SanitizedPrior>, p: &Params) -> f64 {
+    let w = drum_weight(m, p);
+    let Some((p_sem, conf)) = prior.and_then(|pr| pr.drum_evidence(p)) else {
+        return w;
+    };
+    if m > p.drum_clear_upper {
+        return 1.0;
+    }
+    if m < p.drum_b {
+        return w;
+    }
+    (1.0 - p.prior_drum_atten_max * conf * (1.0 - p_sem))
+        .clamp(p.drum_w_min_ambig, 1.0)
+        .min(w)
+}
+
 /// The four picked streams, `[t, strength]` each.
 pub struct Streams {
     pub low: Vec<[f64; 2]>,
@@ -119,13 +146,22 @@ pub fn merge_events(events: &[[f64; 2]], gap: f64) -> Vec<[f64; 2]> {
 /// The drum weight at time `t`: the larger of the song's `w_song` and the window's, the drum
 /// weight of the median of `shares` (the windowed mid-band shares at the `measured` events, one
 /// each) over the events within `drum_window / 2` seconds either side of `t`, 0 with none. The
-/// weight [`relabel`] gives an event, and [`weight_curve`] gives each frame.
-pub fn weight_at(t: f64, w_song: f64, measured: &[[f64; 2]], shares: &[f64], p: &Params) -> f64 {
+/// weight [`relabel`] gives an event, and [`weight_curve`] gives each frame. The window's weight is
+/// [`fused_drum_weight`] of its measure (the song's `w_song` is the caller's: the fused weight of
+/// the song's measure for the relabel, which is the plain one with no prior).
+pub fn weight_at(
+    t: f64,
+    w_song: f64,
+    measured: &[[f64; 2]],
+    shares: &[f64],
+    prior: Option<&SanitizedPrior>,
+    p: &Params,
+) -> f64 {
     let half = p.drum_window / 2.0;
     let lo = measured.partition_point(|e| e[0] < t - half);
     let hi = measured.partition_point(|e| e[0] <= t + half);
     let w_window = if hi > lo {
-        drum_weight(median(&shares[lo..hi]), p)
+        fused_drum_weight(median(&shares[lo..hi]), prior, p)
     } else {
         0.0
     };
@@ -135,6 +171,7 @@ pub fn weight_at(t: f64, w_song: f64, measured: &[[f64; 2]], shares: &[f64], p: 
 /// The drum weight of each of `times` (s): [`weight_at`] with the `measured` events (the stream
 /// `drum_stream` names, as picked) of the first `nf` fine frames and that stream's pick `gap`. All
 /// 1 where the song's weight is 1.
+#[allow(clippy::too_many_arguments)]
 pub fn weight_curve(
     f: &Front,
     nf: usize,
@@ -142,6 +179,7 @@ pub fn weight_curve(
     measured: &[[f64; 2]],
     gap: f64,
     times: &[f64],
+    prior: Option<&SanitizedPrior>,
     p: &Params,
 ) -> Vec<f64> {
     if w_song >= 1.0 || nf == 0 {
@@ -150,7 +188,7 @@ pub fn weight_curve(
     let shares = window_shares(f, nf, MEASURE_BAND, measured, gap);
     times
         .iter()
-        .map(|&t| weight_at(t, w_song, measured, &shares, p))
+        .map(|&t| weight_at(t, w_song, measured, &shares, prior, p))
         .collect()
 }
 
@@ -162,6 +200,7 @@ pub fn weight_curve(
 /// moves into the harmonic stream with its strength; events of that stream within `drum_merge`
 /// of each other then become one. A `low` or `high` event that does not stay is dropped. With
 /// `w_song` of 1 the streams are returned as they are.
+#[allow(clippy::too_many_arguments)]
 pub fn relabel(
     f: &Front,
     nf: usize,
@@ -169,13 +208,14 @@ pub fn relabel(
     measured: &[[f64; 2]],
     gap: f64,
     s: Streams,
+    prior: Option<&SanitizedPrior>,
     p: &Params,
 ) -> Streams {
     if w_song >= 1.0 || nf == 0 {
         return s;
     }
     let shares = window_shares(f, nf, MEASURE_BAND, measured, gap);
-    let weight = |t: f64| weight_at(t, w_song, measured, &shares, p);
+    let weight = |t: f64| weight_at(t, w_song, measured, &shares, prior, p);
     let keep = |e: &[f64; 2]| ((e[1] * weight(e[0])) as f32) >= p.pick_floor;
     let mut harmonic = s.harmonic;
     let mut mid = vec![];
@@ -247,5 +287,84 @@ mod tests {
         assert_eq!(drum_weight(0.0499, &p), 0.0);
         assert_eq!(drum_weight(0.05, &p), 1.0);
         assert_eq!(drum_weight(0.3, &p), 1.0);
+    }
+
+    fn prior(d: f64, solo: f64, conf: f64) -> SanitizedPrior {
+        SanitizedPrior {
+            drum_presence: Some((d, conf)),
+            acoustic_solo: Some((solo, conf)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_fused_weight_is_the_plain_one_without_a_prior() {
+        let p = Params::default();
+        let none = SanitizedPrior::default();
+        for m in [0.0, 0.03, p.drum_b, 0.08, p.drum_clear_upper, 0.5, 1.0] {
+            assert_eq!(
+                fused_drum_weight(m, None, &p).to_bits(),
+                drum_weight(m, &p).to_bits()
+            );
+            assert_eq!(
+                fused_drum_weight(m, Some(&none), &p).to_bits(),
+                drum_weight(m, &p).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn loud_drums_stay_and_a_low_measure_is_the_plain_one() {
+        let p = Params::default();
+        let no_drums = prior(0.0, 1.0, 1.0);
+        assert_eq!(
+            fused_drum_weight(p.drum_clear_upper + 1e-6, Some(&no_drums), &p),
+            1.0
+        );
+        assert_eq!(fused_drum_weight(1.0, Some(&no_drums), &p), 1.0);
+        // Under `drum_b` the prior does not rescue: the plain weight, 0 for the step.
+        let yes = prior(1.0, 0.0, 1.0);
+        assert_eq!(fused_drum_weight(p.drum_b - 1e-6, Some(&yes), &p), 0.0);
+        assert_eq!(fused_drum_weight(0.0, Some(&no_drums), &p), 0.0);
+    }
+
+    #[test]
+    fn in_the_ambiguous_band_the_weight_is_bounded_and_monotone() {
+        let p = Params::default();
+        let m = (p.drum_b + p.drum_clear_upper) / 2.0;
+        // Drums: nothing off. No drums, sure: the least it can be.
+        assert_eq!(fused_drum_weight(m, Some(&prior(1.0, 0.0, 1.0)), &p), 1.0);
+        let least = fused_drum_weight(m, Some(&prior(0.0, 1.0, 1.0)), &p);
+        assert!((least - (1.0 - p.prior_drum_atten_max)).abs() < 1e-12);
+        assert!(least >= p.drum_w_min_ambig);
+        // Less sure, less off; every weight is between the floor and 1.
+        let mut prev = 0.0;
+        for i in 0..=10 {
+            let conf = 1.0 - i as f64 / 10.0;
+            let w = fused_drum_weight(m, Some(&prior(0.0, 1.0, conf)), &p);
+            assert!(w >= prev && (p.drum_w_min_ambig..=1.0).contains(&w), "{w}");
+            prev = w;
+        }
+        // Edges of the band belong to it.
+        assert!(fused_drum_weight(p.drum_b, Some(&prior(0.0, 1.0, 1.0)), &p) < 1.0);
+        assert!(fused_drum_weight(p.drum_clear_upper, Some(&prior(0.0, 1.0, 1.0)), &p) < 1.0);
+    }
+
+    #[test]
+    fn an_empty_window_has_no_weight_and_the_fused_window_lowers_it() {
+        let p = Params::default();
+        let no_drums = prior(0.0, 1.0, 1.0);
+        let m = (p.drum_b + p.drum_clear_upper) / 2.0;
+        let measured = [[1.0, 0.5], [2.0, 0.5]];
+        let shares = [m, m];
+        // No event of the measure stream within the window: 0 (then the song's weight decides).
+        assert_eq!(
+            weight_at(100.0, 0.0, &measured, &shares, Some(&no_drums), &p),
+            0.0
+        );
+        let plain = weight_at(1.5, 0.0, &measured, &shares, None, &p);
+        let fused = weight_at(1.5, 0.0, &measured, &shares, Some(&no_drums), &p);
+        assert_eq!(plain, 1.0);
+        assert!(fused < 1.0 && fused >= p.drum_w_min_ambig);
     }
 }

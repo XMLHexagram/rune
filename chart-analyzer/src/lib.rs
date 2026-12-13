@@ -22,6 +22,7 @@ pub mod np;
 pub mod onset_diag;
 pub mod operators;
 pub mod params;
+pub mod prior;
 pub mod pulse;
 pub mod sections;
 pub mod streams;
@@ -39,6 +40,7 @@ pub use symphonia::core::io::MediaSource;
 pub use bundle::AnalysisBundle;
 pub use chart::Chart;
 pub use params::Params;
+pub use prior::{PriorValue, SanitizedPrior, SemanticPrior};
 
 /// The chart of mono samples at 22050 Hz.
 pub fn analyze(samples: &[f32]) -> Chart {
@@ -60,6 +62,38 @@ pub fn analyze_bundle_with(samples: &[f32], params: &Params) -> Result<AnalysisB
     Ok(back::back_bundle_with(
         &front::front_with(samples, params),
         None,
+        params,
+    ))
+}
+
+/// [`analyze_with`] with a semantic prior: soft hints about the song that the analysis fuses with
+/// its own evidence (see [`prior`]). `None`, an empty prior and one whose every hint is rejected
+/// give [`analyze_with`]'s chart to the bit.
+pub fn analyze_with_prior(
+    samples: &[f32],
+    prior: Option<&SemanticPrior>,
+    params: &Params,
+) -> Result<Chart> {
+    params.validate()?;
+    Ok(back::back_with_prior(
+        &front::front_with(samples, params),
+        None,
+        prior,
+        params,
+    ))
+}
+
+/// [`analyze_bundle_with`] with a semantic prior (see [`analyze_with_prior`]).
+pub fn analyze_bundle_with_prior(
+    samples: &[f32],
+    prior: Option<&SemanticPrior>,
+    params: &Params,
+) -> Result<AnalysisBundle> {
+    params.validate()?;
+    Ok(back::back_bundle_with_prior(
+        &front::front_with(samples, params),
+        None,
+        prior,
         params,
     ))
 }
@@ -105,6 +139,17 @@ pub fn analyze_file_bundle_with(
     cancel: &AtomicBool,
     params: &Params,
 ) -> Result<AnalysisBundle> {
+    analyze_file_bundle_with_prior(fsio, path, cancel, None, params)
+}
+
+/// [`analyze_file_bundle_with`] with a semantic prior (see [`analyze_with_prior`]).
+pub fn analyze_file_bundle_with_prior(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    prior: Option<&SemanticPrior>,
+    params: &Params,
+) -> Result<AnalysisBundle> {
     params.validate()?;
     let start = Instant::now();
     let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
@@ -112,7 +157,7 @@ pub fn analyze_file_bundle_with(
     if cancel.load(Ordering::Relaxed) {
         return Err(decode::Cancelled.into());
     }
-    let mut bundle = back::back_bundle_with(&front.finish(), None, params);
+    let mut bundle = back::back_bundle_with_prior(&front.finish(), None, prior, params);
     bundle.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
     bundle.title = path
         .file_stem()
@@ -130,11 +175,22 @@ pub fn analyze_file_with(
     cancel: &AtomicBool,
     params: &Params,
 ) -> Result<Chart> {
+    analyze_file_with_prior(fsio, path, cancel, None, params)
+}
+
+/// [`analyze_file_with`] with a semantic prior (see [`analyze_with_prior`]).
+pub fn analyze_file_with_prior(
+    fsio: &FsIo,
+    path: &Path,
+    cancel: &AtomicBool,
+    prior: Option<&SemanticPrior>,
+    params: &Params,
+) -> Result<Chart> {
     params.validate()?;
     let start = Instant::now();
     let mut front = front::FrontBuilder::with_params(front::BLOCK, params);
     decode::decode_with(fsio, path, cancel, &mut |samples| front.push(samples))?;
-    let mut chart = finish(front, cancel, start, params)?;
+    let mut chart = finish(front, cancel, start, prior, params)?;
     chart.title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -196,7 +252,7 @@ pub fn analyze_source_with(
     decode::decode_source_with(source, extension, cancel, &mut |samples| {
         front.push(samples)
     })?;
-    let mut chart = finish(front, cancel, start, params)?;
+    let mut chart = finish(front, cancel, start, None, params)?;
     chart.title = name.to_owned();
     chart.audio = name.to_owned();
     Ok(chart)
@@ -207,13 +263,14 @@ fn finish(
     front: front::FrontBuilder,
     cancel: &AtomicBool,
     start: Instant,
+    prior: Option<&SemanticPrior>,
     params: &Params,
 ) -> Result<Chart> {
     // The back end takes a good part of a second and cannot be stopped half way.
     if cancel.load(Ordering::Relaxed) {
         return Err(decode::Cancelled.into());
     }
-    let mut chart = back::back_with(&front.finish(), None, params);
+    let mut chart = back::back_with_prior(&front.finish(), None, prior, params);
     chart.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
     Ok(chart)
 }
