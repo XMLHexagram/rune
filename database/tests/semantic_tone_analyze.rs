@@ -33,6 +33,9 @@ async fn verified_local_file(
     Ok(active.update(db).await?)
 }
 
+/// The vocabulary version the rows of these tests carry.
+const TEST_VOCAB: &str = "test-vocab";
+
 #[allow(clippy::eq_op)] // `seq!` writes `N == 0` with N a literal
 async fn insert_media_analysis_row(
     db: &DatabaseConnection,
@@ -364,6 +367,7 @@ async fn insert_semantic_tone_row(
         embedding_blob: ActiveValue::Set(Vec::new()),
         updated_at: ActiveValue::Set("2026-12-10T00:00:00Z".to_owned()),
         extraction_mode: ActiveValue::Set("full_285d".to_owned()),
+        vocab_version: ActiveValue::Set(TEST_VOCAB.to_owned()),
         ..Default::default()
     }
     .insert(db)
@@ -437,7 +441,7 @@ async fn analyze_selects_only_files_missing_a_current_semantic_tone_row() -> Res
     offline.local_available = ActiveValue::Set(false);
     offline.update(&db).await?;
 
-    let pending: Vec<i32> = list_files_pending_semantic_tone(&db, MODEL_SHA)
+    let pending: Vec<i32> = list_files_pending_semantic_tone(&db, MODEL_SHA, TEST_VOCAB)
         .await?
         .into_iter()
         .map(|file| file.id)

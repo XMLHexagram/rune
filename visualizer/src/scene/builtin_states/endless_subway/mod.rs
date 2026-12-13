@@ -350,6 +350,7 @@ impl EndlessSubwayState {
             rt.wall,
             walk_speed,
             ctx.music.beat_tempo,
+            has_chart,
             &rt.beats,
             &mut rt.world,
             &rt.atlas,

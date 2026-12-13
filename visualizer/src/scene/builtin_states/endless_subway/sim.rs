@@ -44,6 +44,16 @@ impl Default for SubwayTimeline {
     }
 }
 
+/// Whether a chart event is a beat that is no kick: the grid under a song with no drums, a beat
+/// whose strength is gone (`ChartEvent::beat_is_silent`), or a beat with a low onset near it (that
+/// onset is the kick). A real low onset is never one.
+fn beat_is_no_kick(ev: &ChartEvent, drumless: bool, low_times: &[f32]) -> bool {
+    ev.kind == ChartEventKind::Beat
+        && (drumless
+            || ev.beat_is_silent()
+            || low_times.iter().any(|&lt| (lt - ev.time).abs() < 0.14))
+}
+
 impl SubwayTimeline {
     pub fn new() -> Self {
         Self {
@@ -125,10 +135,7 @@ impl SubwayTimeline {
                     }
                     // The grid under a song with no drums is no kick; a beat with a low onset near
                     // it is that onset's kick.
-                    if ev.kind == ChartEventKind::Beat
-                        && (ch.drumless()
-                            || low_times.iter().any(|&lt| (lt - ev.time).abs() < 0.14))
-                    {
+                    if beat_is_no_kick(ev, ch.drumless(), &low_times) {
                         continue;
                     }
                     if ev.kind == ChartEventKind::Mid {
@@ -315,10 +322,15 @@ impl BeatState {
         }
     }
 
-    /// Current effective BPM derived from the 12-sample median of recent kick intervals
-    /// folded into `[80, 220)` BPM (220 is the fastest tempo the scene takes, as for the fallback:
-    /// a real fast kick pattern is not halved), falling back to `fallback_bpm` or `110.0`.
-    pub fn bpm_now(&self, fallback_bpm: f32) -> f32 {
+    /// Current effective BPM. With an authoritative chart tempo (`chart_tempo`, and `fallback_bpm`
+    /// in `[45, 220]`) it is that tempo: the kicks of a song are not read for it, since eighth-note
+    /// lows or a kick every second beat would move it by an octave. Without a chart (the live
+    /// fallback) it is derived from the 12-sample median of recent kick intervals folded into
+    /// `[80, 170]` BPM, falling back to `fallback_bpm` or `110.0`.
+    pub fn bpm_now(&self, fallback_bpm: f32, chart_tempo: bool) -> f32 {
+        if chart_tempo && (45.0..=220.0).contains(&fallback_bpm) {
+            return fallback_bpm;
+        }
         if self.kick_iv.len() >= 4 {
             let mut a = self.kick_iv.clone();
             a.sort_by(f32::total_cmp);
@@ -327,7 +339,7 @@ impl BeatState {
             while b < 80.0 {
                 b *= 2.0;
             }
-            while b >= 220.0 {
+            while b > 170.0 {
                 b /= 2.0;
             }
             return b;
@@ -656,6 +668,7 @@ impl CamState {
         wall: f32,
         speed: f32,
         bpm: f32,
+        chart_tempo: bool,
         beats: &BeatState,
         world: &mut World,
         atlas: &dyn AtlasRects,
@@ -664,7 +677,7 @@ impl CamState {
     ) -> ([f32; 3], [f32; 3]) {
         const STEP: f32 = 0.7;
         let dt = dt.clamp(0.0, 0.1);
-        let eff_bpm = beats.bpm_now(bpm);
+        let eff_bpm = beats.bpm_now(bpm, chart_tempo);
         let target = STEP * eff_bpm / 60.0 * speed;
         let acc_u = mt - beats.acc_t;
         let hold = if (0.0..0.9).contains(&acc_u) {
@@ -1587,21 +1600,78 @@ mod tests {
         assert!(kicks_fired(&drums, 120.0, 8.0).len() >= low.len());
     }
 
-    #[test]
-    fn a_fast_kick_pattern_over_170_bpm_is_not_halved() {
+    fn state_with_kicks(times: impl Iterator<Item = f32>) -> BeatState {
         let mut beats = BeatState::default();
-        for i in 0..8 {
-            beats.fire(i as f32 * 60.0 / 180.0, EV_KICK, 1.0);
+        for t in times {
+            beats.fire(t, EV_KICK, 1.0);
         }
-        let bpm = beats.bpm_now(110.0);
-        assert!((bpm - 180.0).abs() < 0.5, "{bpm}");
-        // 100 and 140 are as they were, and a slow pattern is still doubled into the range.
-        for (kick_bpm, want) in [(100.0f32, 100.0f32), (140.0, 140.0), (60.0, 120.0)] {
-            let mut b = BeatState::default();
-            for i in 0..8 {
-                b.fire(i as f32 * 60.0 / kick_bpm, EV_KICK, 1.0);
-            }
-            assert!((b.bpm_now(110.0) - want).abs() < 0.5, "{kick_bpm}");
+        beats
+    }
+
+    #[test]
+    fn a_chart_tempo_is_not_moved_by_eighth_note_lows() {
+        // A 100 BPM song whose bass plays eighths (0.3 s apart = 200 BPM): the chart says 100.
+        let beats = state_with_kicks((0..16).map(|i| i as f32 * 0.3));
+        assert!((beats.bpm_now(100.0, true) - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_chart_tempo_is_not_halved_by_a_kick_every_second_beat() {
+        // 180 BPM, a kick every other beat (0.667 s apart = 90 BPM).
+        let beats = state_with_kicks((0..16).map(|i| i as f32 * 2.0 * 60.0 / 180.0));
+        assert!((beats.bpm_now(180.0, true) - 180.0).abs() < 1e-3);
+        // Every beat is a kick: the same.
+        let full = state_with_kicks((0..16).map(|i| i as f32 * 60.0 / 180.0));
+        assert!((full.bpm_now(180.0, true) - 180.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_chart_tempo_out_of_range_is_not_taken() {
+        let beats = state_with_kicks((0..16).map(|i| i as f32 * 0.5));
+        // No usable chart tempo: the kicks decide (120 BPM here), as without a chart.
+        assert!((beats.bpm_now(0.0, true) - 120.0).abs() < 0.5);
+        assert!((beats.bpm_now(300.0, true) - 120.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_live_fallback_folds_kick_intervals_into_80_to_170() {
+        // As it always was: 100 and 140 stay, 60 is doubled, 180 is halved.
+        for (kick_bpm, want) in [
+            (100.0f32, 100.0f32),
+            (140.0, 140.0),
+            (60.0, 120.0),
+            (180.0, 90.0),
+        ] {
+            let b = state_with_kicks((0..8).map(|i| i as f32 * 60.0 / kick_bpm));
+            assert!((b.bpm_now(110.0, false) - want).abs() < 0.5, "{kick_bpm}");
         }
+        // Too few kicks: the fallback tempo, or 110 when it is no tempo.
+        let few = state_with_kicks((0..2).map(|i| i as f32 * 0.5));
+        assert_eq!(few.bpm_now(133.0, false), 133.0);
+        assert_eq!(few.bpm_now(0.0, false), 110.0);
+    }
+
+    #[test]
+    fn a_beat_with_its_strength_gone_is_no_kick_and_a_low_onset_stays() {
+        let ev = |kind, strength| ChartEvent {
+            time: 1.0,
+            strength,
+            kind,
+        };
+        assert!(beat_is_no_kick(&ev(ChartEventKind::Beat, 0.0), false, &[]));
+        assert!(beat_is_no_kick(
+            &ev(ChartEventKind::Beat, 0.019),
+            false,
+            &[]
+        ));
+        assert!(!beat_is_no_kick(&ev(ChartEventKind::Beat, 0.1), false, &[]));
+        // A real low onset is a kick at any strength, in a drumless chart too.
+        assert!(!beat_is_no_kick(&ev(ChartEventKind::Low, 0.0), true, &[]));
+        // A beat with a low onset near it is that onset's kick.
+        assert!(beat_is_no_kick(
+            &ev(ChartEventKind::Beat, 0.8),
+            false,
+            &[1.1]
+        ));
     }
 }

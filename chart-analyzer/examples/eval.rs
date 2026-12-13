@@ -824,6 +824,84 @@ fn write_summary(out_dir: &Path, rows: &[Value], run: Value) -> Result<()> {
     Ok(())
 }
 
+/// The identity of a run, `OUT/run_meta.json`: what its rows depend on besides the tracks. A run
+/// that resumes into a folder with another identity (a no-prior folder given `--priors`, another
+/// split or `Params`) is refused.
+fn run_meta(a: &Args, params: &Params) -> Result<Value> {
+    let priors_sha = match &a.priors {
+        Some(path) => {
+            use sha2::{Digest, Sha256};
+            let bytes = fs::read(path).with_context(|| path.display().to_string())?;
+            Some(format!("{:x}", Sha256::digest(&bytes)))
+        }
+        None => None,
+    };
+    Ok(json!({
+        "prior_mode": if a.priors.is_some() { "priors" } else { "none" },
+        "priors_sha256": priors_sha,
+        "split_file": a.split_file.as_ref().map(|p| p.display().to_string()),
+        "subset": a.subset,
+        "datasets": a.datasets,
+        "cells": a.cells,
+        "config_hash": format!("{:016x}", metrics::fnv1a(format!("{params:?}").as_bytes())),
+    }))
+}
+
+/// Whether a run with identity `new` may write into a folder whose `existing` identity is given
+/// (`None`: no `run_meta.json`) and that `has_rows`. A fresh run (not `resume`) starts the rows
+/// again and may take any folder; a resume must match, and a folder with rows and no identity is
+/// refused when the new run has a prior (nothing says its rows had none).
+fn reconcile_meta(
+    existing: Option<&Value>,
+    new: &Value,
+    resume: bool,
+    has_rows: bool,
+) -> Result<()> {
+    if !resume {
+        return Ok(());
+    }
+    match existing {
+        Some(old) if old == new => Ok(()),
+        Some(old) => {
+            let keys: Vec<&str> = new
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, v)| old.get(k.as_str()) != Some(v))
+                .map(|(k, _)| k.as_str())
+                .collect();
+            bail!(
+                "--resume into a folder of another run: {} differ(s) (folder: {}, this run: {})",
+                keys.join(", "),
+                old,
+                new
+            )
+        }
+        None if has_rows && new["prior_mode"] != "none" => {
+            bail!(
+                "--resume into a folder with rows and no run_meta.json, with --priors: its rows may have been made with no prior"
+            )
+        }
+        None => Ok(()),
+    }
+}
+
+fn write_run_meta(a: &Args, params: &Params, out: &Path) -> Result<()> {
+    let new = run_meta(a, params)?;
+    let path = out.join("run_meta.json");
+    let existing: Option<Value> = fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    reconcile_meta(
+        existing.as_ref(),
+        &new,
+        a.resume,
+        out.join("tracks.jsonl").exists(),
+    )?;
+    fs::write(&path, serde_json::to_vec_pretty(&new)?)?;
+    Ok(())
+}
+
 fn read_rows(path: &Path) -> Result<Vec<Value>> {
     let text = fs::read_to_string(path)?;
     text.lines()
@@ -990,6 +1068,7 @@ fn run_once(
 ) -> Result<()> {
     let t_start = Instant::now();
     fs::create_dir_all(out)?;
+    write_run_meta(a, params, out)?;
     let in_run = out.join("charts");
     let dump = if a.charts_in_run && dump.charts.is_none() {
         Dumps {
@@ -1300,6 +1379,33 @@ fn sweep_points(sweep: Option<&str>, grid: &[String]) -> Result<Vec<Point>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resume_must_match_the_folders_identity() {
+        let meta = |mode: &str, sha: Option<&str>| json!({"prior_mode": mode, "priors_sha256": sha, "config_hash": "a"});
+        let none = meta("none", None);
+        let some = meta("priors", Some("abc"));
+        // A fresh run takes any folder; a resume of the same run is fine.
+        assert!(reconcile_meta(Some(&none), &some, false, true).is_ok());
+        assert!(reconcile_meta(Some(&some), &some, true, true).is_ok());
+        // A no-prior folder is never reused by a priors run, nor the other way, nor another file.
+        let e = reconcile_meta(Some(&none), &some, true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("prior_mode") && e.contains("priors_sha256"),
+            "{e}"
+        );
+        assert!(reconcile_meta(Some(&some), &none, true, true).is_err());
+        assert!(reconcile_meta(Some(&some), &meta("priors", Some("def")), true, true).is_err());
+        let mut other = none.clone();
+        other["config_hash"] = json!("b");
+        assert!(reconcile_meta(Some(&none), &other, true, true).is_err());
+        // A folder that has rows and no identity is refused for a priors run only.
+        assert!(reconcile_meta(None, &some, true, true).is_err());
+        assert!(reconcile_meta(None, &some, true, false).is_ok());
+        assert!(reconcile_meta(None, &none, true, true).is_ok());
+    }
 
     #[test]
     fn a_grid_is_the_product_of_its_lists_and_a_sweep_is_one_list() {

@@ -114,10 +114,38 @@ impl ExtractionMode {
     }
 }
 
-/// The vocabulary version the embedded default vocabulary is recorded as.
-pub const DEFAULT_VOCAB_VERSION: &str = "default-v1";
-/// The version a vocabulary loaded beside a custom model is recorded as.
-pub const CUSTOM_VOCAB_VERSION: &str = "custom";
+/// A fingerprint of a vocabulary: the hash of its tag names (channels, moods, genres, instruments
+/// in order) and of the tone axes, in order. It is what `vocab_version` records, so that a
+/// vocabulary that differs in one name or in order (a sidecar beside a custom model) is another
+/// version, and its rows are neither "current" for the default vocabulary nor read as its prior.
+pub fn vocab_fingerprint(vocab: &SemanticToneVocab) -> String {
+    let mut hasher = blake3::Hasher::new();
+    let mut part = |label: &str, names: &mut dyn Iterator<Item = &str>| {
+        hasher.update(label.as_bytes());
+        hasher.update(&[0x1f]);
+        for name in names {
+            hasher.update(name.as_bytes());
+            hasher.update(&[0x1e]);
+        }
+        hasher.update(&[0x1d]);
+    };
+    part("channels", &mut vocab.channels.iter().map(String::as_str));
+    part("moods", &mut vocab.moods.iter().map(String::as_str));
+    part("genres", &mut vocab.genres.iter().map(String::as_str));
+    part(
+        "instruments",
+        &mut vocab.instruments.iter().map(String::as_str),
+    );
+    part("tones", &mut TONE_NAMES.iter().copied());
+    let hex = hasher.finalize().to_hex();
+    format!("v1-{}", &hex.as_str()[..16])
+}
+
+/// The fingerprint of the embedded default vocabulary, which the 61-D scan paths record.
+pub fn default_vocab_fingerprint() -> &'static str {
+    static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FINGERPRINT.get_or_init(|| vocab_fingerprint(default_vocab()))
+}
 /// The version of the placeholder calibration of `semantic_prior_from_probs` (in the prior key).
 pub const PRIOR_CALIBRATION_VERSION: &str = "p3a-placeholder-1";
 
@@ -418,14 +446,19 @@ const SOLO_TAGS: [&str; 3] = [
 /// The confidence of a head that a tag supports, and of one that only the absence of every tag
 /// (a probability under `TAG_PERSIST_THRESHOLD`) supports: bounded evidence, never certainty.
 const PRIOR_CONF_PRESENT: f64 = 0.7;
-const PRIOR_CONF_ABSENT: f64 = 0.5;
+/// The confidence of "no drum tag at all" as evidence of no drums. It is under the analysis's
+/// `Params::prior_min_conf` (0.5) on purpose: a tag under the persist threshold is a weak sign of
+/// absence (the model may just not know the instrument), so until phase 3b calibrates it out of
+/// fold the head is rejected by the sanitizer and only a drum tag that is there counts.
+const PRIOR_CONF_ABSENT: f64 = 0.45;
 const PRIOR_CONF_TONE: f64 = 0.5;
 
 fn max_prob(probs: &HashMap<String, f64>, names: &[&str]) -> Option<f64> {
     names
         .iter()
         .filter_map(|n| probs.get(*n).copied())
-        .filter(|p| p.is_finite())
+        // A probability out of range is rejected, not clamped into a confident 0 or 1.
+        .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
         .reduce(f64::max)
 }
 
@@ -444,7 +477,7 @@ pub fn semantic_prior_from_probs(
     }
     let drum = max_prob(probs, &DRUM_TAGS);
     let drum_presence = Some(PriorValue {
-        value: drum.unwrap_or(0.0).clamp(0.0, 1.0),
+        value: drum.unwrap_or(0.0),
         confidence: if drum.is_some() {
             PRIOR_CONF_PRESENT
         } else {
@@ -452,7 +485,7 @@ pub fn semantic_prior_from_probs(
         },
     });
     let acoustic_solo = max_prob(probs, &SOLO_TAGS).map(|p| PriorValue {
-        value: (p * (1.0 - drum.unwrap_or(0.0))).clamp(0.0, 1.0),
+        value: p * (1.0 - drum.unwrap_or(0.0)),
         confidence: PRIOR_CONF_PRESENT,
     });
     let instrumental = tones
@@ -726,7 +759,7 @@ pub async fn persist_semantic_tone_from_normalized(
         content_size,
         &file.source_uuid,
         &model.sha256,
-        DEFAULT_VOCAB_VERSION,
+        default_vocab_fingerprint(),
         ExtractionMode::Fallback61d,
         &prediction,
     )
@@ -882,7 +915,7 @@ where
                 *content_size,
                 source_uuid,
                 &model.sha256,
-                DEFAULT_VOCAB_VERSION,
+                default_vocab_fingerprint(),
                 ExtractionMode::Fallback61d,
                 pred,
             )
@@ -903,10 +936,12 @@ where
 /// made (`full_285d` or `custom_187d`; a `fallback_61d` or `unknown` row is upgraded) whose
 /// `source_hash`/`source_size` match the file's current `content_hash`/`content_size`. Files
 /// whose content changed since their row was written, or whose row came from another model,
-/// are included again.
+/// are included again, and so are those whose row was made with another vocabulary
+/// (`vocab_version`, see [`vocab_fingerprint`]).
 pub async fn list_files_pending_semantic_tone(
     main_db: &MainDbConnection,
     model_sha256: &str,
+    vocab_version: &str,
 ) -> Result<Vec<media_files::Model>> {
     let current_for_model = media_analysis_semantic_tone::Entity::find()
         .join(
@@ -915,6 +950,7 @@ pub async fn list_files_pending_semantic_tone(
         )
         .filter(current_semantic_tone_condition())
         .filter(media_analysis_semantic_tone::Column::ModelSha256.eq(model_sha256))
+        .filter(media_analysis_semantic_tone::Column::VocabVersion.eq(vocab_version))
         .filter(
             media_analysis_semantic_tone::Column::ExtractionMode
                 .is_in([ExtractionMode::FULL_285D, ExtractionMode::CUSTOM_187D]),
@@ -950,13 +986,10 @@ pub async fn analyze_library_semantic_tone(
             .map_err(|e| anyhow::anyhow!("Failed to load Semantic Tone vocab: {e}"))?,
     );
 
-    let files = list_files_pending_semantic_tone(main_db, &model.sha256).await?;
+    let vocab_version = vocab_fingerprint(&vocab);
+    let files = list_files_pending_semantic_tone(main_db, &model.sha256, &vocab_version).await?;
     let mode = ExtractionMode::of_model(&model);
-    let vocab_version = if default_model().is_ok_and(|d| d.sha256 == model.sha256) {
-        DEFAULT_VOCAB_VERSION
-    } else {
-        CUSTOM_VOCAB_VERSION
-    };
+    let vocab_version = vocab_version.as_str();
     let mut analyzed = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;

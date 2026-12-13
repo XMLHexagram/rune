@@ -6,15 +6,15 @@ use std::collections::HashMap;
 use anyhow::Result;
 use chart_analyzer::SemanticPrior;
 use database::actions::semantic_prior::{
-    PriorTier, TIER2_QUANTIZATION_VERIFIED, complete_rune_61, resolve_semantic_prior,
-    semantic_prior_key,
+    PRIOR_RUNTIME_ENABLED, PriorTier, TIER2_QUANTIZATION_VERIFIED, complete_rune_61,
+    resolve_semantic_prior, resolve_semantic_prior_with, semantic_prior_key,
 };
 use database::actions::semantic_tone::{
-    DEFAULT_VOCAB_VERSION, ExtractionMode, SemanticToneFilePrediction,
+    ExtractionMode, SemanticToneFilePrediction, default_vocab_fingerprint,
     list_files_pending_semantic_tone, load_current_semantic_tone_records,
     logits_to_thresholded_probs, prediction_from_student, semantic_prior_from_json,
     semantic_prior_from_prediction, semantic_prior_from_probs, semantic_prior_from_record,
-    upsert_semantic_tone_prediction,
+    upsert_semantic_tone_prediction, vocab_fingerprint,
 };
 use database::entities::{media_analysis, media_analysis_semantic_tone, media_files};
 use database::test_fixtures::{causal_library::local_file, fixtures};
@@ -30,7 +30,6 @@ use seq_macro::seq;
 use uuid::Uuid;
 
 const MODEL: &str = "test-model-sha";
-const VOCAB: &str = DEFAULT_VOCAB_VERSION;
 
 async fn setup() -> Result<DatabaseConnection> {
     let db = Database::connect("sqlite::memory:").await?;
@@ -72,7 +71,7 @@ async fn upsert(
         f.content_size.unwrap(),
         &f.source_uuid,
         MODEL,
-        VOCAB,
+        default_vocab_fingerprint(),
         mode,
         pred,
     )
@@ -194,7 +193,7 @@ async fn changed_content_or_model_replaces_even_a_285d_row() -> Result<()> {
         77_777,
         &changed.source_uuid,
         "another-model",
-        VOCAB,
+        default_vocab_fingerprint(),
         ExtractionMode::Fallback61d,
         &prediction(0.0, &[]),
     )
@@ -262,11 +261,12 @@ async fn a_5s_285d_clip_is_not_taken_for_61d_and_pending_follows_the_mode() -> R
 
     // The decode run still owes the fallback, the unknown and the unanalysed file, even with the
     // same model hash; the 285-D clip and the custom row are done.
-    let pending: Vec<i32> = list_files_pending_semantic_tone(&db, MODEL)
-        .await?
-        .into_iter()
-        .map(|f| f.id)
-        .collect();
+    let pending: Vec<i32> =
+        list_files_pending_semantic_tone(&db, MODEL, default_vocab_fingerprint())
+            .await?
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
     assert_eq!(pending, vec![2, 4, none.id]);
     Ok(())
 }
@@ -425,7 +425,7 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
     active.content_hash = ActiveValue::Set(Some("changed".to_owned()));
     let stale = active.update(&db).await?;
 
-    let r = resolve_semantic_prior(&db, &fsio, &full, path).await?;
+    let r = resolve_semantic_prior_with(&db, &fsio, &full, path, true).await?;
     assert_eq!(r.tier, PriorTier::Cached285d);
     assert_eq!(r.prior.as_ref().unwrap().drum_presence.unwrap().value, 0.9);
     assert_eq!(
@@ -436,14 +436,31 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
             50_001,
             ExtractionMode::Full285d,
             MODEL,
-            VOCAB
+            default_vocab_fingerprint()
         )
     );
     for f in [&fallback, &unanalysed, &stale, &broken] {
-        let r = resolve_semantic_prior(&db, &fsio, f, path).await?;
+        let r = resolve_semantic_prior_with(&db, &fsio, f, path, true).await?;
         assert_eq!(r.tier, PriorTier::PureDsp, "file {}", f.id);
-        assert!(r.prior.is_none() && r.prior_key.is_empty());
+        // No prior, but the key still names the content.
+        assert!(r.prior.is_none());
+        assert_eq!(
+            r.prior_key,
+            format!(
+                "t3|{}|{}",
+                f.content_hash.as_deref().unwrap(),
+                f.content_size.unwrap()
+            ),
+            "file {}",
+            f.id
+        );
     }
+    // The runtime switch is off: the public resolver is the pure analysis, even for this row.
+    const { assert!(!PRIOR_RUNTIME_ENABLED) };
+    let off = resolve_semantic_prior(&db, &fsio, &full, path).await?;
+    assert!(off.prior.is_none() && off.prior_key == "t3|hash-1|50001");
+    let off = resolve_semantic_prior_with(&db, &fsio, &full, path, false).await?;
+    assert!(off.prior.is_none() && off.prior_key == "t3|hash-1|50001");
     // The key moves when the row is upgraded to another model: a retained chart is then stale.
     upsert_semantic_tone_prediction(
         &db,
@@ -452,12 +469,12 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
         50_001,
         &full.source_uuid,
         "newer-model",
-        VOCAB,
+        default_vocab_fingerprint(),
         ExtractionMode::Full285d,
         &prediction(0.0, &tags),
     )
     .await?;
-    let r2 = resolve_semantic_prior(&db, &fsio, &full, path).await?;
+    let r2 = resolve_semantic_prior_with(&db, &fsio, &full, path, true).await?;
     assert_ne!(r2.prior_key, r.prior_key);
     Ok(())
 }
@@ -583,4 +600,109 @@ fn tier2_decimal_quantisation_keeps_thresholded_predictions() {
         disagreements == 0 || !TIER2_QUANTIZATION_VERIFIED,
         "{disagreements} of 64 vectors changed their thresholded tags through Decimal storage"
     );
+}
+
+#[tokio::test]
+async fn a_row_of_another_vocabulary_is_neither_current_nor_a_prior() -> Result<()> {
+    let db = setup().await?;
+    let fsio = FsIo::new();
+    let path = std::path::Path::new("/nonexistent.flac");
+    let f = file(&db, 1).await?;
+    let tags = [("instrument:drums", 0.9)];
+    // A custom model's vocabulary that differs from the default one in a single name.
+    let mut other = default_vocab_clone();
+    other.instruments[0] = "not-the-default-first-instrument".to_owned();
+    let other_fp = vocab_fingerprint(&other);
+    assert_ne!(other_fp, default_vocab_fingerprint());
+    // The same names in another order are another vocabulary too.
+    let mut swapped = default_vocab_clone();
+    swapped.instruments.swap(0, 1);
+    assert_ne!(vocab_fingerprint(&swapped), default_vocab_fingerprint());
+    // The fingerprint is a function of the names, not of the process.
+    assert_eq!(
+        vocab_fingerprint(&default_vocab_clone()),
+        default_vocab_fingerprint()
+    );
+    upsert_semantic_tone_prediction(
+        &db,
+        f.id,
+        "hash-1",
+        50_001,
+        &f.source_uuid,
+        MODEL,
+        &other_fp,
+        ExtractionMode::Full285d,
+        &prediction(0.0, &tags),
+    )
+    .await?;
+    // Same model, content and mode, other vocabulary: the default-vocabulary run still owes the
+    // file, and the resolver does not read the row.
+    let pending: Vec<i32> =
+        list_files_pending_semantic_tone(&db, MODEL, default_vocab_fingerprint())
+            .await?
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+    assert_eq!(pending, vec![1]);
+    let r = resolve_semantic_prior_with(&db, &fsio, &f, path, true).await?;
+    assert_eq!(r.tier, PriorTier::PureDsp);
+    assert!(r.prior.is_none());
+    // ... while a run with that vocabulary has nothing to do.
+    let pending = list_files_pending_semantic_tone(&db, MODEL, &other_fp).await?;
+    assert!(pending.is_empty());
+    // The default vocabulary's own run replaces the row, and then it is read.
+    upsert_semantic_tone_prediction(
+        &db,
+        f.id,
+        "hash-1",
+        50_001,
+        &f.source_uuid,
+        MODEL,
+        default_vocab_fingerprint(),
+        ExtractionMode::Full285d,
+        &prediction(0.0, &tags),
+    )
+    .await?;
+    let r = resolve_semantic_prior_with(&db, &fsio, &f, path, true).await?;
+    assert_eq!(r.tier, PriorTier::Cached285d);
+    Ok(())
+}
+
+fn default_vocab_clone() -> SemanticToneVocab {
+    let d = semantic_tone::default_vocab();
+    SemanticToneVocab {
+        channels: d.channels.clone(),
+        moods: d.moods.clone(),
+        genres: d.genres.clone(),
+        instruments: d.instruments.clone(),
+    }
+}
+
+#[tokio::test]
+async fn an_out_of_range_tag_probability_is_rejected_not_clamped() -> Result<()> {
+    let db = setup().await?;
+    let f = file(&db, 1).await?;
+    // A negative drum probability and a solo probability of 9 (a corrupt row): neither becomes a
+    // confident 0 or 1.
+    let tags = [("instrument:drums", -1.0), ("instrument:piano", 9.0)];
+    assert!(upsert(&db, &f, ExtractionMode::Full285d, &prediction(0.0, &tags)).await?);
+    let records = load_current_semantic_tone_records(&db).await?;
+    let from_record = semantic_prior_from_record(&records[0]);
+    let probs: HashMap<String, f64> = tags.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+    let from_probs = semantic_prior_from_probs(&probs, &HashMap::new());
+    let from_json =
+        semantic_prior_from_json(r#"{"instrument:drums":-1.0,"instrument:piano":9.0}"#, "{}");
+    assert_eq!(from_record, from_probs);
+    assert_eq!(from_json, from_probs);
+    // The solo head is not made from 9.0, and the drum head is the "no tag" one (the weak,
+    // below-threshold confidence), not a sure 0.
+    assert!(from_probs.acoustic_solo.is_none());
+    let drum = from_probs.drum_presence.unwrap();
+    assert_eq!(drum.value, 0.0);
+    assert!(drum.confidence < 0.5);
+    // A logit far out of range still gives a probability in range (the one sigmoid step).
+    let pred = student(vec![1.0e30, -1.0e30, f32::MAX, f32::MIN]);
+    let probs = logits_to_thresholded_probs(&pred, &vocab());
+    assert!(probs.values().all(|p| (0.0..=1.0).contains(p)));
+    Ok(())
 }

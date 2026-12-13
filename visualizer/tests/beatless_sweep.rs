@@ -74,3 +74,37 @@ fn the_grid_stays_and_the_beat_response_fades_smoothly_with_the_hint() {
         "{seen:?}"
     );
 }
+
+/// The strength of each beat as a scene reads it (`events_in`).
+fn beat_strengths(chart: &Chart) -> Vec<f32> {
+    let mut out: Vec<ChartEvent> = vec![];
+    chart.events_in(0.0, 1e6, &mut out);
+    out.iter()
+        .filter(|e| e.kind == ChartEventKind::Beat)
+        .map(|e| e.strength)
+        .collect()
+}
+
+#[test]
+fn the_beat_events_never_rise_with_the_hint_and_keep_the_floor() {
+    let (pcm, _) = render(&song(vec![stretch(4, 4, 18)], 120.0));
+    let front = front_with(&pcm, &Params::default());
+    let mut prev = beat_strengths(&chart_with_hint(&front, None));
+    assert!(prev.len() > 20);
+    let first = prev.clone();
+    for i in 0..=10 {
+        let now = beat_strengths(&chart_with_hint(&front, Some(f64::from(i) / 10.0)));
+        assert_eq!(now.len(), prev.len());
+        // Smoothly lower, never higher, and never under the 0.1 floor a beat event has always had
+        // (`Chart::events_in`: the floor is the same with and without a prior, so a chart of no
+        // prior stays what it was).
+        for (a, b) in now.iter().zip(&prev) {
+            assert!(a <= b && *a >= 0.1, "{a} {b}");
+        }
+        prev = now;
+    }
+    assert!(
+        prev.iter().sum::<f32>() < 0.7 * first.iter().sum::<f32>(),
+        "the strong beats fade towards the floor at a hint of 1"
+    );
+}

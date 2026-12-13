@@ -1045,6 +1045,108 @@ fn evaluate_item(item: &Item, options: &Options) -> Result<Evaluated> {
     Ok(done)
 }
 
+/// What a run is: the scene, the prior mode of its tracks, the splits they come from, the seeds
+/// and effects, and a hash of all of it. A run has one scene and one prior mode, and no track
+/// twice (two rows of a key would overwrite one another in `compare`).
+fn run_identity(items: &[Item], options: &Options) -> Result<Value> {
+    let mut keys = BTreeSet::new();
+    for item in items {
+        anyhow::ensure!(
+            keys.insert(item.key.as_str()),
+            "the track {} ({}) is in the run twice",
+            item.name,
+            item.key
+        );
+    }
+    let modes: BTreeSet<&str> = items.iter().map(|i| i.prior_mode.as_str()).collect();
+    anyhow::ensure!(
+        modes.len() <= 1,
+        "the tracks mix prior modes {modes:?}: one run has one"
+    );
+    let splits: BTreeSet<&str> = items
+        .iter()
+        .map(|i| i.split.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let prior_mode = modes.into_iter().next().unwrap_or("none");
+    let text = format!(
+        "{}|{}|{}|{}|{:?}|{}",
+        options.setup.scene,
+        options.setup.effects,
+        options.setup.seed,
+        options.seeds,
+        splits,
+        prior_mode
+    );
+    Ok(json!({
+        "scene": options.setup.scene,
+        "effects": options.setup.effects,
+        "seed": options.setup.seed,
+        "seeds": options.seeds,
+        "prior_mode": prior_mode,
+        "splits": splits,
+        "config_hash": format!("{:016x}", fnv1a(text.as_bytes())),
+    }))
+}
+
+/// The identity a run wrote (`plan.meta.json`), if it has one (a run made before it has not).
+fn load_identity(dir: &Path) -> Result<Option<Value>> {
+    let path = dir.join("plan.meta.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&fs::read(&path)?)?))
+}
+
+/// Two runs are comparable when they ran the same scene on the splits asked for: the prior mode may
+/// differ (that is the comparison of a prior against none), the config hash may not be asked to.
+/// Returns the line `compare` prints.
+fn check_identities(
+    base: Option<&Value>,
+    new: Option<&Value>,
+    split: Option<&str>,
+) -> Result<String> {
+    let (Some(b), Some(n)) = (base, new) else {
+        return Ok("Run identity: not recorded for both runs (`plan.meta.json` missing).".into());
+    };
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("?").to_string();
+    anyhow::ensure!(
+        text(b, "scene") == text(n, "scene"),
+        "the runs are of different scenes: {} and {}",
+        text(b, "scene"),
+        text(n, "scene")
+    );
+    let splits = |v: &Value| -> BTreeSet<String> {
+        v["splits"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (bs, ns) = (splits(b), splits(n));
+    match split {
+        Some(s) => anyhow::ensure!(
+            bs.contains(s) && ns.contains(s),
+            "split {s} is not in both runs (base {bs:?}, new {ns:?})"
+        ),
+        None => anyhow::ensure!(
+            bs == ns,
+            "the runs have different splits: {bs:?} and {ns:?}"
+        ),
+    }
+    Ok(format!(
+        "Run identity: scene {}, splits {bs:?}; prior mode base {} / new {}; config base `{}` / new `{}`.",
+        text(b, "scene"),
+        text(b, "prior_mode"),
+        text(n, "prior_mode"),
+        text(b, "config_hash"),
+        text(n, "config_hash"),
+    ))
+}
+
 fn run(options: &Options) -> Result<()> {
     let mut items: Vec<Item> = Vec::new();
     if let (Some(tracks), Some(charts)) = (&options.tracks, &options.chart_dir) {
@@ -1074,6 +1176,7 @@ fn run(options: &Options) -> Result<()> {
             prior_mode: "none".to_string(),
         });
     }
+    let identity = run_identity(&items, options)?;
     let series_dir = options.out.as_ref().map(|d| d.join("series"));
     if let Some(dir) = &series_dir {
         fs::create_dir_all(dir)?;
@@ -1136,6 +1239,10 @@ fn run(options: &Options) -> Result<()> {
         .or_else(|| options.out.as_ref().map(|d| d.join("plan.jsonl")));
     if let Some(path) = jsonl {
         fs::write(&path, lines).with_context(|| path.display().to_string())?;
+        // The run's identity beside its rows: what `compare` checks the two runs against.
+        let meta = path.with_file_name("plan.meta.json");
+        fs::write(&meta, serde_json::to_vec_pretty(&identity)?)
+            .with_context(|| meta.display().to_string())?;
     }
     let mut md = if options.summary_only {
         summary_markdown(&options.setup, options.seeds, &ok_rows)
@@ -1462,6 +1569,11 @@ fn compare_runs(
     charts: (&Path, &Path),
 ) -> Result<Comparison> {
     let (base_rows, new_rows) = (load_run(base)?, load_run(new)?);
+    let identity_line = check_identities(
+        load_identity(base)?.as_ref(),
+        load_identity(new)?.as_ref(),
+        split,
+    )?;
     // A run keyed by split: two runs are compared on one split, named with `--split` unless the
     // base has only one, and a track must be in the same split in both. An unkeyed `plan.jsonl`
     // (one that mixes the splits) is never compared as a whole.
@@ -1633,6 +1745,7 @@ fn compare_runs(
         pairs.len(),
         beat_differs.len(),
     );
+    md += &format!("{identity_line}\n\n");
     md += &format!(
         "| cell | n | grid same: tempo identical | grid changed: tempo ok | tempo max rel diff | KS(hit) mean | {} |\n|---|---:|---:|---:|---:|---:|{}\n",
         COMPARED.map(|c| c.0).join(" | "),
@@ -2775,5 +2888,64 @@ mod tests {
             table.contains("| c | 4 | cuts/min |") && table.contains("0 (the same for every seed)"),
             "{table}"
         );
+    }
+
+    fn identity(scene: &str, mode: &str, splits: &[&str]) -> Value {
+        json!({"scene": scene, "prior_mode": mode, "splits": splits, "config_hash": "0"})
+    }
+
+    #[test]
+    fn runs_of_another_scene_or_split_are_refused_and_a_prior_mode_may_differ() {
+        let base = identity("Armillary", "none", &["dev"]);
+        let line = check_identities(
+            Some(&base),
+            Some(&identity("Armillary", "full", &["dev"])),
+            None,
+        )
+        .unwrap();
+        assert!(line.contains("base none / new full"), "{line}");
+        assert!(
+            check_identities(
+                Some(&base),
+                Some(&identity("Aquarium", "none", &["dev"])),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_identities(
+                Some(&base),
+                Some(&identity("Armillary", "none", &["test"])),
+                None
+            )
+            .is_err()
+        );
+        // A run with no identity (made before it was written) is compared, with a note.
+        assert!(
+            check_identities(None, Some(&base), None)
+                .unwrap()
+                .contains("not recorded")
+        );
+    }
+
+    #[test]
+    fn a_run_with_a_track_twice_or_two_prior_modes_has_no_identity() {
+        let options = parse_args(["a.json".to_string()]).unwrap();
+        let item = |key: &str, mode: &str| Item {
+            key: key.into(),
+            truth: TruthSource::None,
+            name: key.into(),
+            chart: PathBuf::from("a.json"),
+            cell: "c".into(),
+            split: "dev".into(),
+            dataset: String::new(),
+            drums: String::new(),
+            prior_mode: mode.into(),
+        };
+        let ok = run_identity(&[item("a", "none"), item("b", "none")], &options).unwrap();
+        assert_eq!(ok["prior_mode"], "none");
+        assert_eq!(ok["splits"], json!(["dev"]));
+        assert!(run_identity(&[item("a", "none"), item("a", "none")], &options).is_err());
+        assert!(run_identity(&[item("a", "none"), item("b", "full")], &options).is_err());
     }
 }

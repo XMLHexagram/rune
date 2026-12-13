@@ -15,8 +15,8 @@ use seq_macro::seq;
 
 use crate::actions::analysis::current_analysis_condition;
 use crate::actions::semantic_tone::{
-    DEFAULT_VOCAB_VERSION, ExtractionMode, PRIOR_CALIBRATION_VERSION,
-    current_semantic_tone_condition, decode_and_predict_285, resolve_default_model,
+    ExtractionMode, PRIOR_CALIBRATION_VERSION, current_semantic_tone_condition,
+    decode_and_predict_285, default_vocab_fingerprint, resolve_default_model,
     semantic_prior_from_json, semantic_prior_from_prediction,
 };
 use crate::entities::{media_analysis, media_analysis_semantic_tone, media_files};
@@ -27,6 +27,13 @@ use crate::entities::{media_analysis, media_analysis_semantic_tone, media_files}
 /// `tier2_decimal_quantisation_keeps_thresholded_predictions` checks it where the weights are
 /// there (they are Git LFS, not in every checkout) and fails if this is `true` and the check does.
 pub const TIER2_QUANTIZATION_VERIFIED: bool = false;
+
+/// Whether the runtime resolver reads semantic priors at all. It is off until phase 3b has
+/// calibrated the placeholder out of fold on the 864-dev split and the combined `None`/`Some`
+/// protocol passes the zero-regression gates: [`resolve_semantic_prior`] returns the pure signal
+/// analysis (still keyed by the file's content) while this is `false`. The tiers themselves are
+/// tested through [`resolve_semantic_prior_with`].
+pub const PRIOR_RUNTIME_ENABLED: bool = false;
 
 /// Which way a prior was resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,11 +59,22 @@ pub struct ResolvedSemanticPrior {
 }
 
 impl ResolvedSemanticPrior {
-    /// No prior: the pure signal analysis, and an empty key.
+    /// No prior and no known content: the pure signal analysis, and an empty key.
     pub fn pure_dsp() -> Self {
         Self {
             prior: None,
             prior_key: String::new(),
+            tier: PriorTier::PureDsp,
+        }
+    }
+
+    /// No prior for the content `(content_hash, content_size)`: the key still names the content,
+    /// so that a retained chart of another content (or one made before the content was known)
+    /// is not taken for this one.
+    pub fn pure_dsp_of(content_hash: &str, content_size: i64) -> Self {
+        Self {
+            prior: None,
+            prior_key: format!("t3|{content_hash}|{content_size}"),
             tier: PriorTier::PureDsp,
         }
     }
@@ -116,17 +134,35 @@ pub fn complete_rune_61(m: &media_analysis::Model) -> Option<[f32; 61]> {
 /// 3. Anything else, `None`: the pure signal analysis.
 ///
 /// A streamed track (no file) never gets here; the caller passes `None`.
+///
+/// While [`PRIOR_RUNTIME_ENABLED`] is `false` this is always the pure signal analysis.
 pub async fn resolve_semantic_prior(
     db: &impl ConnectionTrait,
     fsio: &FsIo,
     file: &media_files::Model,
     audio_path: &Path,
 ) -> Result<ResolvedSemanticPrior> {
+    resolve_semantic_prior_with(db, fsio, file, audio_path, PRIOR_RUNTIME_ENABLED).await
+}
+
+/// [`resolve_semantic_prior`] with the switch given: `enabled == false` is the pure signal
+/// analysis keyed by the file's content.
+pub async fn resolve_semantic_prior_with(
+    db: &impl ConnectionTrait,
+    fsio: &FsIo,
+    file: &media_files::Model,
+    audio_path: &Path,
+    enabled: bool,
+) -> Result<ResolvedSemanticPrior> {
     let (Some(content_hash), Some(content_size)) = (&file.content_hash, file.content_size) else {
         return Ok(ResolvedSemanticPrior::pure_dsp());
     };
     if content_hash.trim().is_empty() || content_size < 0 {
         return Ok(ResolvedSemanticPrior::pure_dsp());
+    }
+    let dsp = || ResolvedSemanticPrior::pure_dsp_of(content_hash, content_size);
+    if !enabled {
+        return Ok(dsp());
     }
 
     // Tier 1.
@@ -141,16 +177,19 @@ pub async fn resolve_semantic_prior(
         .await?;
     if let Some(row) = row
         && ExtractionMode::parse(&row.extraction_mode) == ExtractionMode::Full285d
+        // A row of another vocabulary (a sidecar beside a custom model) is not read: its tag names
+        // do not mean what the default calibration's do.
+        && row.vocab_version == default_vocab_fingerprint()
     {
         let prior = semantic_prior_from_json(&row.tags_json, &row.tones_json);
         if prior == SemanticPrior::default() {
-            return Ok(ResolvedSemanticPrior::pure_dsp());
+            return Ok(dsp());
         }
         return Ok(ResolvedSemanticPrior {
             prior_key: semantic_prior_key(
                 "t1",
-                content_hash,
-                content_size,
+                &row.source_hash,
+                row.source_size,
                 ExtractionMode::Full285d,
                 &row.model_sha256,
                 &row.vocab_version,
@@ -162,13 +201,13 @@ pub async fn resolve_semantic_prior(
 
     // Tier 2.
     if !TIER2_QUANTIZATION_VERIFIED {
-        return Ok(ResolvedSemanticPrior::pure_dsp());
+        return Ok(dsp());
     }
     let Some(model) = resolve_default_model() else {
-        return Ok(ResolvedSemanticPrior::pure_dsp());
+        return Ok(dsp());
     };
     if model.input_dim == 187 {
-        return Ok(ResolvedSemanticPrior::pure_dsp());
+        return Ok(dsp());
     }
     let analysis_row = media_analysis::Entity::find()
         .join(
@@ -180,7 +219,7 @@ pub async fn resolve_semantic_prior(
         .one(db)
         .await?;
     let Some(rune_61) = analysis_row.as_ref().and_then(complete_rune_61) else {
-        return Ok(ResolvedSemanticPrior::pure_dsp());
+        return Ok(dsp());
     };
     let (fsio, path) = (fsio.clone(), audio_path.to_path_buf());
     let predicted = tokio::task::spawn_blocking(move || {
@@ -190,10 +229,10 @@ pub async fn resolve_semantic_prior(
     .await
     .context("Semantic prior worker panicked")?;
     let Ok(prior) = predicted else {
-        return Ok(ResolvedSemanticPrior::pure_dsp());
+        return Ok(dsp());
     };
     if prior == SemanticPrior::default() {
-        return Ok(ResolvedSemanticPrior::pure_dsp());
+        return Ok(dsp());
     }
     Ok(ResolvedSemanticPrior {
         prior_key: semantic_prior_key(
@@ -202,7 +241,7 @@ pub async fn resolve_semantic_prior(
             content_size,
             ExtractionMode::Full285d,
             &model.sha256,
-            DEFAULT_VOCAB_VERSION,
+            default_vocab_fingerprint(),
         ),
         prior: Some(prior),
         tier: PriorTier::OnTheFly285d,

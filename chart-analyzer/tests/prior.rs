@@ -317,3 +317,79 @@ fn a_prior_reads_by_params_that_validate() {
     assert_eq!(p.validate().unwrap_err().field, "drum_clear_upper");
     assert!(SanitizedPrior::default().is_empty());
 }
+
+/// A kick every `ibi` seconds, every second one `alt` as strong.
+fn click_song(ibi: f64, alt: f64) -> Vec<f32> {
+    let n = (28.0 / ibi) as usize;
+    let mut x = vec![0.0f64; SR * 28];
+    for k in 0..n {
+        let start = 0.2 + k as f64 * ibi;
+        let w = if k % 2 == 1 { alt } else { 1.0 };
+        let first = (start * SR as f64).ceil() as usize;
+        for (i, s) in x
+            .iter_mut()
+            .enumerate()
+            .skip(first)
+            .take((0.2 * SR as f64) as usize)
+        {
+            let t = i as f64 / SR as f64 - start;
+            *s += w * (-t / 0.04).exp() * ((TAU * 70.0 * t).sin() + 0.5 * (TAU * 2500.0 * t).sin());
+        }
+    }
+    x.iter().map(|s| (0.3 * s) as f32).collect()
+}
+
+fn hinted(bpm: f64) -> SemanticPrior {
+    SemanticPrior {
+        tempo_hint_bpm: v(bpm, 1.0),
+        ..SemanticPrior::default()
+    }
+}
+
+#[test]
+fn a_tempo_hint_flips_a_tied_octave_end_to_end() {
+    // A kick every 0.32 s (188 bpm), every second one 0.9 as strong: the signal reads 188 bpm and
+    // the 94 bpm octave scores about as well. A hint of 100 bpm takes the slow octave.
+    let params = Params::default();
+    let samples = click_song(0.32, 0.9);
+    let none = analyze_bundle_with_prior(&samples, None, &params).unwrap();
+    assert!((none.tempo.bpm - 187.56).abs() < 0.5, "{}", none.tempo.bpm);
+    let b = analyze_bundle_with_prior(&samples, Some(&hinted(100.0)), &params).unwrap();
+    assert!(b.tempo.prior_used && b.tempo.adjustments.prior_shifted);
+    assert!(
+        (b.tempo.bpm - none.tempo.bpm / 2.0).abs() < 0.5,
+        "{}",
+        b.tempo.bpm
+    );
+    assert_eq!(b.validate(), Ok(()));
+    // A hint at the signal's own octave leaves the whole chart as it was, to the bit.
+    let base = analyze_with(&samples, &params).unwrap();
+    let kept_chart = analyze_with_prior(&samples, Some(&hinted(200.0)), &params).unwrap();
+    assert!(same(&base, &kept_chart));
+    let kept = analyze_bundle_with_prior(&samples, Some(&hinted(200.0)), &params).unwrap();
+    assert!(kept.tempo.prior_used && !kept.tempo.adjustments.prior_shifted);
+}
+
+#[test]
+fn a_challenger_just_outside_the_tie_leaves_the_grid_identical() {
+    // Kicks every 0.3 s (200 bpm), every second 0.9 as strong: 200 bpm scores about 0.96 of the
+    // strongest. A hint of 200 takes it within the default tie (0.1), and not within a tie of 0.02: the
+    // challenger's score sits between 1 / 1.04 and 1 / 1.02 of the strongest.
+    let samples = click_song(0.3, 0.9);
+    let loose = Params::default();
+    let b = analyze_bundle_with_prior(&samples, Some(&hinted(200.0)), &loose).unwrap();
+    assert!(b.tempo.adjustments.prior_shifted);
+    let tight = Params {
+        prior_tempo_tie_delta: 0.02,
+        ..Params::default()
+    };
+    let base = analyze_with(&samples, &tight).unwrap();
+    let c = analyze_with_prior(&samples, Some(&hinted(200.0)), &tight).unwrap();
+    assert!(
+        same(&base, &c),
+        "the beat grid and every other field are the signal's"
+    );
+    assert!(!c.beats.is_empty());
+    let b = analyze_bundle_with_prior(&samples, Some(&hinted(200.0)), &tight).unwrap();
+    assert!(b.tempo.prior_used && !b.tempo.adjustments.prior_shifted);
+}

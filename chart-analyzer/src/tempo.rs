@@ -249,8 +249,8 @@ pub fn tempo_diag(odf: &[f64], song_feel: f64, w_song: f64, p: &Params) -> (Temp
 /// The octave `challenger` of the song's choice `j` that a tempo hint `(bpm, confidence)` moves the
 /// choice to, with the centre of the prior it was chosen with (log2 bpm); `None` when the choice
 /// stays. Only an octave (twice or half the tempo, within `double_tolerance`) whose whole-song
-/// `total` is within `prior_tempo_tie_delta` of the choice's (`total[j] / (1 + delta)` up to
-/// `total[j]`) is a challenger; the choice and the challenger are re-ranked by `total` times a
+/// `total` is within `prior_tempo_tie_delta` of the song's strongest (`total[j_flat] / (1 + delta)` or
+/// more) is a challenger; the choice and the challenger are re-ranked by `total` times a
 /// Gaussian (`prior_tempo_sigma_oct` wide) around the prior centre `log2(prior_bpm)` pulled towards
 /// the hint by `prior_tempo_alpha * confidence` octaves per octave, at most
 /// `prior_tempo_max_shift_oct`. A song with no evidence (`total[j] <= EPS`) keeps its choice.
@@ -259,11 +259,15 @@ fn prior_challenger(
     bpm: &[f64],
     total: &[f64],
     j: usize,
+    j_flat: usize,
     hint: (f64, f64),
     p: &Params,
 ) -> Option<(usize, f64)> {
-    let base = total[j];
-    if base <= EPS {
+    // The tie is read against the strongest raw evidence in the song, not against the choice the
+    // tempo prior made: an octave the audio supports as well as its best reading is a tie, one
+    // that scores clearly under it is not.
+    let top = total[j_flat];
+    if top <= EPS {
         return None;
     }
     let near = |target: f64| {
@@ -288,10 +292,10 @@ fn prior_challenger(
     let score = |k: usize| {
         total[k] * (-0.5 * ((bpm[k].log2() - eff) / p.prior_tempo_sigma_oct).powi(2)).exp()
     };
-    let floor = base / (1.0 + p.prior_tempo_tie_delta);
+    let floor = top / (1.0 + p.prior_tempo_tie_delta);
     let mut best = (j, score(j));
     for c in candidates.into_iter().flatten() {
-        if total[c] >= floor && total[c] <= base && score(c) > best.1 {
+        if total[c] >= floor && score(c) > best.1 {
             best = (c, score(c));
         }
     }
@@ -339,7 +343,7 @@ pub fn tempo_diag_with_prior(
     let mut path_prior = prior.clone();
     let mut prior_shifted = false;
     if let Some(hint) = sem.and_then(|s| s.tempo_hint_bpm)
-        && let Some((c, eff)) = prior_challenger(&lags, &bpm, &total, j, hint, p)
+        && let Some((c, eff)) = prior_challenger(&lags, &bpm, &total, j, j_flat, hint, p)
     {
         j = c;
         prior_shifted = true;
@@ -361,6 +365,11 @@ pub fn tempo_diag_with_prior(
             j = double;
             feel_fast_fired = true;
         }
+    }
+    // `feel_fast` took the choice back to the tempo prior's own: nothing of the hint is left.
+    if prior_shifted && j == j_prior {
+        prior_shifted = false;
+        path_prior = prior.clone();
     }
     let mut octave = octave_evidence(
         &lags,
@@ -682,43 +691,159 @@ mod tests {
         lags.iter().position(|&l| l == lag).unwrap()
     }
 
+    /// `prior_challenger` with `j_flat` the argmax of `total`, as `tempo_diag_with_prior` has it.
+    fn challenge(
+        lags: &[usize],
+        bpm: &[f64],
+        total: &[f64],
+        j: usize,
+        hint: (f64, f64),
+        p: &Params,
+    ) -> Option<(usize, f64)> {
+        prior_challenger(lags, bpm, total, j, argmax(total), hint, p)
+    }
+
     #[test]
     fn a_tempo_hint_breaks_a_tie_between_octaves() {
         // 100 bpm (lag 60) is the choice; 200 bpm (lag 30) scores 0.95 of it, within the tie.
         let (lags, bpm, total, p) = field(&[(60, 1.0), (30, 0.95)]);
         let j = at(&lags, 60);
-        let (c, eff) = prior_challenger(&lags, &bpm, &total, j, (200.0, 1.0), &p).expect("flips");
+        let (c, eff) = challenge(&lags, &bpm, &total, j, (200.0, 1.0), &p).expect("flips");
         assert_eq!(c, at(&lags, 30));
         // The centre moved up from `prior_bpm` by `alpha` of the way to the hint, not all of it.
         let centre = p.prior_bpm.log2();
         let want = centre + p.prior_tempo_alpha * (200f64.log2() - centre);
         assert!((eff - want).abs() < 1e-12 && eff < 200f64.log2());
-        // A hint at the choice keeps it; so does one for the octave that is not a candidate.
-        assert!(prior_challenger(&lags, &bpm, &total, j, (100.0, 1.0), &p).is_none());
-        // A hint that is not sure moves the centre less and the choice stays.
-        assert!(prior_challenger(&lags, &bpm, &total, j, (200.0, 0.0), &p).is_none());
+        // A hint at the choice keeps it; so does one that is not sure.
+        assert!(challenge(&lags, &bpm, &total, j, (100.0, 1.0), &p).is_none());
+        assert!(challenge(&lags, &bpm, &total, j, (200.0, 0.0), &p).is_none());
     }
 
     #[test]
-    fn a_challenger_outside_the_tie_or_above_the_choice_does_not_flip() {
-        // 0.85 is under 1 / 1.1 of the choice: not a tie.
+    fn a_challenger_outside_the_tie_does_not_flip() {
+        // 0.85 is under 1 / 1.1 of the strongest: not a tie.
         let (lags, bpm, total, p) = field(&[(60, 1.0), (30, 0.85)]);
-        assert!(prior_challenger(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_none());
+        assert!(challenge(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_none());
         // At the edge of the tie it is in.
         let (lags, bpm, total, p) = field(&[(60, 1.0), (30, 1.0 / (1.0 + 0.1) + 1e-9)]);
-        assert!(prior_challenger(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_some());
-        // Scoring above the choice is not "within" the tie: the choice stays.
-        let (lags, bpm, total, p) = field(&[(60, 1.0), (30, 1.05)]);
-        assert!(prior_challenger(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_none());
+        assert!(challenge(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_some());
         // A song with no evidence keeps its choice.
         let (lags, bpm, total, p) = field(&[(60, 0.0), (30, 0.0)]);
-        assert!(prior_challenger(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_none());
+        assert!(challenge(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_none());
+    }
+
+    #[test]
+    fn the_tie_is_read_against_the_strongest_raw_score_not_the_choice() {
+        // Codex's case: lag 86 (70 bpm) is the strongest; the choice is lag 60 (0.75, the tempo
+        // prior's), and lag 30 (0.73) is 3 % under the choice but far under 1 / 1.1 of the
+        // strongest: not a tie, so the hint cannot flip it.
+        let (lags, bpm, total, p) = field(&[(86, 1.0), (60, 0.75), (30, 0.73)]);
+        assert!(challenge(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p).is_none());
+        // Neon's case: the octave scores above the choice (the tempo prior picked the other
+        // reading) and is the strongest: a tie, and the hint may flip it.
+        let (lags, bpm, total, p) = field(&[(60, 0.95), (30, 1.0)]);
+        let c = challenge(&lags, &bpm, &total, at(&lags, 60), (200.0, 1.0), &p);
+        assert_eq!(c.map(|(c, _)| c), Some(at(&lags, 30)));
     }
 
     #[test]
     fn a_tempo_that_is_no_octave_is_no_challenger() {
         // 100 bpm and 150 bpm (lag 40): a fifth, not an octave.
         let (lags, bpm, total, p) = field(&[(60, 1.0), (40, 1.0)]);
-        assert!(prior_challenger(&lags, &bpm, &total, at(&lags, 60), (150.0, 1.0), &p).is_none());
+        assert!(challenge(&lags, &bpm, &total, at(&lags, 60), (150.0, 1.0), &p).is_none());
+    }
+
+    /// An onset strength with a pulse every `period` frames (a train of short bumps), long enough
+    /// for the tempo windows; with `half` the pulses of every second beat are `half` as strong.
+    fn pulses(period: usize, half: f64) -> Vec<f64> {
+        let n = (30.0 * FPS) as usize;
+        let mut odf = vec![0.0; n];
+        let mut k = 0;
+        let mut i = 5;
+        while i < n {
+            let w = if k % 2 == 1 { half } else { 1.0 };
+            for d in 0..3 {
+                if i + d < n {
+                    odf[i + d] = w * [0.6, 1.0, 0.6][d];
+                }
+            }
+            i += period;
+            k += 1;
+        }
+        odf
+    }
+
+    fn hinted(bpm: f64) -> SanitizedPrior {
+        SanitizedPrior {
+            tempo_hint_bpm: Some((bpm, 1.0)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_hint_moves_the_song_choice_and_the_path_follows() {
+        // A pulse every 30 frames (200 bpm), every second one 0.9 as strong: the tempo prior picks
+        // 100 bpm, and 200 bpm scores 0.956 of the strongest (tie).
+        let p = Params::default();
+        let odf = pulses(30, 0.9);
+        let (base, ev_base) = tempo_diag(&odf, 0.0, 0.0, &p);
+        assert!((ev_base.bpm[ev_base.j_final] - 100.0).abs() < 1.0);
+        assert!(ev_base.total[ev_base.j_fast] / ev_base.total[ev_base.j_final] > 0.95);
+        let (t, ev) = tempo_diag_with_prior(&odf, 0.0, 0.0, Some(&hinted(200.0)), &p);
+        assert!(ev.prior_shifted);
+        assert!((ev.bpm[ev.j_final] - 200.0).abs() < 2.0);
+        let bpm = 60.0 * FPS / median_lag(&t);
+        assert!((bpm / 200.0 - 1.0).abs() < 0.03, "{bpm}");
+        assert_ne!(t.periods, base.periods);
+        // A hint at the song's own tempo, or one that is not sure, leaves the periods as they are.
+        for hint in [(100.0, 1.0), (200.0, 0.0)] {
+            let prior = SanitizedPrior {
+                tempo_hint_bpm: Some(hint),
+                ..Default::default()
+            };
+            let (same, ev_same) = tempo_diag_with_prior(&odf, 0.0, 0.0, Some(&prior), &p);
+            assert!(!ev_same.prior_shifted);
+            assert_eq!(same.periods, base.periods);
+        }
+        // Just outside the tie (0.956 against 1 / (1 + 0.04) = 0.962) the choice stays, to the bit.
+        let tight = Params {
+            prior_tempo_tie_delta: 0.04,
+            ..Params::default()
+        };
+        let (same, ev_same) = tempo_diag_with_prior(&odf, 0.0, 0.0, Some(&hinted(200.0)), &tight);
+        assert!(!ev_same.prior_shifted);
+        assert_eq!(same.periods, base.periods);
+        assert_eq!(same.clarity, base.clarity);
+    }
+
+    fn median_lag(t: &Tempo) -> f64 {
+        let mut v: Vec<usize> = t.periods.clone();
+        v.sort_unstable();
+        v[v.len() / 2] as f64
+    }
+
+    #[test]
+    fn a_feel_fast_that_returns_to_the_baseline_drops_the_shift() {
+        // A pulse every 32 frames (188 bpm): the tempo prior picks 188, the 94 bpm octave scores
+        // higher (a tie the hint may break), and the hint of 94 moves the choice there ...
+        let odf = pulses(32, 0.9);
+        let p = Params::default();
+        let (_, ev) = tempo_diag_with_prior(&odf, 0.0, 0.0, Some(&hinted(94.0)), &p);
+        assert!(ev.prior_shifted && ev.j_final != ev.j_prior);
+        // ... until a fast feel doubles it back to the choice the tempo prior made: nothing of the
+        // hint is left, and the path is the one with no hint.
+        let fast = Params {
+            feel_fast: 0.0,
+            fast_below: 1000.0,
+            ..Params::default()
+        };
+        let (t, ev) = tempo_diag_with_prior(&odf, 10.0, 0.0, Some(&hinted(94.0)), &fast);
+        assert!(ev.feel_fast_fired && ev.j_final == ev.j_prior);
+        assert!(!ev.prior_shifted);
+        // Its periods are those of the same song with the same choice and no hint (the feel_fast
+        // of the baseline would double 188 to 376, out of range, so the baseline keeps j_prior).
+        let (plain, ev_plain) = tempo_diag(&odf, 10.0, 0.0, &fast);
+        assert_eq!(ev_plain.j_final, ev.j_final);
+        assert_eq!(t.periods, plain.periods);
     }
 }

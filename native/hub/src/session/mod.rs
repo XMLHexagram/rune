@@ -1,6 +1,7 @@
 //! Node-owned render state. Catalog resources are leased only while resolving an item.
 pub(crate) mod hosted;
 mod item_capabilities;
+mod prior_cache;
 pub(crate) mod store;
 
 use std::{
@@ -1483,6 +1484,11 @@ struct ItemEventState {
     capabilities: item_capabilities::Declared,
     feed_item: Option<PlayingItemRef>,
     feed_controller_count: usize,
+    /// The semantic prior of the playing file, resolved once (see `prior_cache`).
+    prior_cache: prior_cache::PriorCache,
+    /// Which feed analysis may still deliver: a newer one, or a change of item, makes the ones
+    /// in flight stale.
+    feed_generation: prior_cache::FeedGeneration,
     /// Where a cover that finishes downloading after its track started is sent, when the
     /// caller follows the player and can show it.
     late_covers: Option<mpsc::UnboundedSender<LateCover>>,
@@ -1647,44 +1653,60 @@ struct ResolvedLibrary {
 /// what it depends on (see `database::actions::semantic_prior`): the pure signal analysis (no
 /// prior, an empty key) for a streamed or hosted track, a service library, a file the catalog does
 /// not know, or any failure.
+///
+/// Kept in `cache` for the file: it is resolved again only when `refresh` is set (the item
+/// changed, a controller attached or detached), never on every status report.
 async fn resolve_file_prior(
     node: &Arc<NodeContext>,
     library: Option<&ResolvedLibrary>,
+    cache: &mut prior_cache::PriorCache,
     path: Option<&Path>,
-) -> (Option<visualizer::SemanticPrior>, String) {
+    refresh: bool,
+) -> prior_cache::ResolvedPrior {
     let (Some(library), Some(path)) = (library, path) else {
-        return (None, String::new());
+        return prior_cache::ResolvedPrior::default();
     };
-    let Some(fsio) = &library.fsio else {
-        return (None, String::new());
-    };
-    if path.as_os_str().is_empty() {
-        return (None, String::new());
+    if library.fsio.is_none() || path.as_os_str().is_empty() {
+        return prior_cache::ResolvedPrior::default();
     }
+    if let Some(kept) = cache.get(library.library_id, path, refresh) {
+        return kept.clone();
+    }
+    let resolved = resolve_file_prior_uncached(node, library, path).await;
+    cache.put(library.library_id, path, resolved.clone());
+    resolved
+}
+
+async fn resolve_file_prior_uncached(
+    node: &Arc<NodeContext>,
+    library: &ResolvedLibrary,
+    path: &Path,
+) -> prior_cache::ResolvedPrior {
+    let none = prior_cache::ResolvedPrior::default;
+    let Some(fsio) = &library.fsio else {
+        return none();
+    };
+    use database::actions::file::get_file_by_path;
+    use database::actions::semantic_prior::resolve_semantic_prior;
     let resolved = async {
         let pooled = node.library_pool.acquire(library.library_id).await?;
         let relative = path.strip_prefix(&library.media_root).unwrap_or(path);
-        let Some(file) =
-            database::actions::file::get_file_by_path(&pooled.main_db, relative).await?
-        else {
+        let Some(file) = get_file_by_path(&pooled.main_db, relative).await? else {
             return Ok::<_, anyhow::Error>(None);
         };
-        let resolved = database::actions::semantic_prior::resolve_semantic_prior(
-            &*pooled.main_db,
-            fsio,
-            &file,
-            path,
-        )
-        .await?;
+        let resolved = resolve_semantic_prior(&*pooled.main_db, fsio, &file, path).await?;
         Ok(Some(resolved))
     }
     .await;
     match resolved {
-        Ok(Some(resolved)) => (resolved.prior, resolved.prior_key),
-        Ok(None) => (None, String::new()),
+        Ok(Some(resolved)) => prior_cache::ResolvedPrior {
+            prior: resolved.prior,
+            prior_key: resolved.prior_key,
+        },
+        Ok(None) => none(),
         Err(error) => {
             log::debug!("No semantic prior for {}: {error:#}", path.display());
-            (None, String::new())
+            none()
         }
     }
 }
@@ -2036,8 +2058,24 @@ async fn handle_status_event(
             playing,
         ),
         None => {
-            let (prior, prior_key) =
-                resolve_file_prior(node, item_state.library.as_ref(), file_path).await;
+            // Resolved once for the file; again for a new item or when the controllers change,
+            // not on every progress report.
+            let controllers = node
+                .session()
+                .map_or(0, |session| session.attached_controllers().len());
+            let refresh = item_changed || controllers != item_state.feed_controller_count;
+            if item_changed {
+                // Whatever a feed analysis of the item before was doing is stale now.
+                item_state.feed_generation.next();
+            }
+            let resolved = resolve_file_prior(
+                node,
+                item_state.library.as_ref(),
+                &mut item_state.prior_cache,
+                file_path,
+                refresh,
+            )
+            .await;
             node.visualizer().set_playback_with_prior(
                 file_path,
                 value.position,
@@ -2046,8 +2084,8 @@ async fn handle_status_event(
                     .library
                     .as_ref()
                     .and_then(|library| library.fsio.clone()),
-                prior,
-                prior_key,
+                resolved.prior,
+                resolved.prior_key,
             )
         }
     }
@@ -2146,14 +2184,26 @@ async fn handle_status_event(
         // A streamed track's path is empty: its chart goes to the controllers from the
         // player's download (above).
         if !path.as_os_str().is_empty() {
-            let (prior, prior_key) =
-                resolve_file_prior(node, item_state.library.as_ref(), Some(path)).await;
+            // The playback above resolved it for this report; a changed set of controllers or item
+            // already made it fresh, so this reads what is kept.
+            let resolved = resolve_file_prior(
+                node,
+                item_state.library.as_ref(),
+                &mut item_state.prior_cache,
+                Some(path),
+                false,
+            )
+            .await;
+            let prior = resolved.prior.clone();
             let source = visualizer::ChartSource::LocalFile {
                 path: path.to_path_buf(),
                 fsio: Some(Arc::clone(library_fsio)),
-                prior: prior.clone(),
-                prior_key,
+                prior: resolved.prior,
+                prior_key: resolved.prior_key,
             };
+            // This request makes the analyses still running (for an older prior) stale.
+            let generation_now = item_state.feed_generation.next();
+            let generation = item_state.feed_generation.clone();
             let chart = node.visualizer().cached_chart(&source).ok().flatten();
             if let Some(chart) = chart {
                 broadcaster.broadcast(&VisualizerFeedChart { item, chart });
@@ -2171,6 +2221,9 @@ async fn handle_status_event(
                     let Ok(Ok(chart)) = chart else {
                         return;
                     };
+                    if !generation.is_current(generation_now) {
+                        return;
+                    }
                     if weak_node
                         .upgrade()
                         .and_then(|node| node.session().ok())
