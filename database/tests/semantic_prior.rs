@@ -2,19 +2,20 @@
 //! the semantic prior of a row and the runtime resolver, through real SQLite.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
-use chart_analyzer::SemanticPrior;
+use chart_analyzer::{PriorValue, SemanticPrior};
 use database::actions::semantic_prior::{
     PRIOR_RUNTIME_ENABLED, PriorTier, TIER2_QUANTIZATION_VERIFIED, complete_rune_61,
     resolve_semantic_prior, resolve_semantic_prior_with, semantic_prior_key,
 };
 use database::actions::semantic_tone::{
-    ExtractionMode, SemanticToneFilePrediction, default_vocab_fingerprint,
-    list_files_pending_semantic_tone, load_current_semantic_tone_records,
-    logits_to_thresholded_probs, prediction_from_student, semantic_prior_from_json,
-    semantic_prior_from_prediction, semantic_prior_from_probs, semantic_prior_from_record,
-    upsert_semantic_tone_prediction, vocab_fingerprint,
+    ExtractionMode, SemanticToneFilePrediction, assemble_285_from_extract,
+    default_vocab_fingerprint, list_files_pending_semantic_tone,
+    load_current_semantic_tone_records, logits_to_thresholded_probs, prediction_from_student,
+    semantic_prior_from_json, semantic_prior_from_prediction, semantic_prior_from_probs,
+    semantic_prior_from_record, to_rune_61, upsert_semantic_tone_prediction, vocab_fingerprint,
 };
 use database::entities::{media_analysis, media_analysis_semantic_tone, media_files};
 use database::test_fixtures::{causal_library::local_file, fixtures};
@@ -25,7 +26,9 @@ use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, Database, DatabaseConnection, EntityTrait,
     IntoActiveModel, QueryFilter,
 };
-use semantic_tone::{SemanticToneVocab, StudentPrediction, default_model};
+use semantic_tone::{
+    SemanticToneStudentModel, SemanticToneVocab, StudentPrediction, default_model,
+};
 use seq_macro::seq;
 use uuid::Uuid;
 
@@ -51,7 +54,7 @@ fn prediction(bpm: f64, tags: &[(&str, f64)]) -> SemanticToneFilePrediction {
         bpm_confidence: if bpm > 0.0 { 0.9 } else { 0.0 },
         feel_hz: if bpm > 0.0 { 2.0 } else { 0.0 },
         key_id: 0,
-        tones: HashMap::new(),
+        tones: [("acousticness".to_owned(), 0.5)].into(),
         channels: HashMap::new(),
         tags: tags.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
         embedding: vec![0.1; 64],
@@ -337,12 +340,17 @@ async fn a_zero_logit_is_half_once_and_the_threshold_is_005_through_sqlite() -> 
     Ok(())
 }
 
+fn tones(acousticness: f64) -> HashMap<String, f64> {
+    [("acousticness".to_owned(), acousticness)].into()
+}
+
 #[test]
 fn the_prior_of_a_record_never_reads_the_circular_fields() {
     let probs: HashMap<String, f64> = [("instrument:drums".to_owned(), 0.8)].into();
-    let p = semantic_prior_from_probs(&probs, &HashMap::new());
-    assert_eq!(p.drum_presence.unwrap().value, 0.8);
-    assert!(p.tempo_hint_bpm.is_none() && p.key_hint.is_none());
+    let p = semantic_prior_from_probs(&probs, &tones(0.5));
+    // Only the acoustic-solo head is made (phase 3b): the drum-tag head had no out-of-fold gain.
+    assert!(p.acoustic_solo.is_some() && p.drum_presence.is_none());
+    assert!(p.instrumental.is_none() && p.tempo_hint_bpm.is_none() && p.key_hint.is_none());
     assert!(p.beatless_hint.is_none() && p.odd_meter_hint.is_none());
     // Nothing known is no prior, not a prior of "no drums".
     assert_eq!(
@@ -352,15 +360,65 @@ fn the_prior_of_a_record_never_reads_the_circular_fields() {
 }
 
 #[test]
+fn the_acoustic_solo_head_is_a_calibrated_monotone_function_of_its_signals() {
+    let head = |tags: &[(&str, f64)], acousticness: f64| {
+        let probs: HashMap<String, f64> = tags.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+        semantic_prior_from_probs(&probs, &tones(acousticness))
+            .acoustic_solo
+            .expect("a head")
+    };
+    // No tag at all (each read as the 0.02 floor) and even acousticness: the intercept and the
+    // floor logits, worked out here from the constants of the calibration.
+    let floor = (0.02f64 / 0.98).ln();
+    let z = -2.488_097 + (0.394_821 + 1.353_007 - 1.187_730) * floor + 3.301_296 * 0.5;
+    let p = 1.0 / (1.0 + (-z).exp());
+    let none = head(&[], 0.5);
+    assert!((none.value - p).abs() < 1e-9, "{} vs {p}", none.value);
+    assert_eq!(none.confidence, p.max(1.0 - p));
+    // A piano, the classical genre and a high acousticness each raise it; a drum tag lowers it.
+    let piano = head(&[("instrument:piano", 0.9)], 0.5);
+    let classical = head(&[("genre:classical", 0.9)], 0.5);
+    let acoustic = head(&[], 0.9);
+    let drums = head(&[("instrument:drums", 0.9)], 0.5);
+    assert!(piano.value > none.value && classical.value > none.value);
+    assert!(acoustic.value > none.value && drums.value < none.value);
+    // A solo piano of a classical record is a confident "no kit"; a drum track is a confident "kit".
+    let solo = head(&[("instrument:piano", 0.9), ("genre:classical", 0.9)], 0.9);
+    assert!(solo.value > 0.99 && solo.confidence > 0.99);
+    let kit = head(&[("instrument:drums", 0.9), ("genre:rock", 0.9)], 0.1);
+    assert!(kit.value < 0.01 && kit.confidence > 0.99);
+    // The confidence is that of the side the value is on, so it is never under half.
+    for tags in [&[][..], &[("instrument:piano", 0.5)][..]] {
+        for a in [0.0, 0.3, 0.7, 1.0] {
+            let h = head(tags, a);
+            assert!((0.5..=1.0).contains(&h.confidence) && (0.0..=1.0).contains(&h.value));
+        }
+    }
+    // A missing or out-of-range acousticness tone rejects the head instead of guessing it.
+    let probs: HashMap<String, f64> = [("instrument:piano".to_owned(), 0.9)].into();
+    for bad in [None, Some(-0.1), Some(1.5), Some(f64::NAN)] {
+        let t: HashMap<String, f64> = bad
+            .map(|v| [("acousticness".to_owned(), v)].into())
+            .unwrap_or_default();
+        assert!(
+            semantic_prior_from_probs(&probs, &t)
+                .acoustic_solo
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn malformed_json_is_the_empty_prior_not_an_empty_map() {
     let good = r#"{"instrument:drums":0.9}"#;
+    let tones = r#"{"acousticness":0.5}"#;
     assert_ne!(
-        semantic_prior_from_json(good, "{}"),
+        semantic_prior_from_json(good, tones),
         SemanticPrior::default()
     );
     for bad in ["{not json", "", "[1,2]", r#"{"a":"x"}"#, "null"] {
         assert_eq!(
-            semantic_prior_from_json(bad, "{}"),
+            semantic_prior_from_json(bad, tones),
             SemanticPrior::default(),
             "{bad}"
         );
@@ -427,7 +485,7 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
 
     let r = resolve_semantic_prior_with(&db, &fsio, &full, path, true).await?;
     assert_eq!(r.tier, PriorTier::Cached285d);
-    assert_eq!(r.prior.as_ref().unwrap().drum_presence.unwrap().value, 0.9);
+    assert!(r.prior.as_ref().unwrap().acoustic_solo.is_some());
     assert_eq!(
         r.prior_key,
         semantic_prior_key(
@@ -455,10 +513,12 @@ async fn the_resolver_uses_a_current_285d_row_and_nothing_else() -> Result<()> {
             f.id
         );
     }
-    // The runtime switch is off: the public resolver is the pure analysis, even for this row.
-    const { assert!(!PRIOR_RUNTIME_ENABLED) };
-    let off = resolve_semantic_prior(&db, &fsio, &full, path).await?;
-    assert!(off.prior.is_none() && off.prior_key == "t3|hash-1|50001");
+    // The runtime switch is on (phase 3b): the public resolver reads the row, and with the switch
+    // given as off it is the pure analysis, even for this row.
+    const { assert!(PRIOR_RUNTIME_ENABLED) };
+    let on = resolve_semantic_prior(&db, &fsio, &full, path).await?;
+    assert_eq!(on.tier, PriorTier::Cached285d);
+    assert_eq!(on.prior_key, r.prior_key);
     let off = resolve_semantic_prior_with(&db, &fsio, &full, path, false).await?;
     assert!(off.prior.is_none() && off.prior_key == "t3|hash-1|50001");
     // The key moves when the row is upgraded to another model: a retained chart is then stale.
@@ -543,9 +603,118 @@ async fn a_61d_row_with_a_missing_value_is_not_complete() -> Result<()> {
     Ok(())
 }
 
-#[test]
+/// The real 285-D model, where it is: `SEMANTIC_TONE_MODEL_PATH` (a `.bin`), or the embedded one
+/// when its Git LFS file is there. `None` in a checkout that has neither.
+fn real_model() -> Option<SemanticToneStudentModel> {
+    if let Ok(path) = std::env::var("SEMANTIC_TONE_MODEL_PATH") {
+        return Some(
+            SemanticToneStudentModel::load_from_file(&path, true)
+                .unwrap_or_else(|e| panic!("SEMANTIC_TONE_MODEL_PATH {path}: {e}")),
+        );
+    }
+    default_model().ok().cloned()
+}
+
+/// Real audio for the quantisation check: the lines of `SEMANTIC_TONE_QUANT_TRACKS` (a file of
+/// paths), or `SEMANTIC_TONE_QUANT_COUNT` (40) dev tracks spread over the corpora of the pinned
+/// eval split under `RUNE_EVAL_DATA` (`/Volumes/SSD2T2/rune-eval-data`). Empty where there is
+/// none.
+fn quantisation_tracks() -> Vec<std::path::PathBuf> {
+    if let Ok(list) = std::env::var("SEMANTIC_TONE_QUANT_TRACKS") {
+        let text = std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("{list}: {e}"));
+        return text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(Into::into)
+            .collect();
+    }
+    let root = std::path::PathBuf::from(
+        std::env::var("RUNE_EVAL_DATA").unwrap_or_else(|_| "/Volumes/SSD2T2/rune-eval-data".into()),
+    );
+    let Ok(split) = std::fs::read(root.join("split.json")) else {
+        return vec![];
+    };
+    let Ok(split) = serde_json::from_slice::<serde_json::Value>(&split) else {
+        return vec![];
+    };
+    let mut dev: Vec<&String> = split["assignments"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| v.as_str() == Some("dev"))
+        .map(|(k, _)| k)
+        .collect();
+    dev.sort();
+    let count: usize = std::env::var("SEMANTIC_TONE_QUANT_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let step = (dev.len() / count.max(1)).max(1);
+    dev.into_iter()
+        .step_by(step)
+        .take(count)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.exists())
+        .collect()
+}
+
+/// The 61 values of `rune_61` as a `media_analysis` row, each through `Decimal::from_f32` like the
+/// scan writes them.
+#[allow(clippy::identity_op)] // `seq!` writes `10 + 0` with N a literal
+async fn insert_rune_61(
+    db: &DatabaseConnection,
+    f: &media_files::Model,
+    v: &[f32; 61],
+) -> Result<()> {
+    let d = |x: f32| ActiveValue::Set(Decimal::from_f32(x));
+    let mut row = media_analysis::ActiveModel {
+        file_id: ActiveValue::Set(f.id),
+        analysis_version: ActiveValue::Set(analysis::CURRENT_ANALYSIS_VERSION),
+        source_hash: ActiveValue::Set(f.content_hash.clone()),
+        source_size: ActiveValue::Set(f.content_size),
+        rms: d(v[0]),
+        zcr: d(v[1]),
+        energy: d(v[2]),
+        spectral_centroid: d(v[3]),
+        spectral_flatness: d(v[4]),
+        spectral_slope: d(v[5]),
+        spectral_rolloff: d(v[6]),
+        spectral_spread: d(v[7]),
+        spectral_skewness: d(v[8]),
+        spectral_kurtosis: d(v[9]),
+        perceptual_spread: d(v[22]),
+        perceptual_sharpness: d(v[23]),
+        source_uuid: ActiveValue::Set(Uuid::new_v4().to_string()),
+        ..Default::default()
+    };
+    seq!(N in 0..12 { row.chroma~N = d(v[10 + N]); });
+    seq!(N in 0..24 { row.perceptual_loudness~N = d(v[24 + N]); });
+    seq!(N in 0..13 { row.mfcc~N = d(v[48 + N]); });
+    row.insert(db).await?;
+    Ok(())
+}
+
+/// Whether two priors have the same heads with the same values to `1e-4` (stored `Decimal` values
+/// move a probability by about `1e-7`), and the analysis would believe the same ones.
+fn priors_agree(a: &SemanticPrior, b: &SemanticPrior) -> bool {
+    let near = |x: &Option<PriorValue>, y: &Option<PriorValue>| match (x, y) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            (x.value - y.value).abs() <= 1e-4 && (x.confidence - y.confidence).abs() <= 1e-4
+        }
+        _ => false,
+    };
+    let params = chart_analyzer::Params::default();
+    near(&a.drum_presence, &b.drum_presence)
+        && near(&a.acoustic_solo, &b.acoustic_solo)
+        && near(&a.instrumental, &b.instrumental)
+        && a.sanitize(&params).acoustic_solo.is_some()
+            == b.sanitize(&params).acoustic_solo.is_some()
+}
+
+#[tokio::test]
 #[allow(clippy::assertions_on_constants)] // the switch is a constant on purpose
-fn tier2_decimal_quantisation_keeps_thresholded_predictions() {
+async fn tier2_decimal_quantisation_keeps_thresholded_predictions() -> Result<()> {
     // What `Decimal::from_f32` keeps of an `f32`: rounded to its shortest decimal form.
     let mut worst = 0.0f64;
     for i in 0..2000u32 {
@@ -556,50 +725,85 @@ fn tier2_decimal_quantisation_keeps_thresholded_predictions() {
     }
     assert!(worst < 1e-6, "relative error of the stored values: {worst}");
 
-    // Where the weights are (Git LFS, not in every checkout), the thresholded predictions of
-    // stored and unstored vectors must agree before the Tier 2 switch may be on.
-    let Ok(model) = default_model() else {
-        eprintln!("default model not materialised: Tier 2 quantisation not checked here");
-        assert!(
-            !TIER2_QUANTIZATION_VERIFIED,
-            "Tier 2 is marked verified, but this checkout cannot verify it"
-        );
-        return;
+    // Where the weights are (Git LFS, not in every checkout), the thresholded predictions and the
+    // priors of a fresh analysis and of the same analysis through the stored `Decimal` columns
+    // must agree on real audio before the Tier 2 switch may be on. A checkout without the weights
+    // or the audio skips the check (CI without Git LFS).
+    let Some(model) = real_model() else {
+        eprintln!("model not materialised: Tier 2 quantisation not checked here");
+        return Ok(());
     };
+    let tracks = quantisation_tracks();
+    if tracks.is_empty() {
+        eprintln!("no real audio (SEMANTIC_TONE_QUANT_TRACKS, RUNE_EVAL_DATA): not checked here");
+        return Ok(());
+    }
     let vocab = semantic_tone::default_vocab();
-    let mut disagreements = 0;
-    for k in 0..64u32 {
-        let mut v = [0.0f32; 61];
-        for (i, x) in v.iter_mut().enumerate() {
-            *x = (((i as u32 * 37 + k * 101) % 997) as f32) / 997.0 - 0.3;
-        }
-        let stored: Vec<f32> = v
-            .iter()
-            .map(|&x| Decimal::from_f32(x).unwrap().to_f64().unwrap() as f32)
-            .collect();
-        let stored: [f32; 61] = stored.try_into().unwrap();
-        let (Ok(a), Ok(b)) = (
-            model.predict_from_rune_61(&v),
-            model.predict_from_rune_61(&stored),
-        ) else {
-            continue;
+    let db = setup().await?;
+    let fsio = FsIo::new();
+    let (mut tag_set_differs, mut prior_differs, mut checked) = (0, 0, 0);
+    let (mut worst_dprob, mut worst_dvalue) = (0.0f64, 0.0f64);
+    for (n, path) in tracks.iter().enumerate() {
+        let id = i32::try_from(n)? + 1;
+        let f = file(&db, id).await?;
+        let path_str = path.to_str().expect("UTF-8 path");
+        // The fresh path: the 61-D summary of `analyze_audio`, the 285-D vector, the model.
+        let raw =
+            analysis::analysis::analyze_audio(&fsio, path_str, 1024, 512, None)?.expect("analysis");
+        let fresh = to_rune_61(&analysis::analysis::normalize_analysis_result(&raw));
+        // The Tier 2 path: the 61 values written as the scan writes them, read back as the
+        // resolver reads them.
+        insert_rune_61(&db, &f, &fresh).await?;
+        let row = media_analysis::Entity::find()
+            .filter(media_analysis::Column::FileId.eq(id))
+            .one(&db)
+            .await?
+            .expect("row");
+        let stored = complete_rune_61(&row).expect("a complete row");
+        // One decode serves both vectors: only the 61 values differ between them.
+        let mut extractor = chart_analyzer::compat_v1::Extractor::new();
+        let mut pcm_22k: Vec<f32> = Vec::new();
+        chart_analyzer::decode::decode_with(&fsio, path, &AtomicBool::new(false), &mut |s| {
+            pcm_22k.extend_from_slice(s);
+            extractor.push(s);
+        })?;
+        let extract = extractor.finish();
+        let predict = |r: &[f32; 61]| -> Result<StudentPrediction> {
+            let v = assemble_285_from_extract(r, &pcm_22k, &extract);
+            model.predict(&v.vector).map_err(|e| anyhow::anyhow!("{e}"))
         };
-        let (pa, pb) = (
-            logits_to_thresholded_probs(&a, vocab),
-            logits_to_thresholded_probs(&b, vocab),
+        let (pa, pb) = (predict(&fresh)?, predict(&stored)?);
+        let (ta, tb) = (
+            logits_to_thresholded_probs(&pa, vocab),
+            logits_to_thresholded_probs(&pb, vocab),
         );
-        let mut ka: Vec<_> = pa.keys().collect();
-        let mut kb: Vec<_> = pb.keys().collect();
+        let (mut ka, mut kb): (Vec<_>, Vec<_>) = (ta.keys().collect(), tb.keys().collect());
         ka.sort();
         kb.sort();
-        if ka != kb {
-            disagreements += 1;
+        tag_set_differs += usize::from(ka != kb);
+        for (k, v) in &ta {
+            worst_dprob = worst_dprob.max((v - tb.get(k).copied().unwrap_or(0.0)).abs());
         }
+        let (ra, rb) = (
+            semantic_prior_from_prediction(&pa, vocab),
+            semantic_prior_from_prediction(&pb, vocab),
+        );
+        prior_differs += usize::from(!priors_agree(&ra, &rb));
+        if let (Some(x), Some(y)) = (&ra.acoustic_solo, &rb.acoustic_solo) {
+            worst_dvalue = worst_dvalue.max((x.value - y.value).abs());
+        }
+        checked += 1;
     }
-    assert!(
-        disagreements == 0 || !TIER2_QUANTIZATION_VERIFIED,
-        "{disagreements} of 64 vectors changed their thresholded tags through Decimal storage"
+    eprintln!(
+        "Tier 2 quantisation on {checked} real tracks: {tag_set_differs} changed their thresholded \
+         tag set, {prior_differs} their prior; worst tag probability change {worst_dprob:e}, worst \
+         head value change {worst_dvalue:e}"
     );
+    assert!(
+        (tag_set_differs == 0 && prior_differs == 0) || !TIER2_QUANTIZATION_VERIFIED,
+        "{tag_set_differs} tag sets and {prior_differs} priors of {checked} real tracks changed through Decimal storage"
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -689,17 +893,15 @@ async fn an_out_of_range_tag_probability_is_rejected_not_clamped() -> Result<()>
     let records = load_current_semantic_tone_records(&db).await?;
     let from_record = semantic_prior_from_record(&records[0]);
     let probs: HashMap<String, f64> = tags.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
-    let from_probs = semantic_prior_from_probs(&probs, &HashMap::new());
-    let from_json =
-        semantic_prior_from_json(r#"{"instrument:drums":-1.0,"instrument:piano":9.0}"#, "{}");
+    let from_probs = semantic_prior_from_probs(&probs, &tones(0.5));
+    let from_json = semantic_prior_from_json(
+        r#"{"instrument:drums":-1.0,"instrument:piano":9.0}"#,
+        r#"{"acousticness":0.5}"#,
+    );
     assert_eq!(from_record, from_probs);
     assert_eq!(from_json, from_probs);
-    // The solo head is not made from 9.0, and the drum head is the "no tag" one (the weak,
-    // below-threshold confidence), not a sure 0.
-    assert!(from_probs.acoustic_solo.is_none());
-    let drum = from_probs.drum_presence.unwrap();
-    assert_eq!(drum.value, 0.0);
-    assert!(drum.confidence < 0.5);
+    // The tag probabilities out of range reject the head: no confident 0 or 1, no prior at all.
+    assert_eq!(from_probs, SemanticPrior::default());
     // A logit far out of range still gives a probability in range (the one sigmoid step).
     let pred = student(vec![1.0e30, -1.0e30, f32::MAX, f32::MIN]);
     let probs = logits_to_thresholded_probs(&pred, &vocab());

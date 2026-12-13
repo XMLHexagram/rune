@@ -22,18 +22,20 @@ use crate::actions::semantic_tone::{
 use crate::entities::{media_analysis, media_analysis_semantic_tone, media_files};
 
 /// Whether Tier 2 (a 285-D prediction made on the fly from the stored `rune_61` row) may be used.
-/// It stays off until the stored `Decimal` values are shown to give the same thresholded
-/// predictions as a fresh `analysis::analyze_audio` on the real weights: the test
-/// `tier2_decimal_quantisation_keeps_thresholded_predictions` checks it where the weights are
-/// there (they are Git LFS, not in every checkout) and fails if this is `true` and the check does.
-pub const TIER2_QUANTIZATION_VERIFIED: bool = false;
+/// Phase 3b measured it on real audio: stored `Decimal` values change no thresholded tag set and no
+/// prior (`tier2_decimal_quantisation_keeps_thresholded_predictions` checks it again where the
+/// weights are there, they are Git LFS and not in every checkout, and fails if this is `true` and
+/// the check does). Tier 2 costs about as much CPU again as the chart analysis itself, and its peak
+/// memory is several times higher (`chart-analyzer/P3-PRIOR-EVAL.md`).
+pub const TIER2_QUANTIZATION_VERIFIED: bool = true;
 
-/// Whether the runtime resolver reads semantic priors at all. It is off until phase 3b has
-/// calibrated the placeholder out of fold on the 864-dev split and the combined `None`/`Some`
-/// protocol passes the zero-regression gates: [`resolve_semantic_prior`] returns the pure signal
-/// analysis (still keyed by the file's content) while this is `false`. The tiers themselves are
+/// Whether the runtime resolver reads semantic priors at all. Phase 3b turned it on: on the 864-dev
+/// split the combined `None`/`Some` protocol passes the zero-regression gates (no drum-tagged track
+/// loses events, no byte changes with no prior), the no-drum cells gain and the backend cost is
+/// under 2 % (`chart-analyzer/P3-PRIOR-EVAL.md`). While it is `false`, [`resolve_semantic_prior`]
+/// returns the pure signal analysis (still keyed by the file's content). The tiers themselves are
 /// tested through [`resolve_semantic_prior_with`].
-pub const PRIOR_RUNTIME_ENABLED: bool = false;
+pub const PRIOR_RUNTIME_ENABLED: bool = true;
 
 /// Which way a prior was resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

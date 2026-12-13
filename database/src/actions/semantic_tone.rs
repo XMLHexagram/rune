@@ -146,8 +146,8 @@ pub fn default_vocab_fingerprint() -> &'static str {
     static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     FINGERPRINT.get_or_init(|| vocab_fingerprint(default_vocab()))
 }
-/// The version of the placeholder calibration of `semantic_prior_from_probs` (in the prior key).
-pub const PRIOR_CALIBRATION_VERSION: &str = "p3a-placeholder-1";
+/// The version of the calibration of `semantic_prior_from_probs` (in the prior key).
+pub const PRIOR_CALIBRATION_VERSION: &str = "p3b-solo-1";
 
 /// Verified, Migration 38 content-identity-checked Semantic Tone record loaded from SQLite.
 #[derive(Debug, Clone)]
@@ -197,7 +197,8 @@ pub struct SemanticToneAnalyzeSummary {
     pub input_dim: usize,
 }
 
-fn to_rune_61(norm: &NormalizedAnalysisResult) -> [f32; 61] {
+/// The 61-D `rune_61` summary of a normalised analysis, in the column order of `media_analysis`.
+pub fn to_rune_61(norm: &NormalizedAnalysisResult) -> [f32; 61] {
     let mut v = [0.0f32; 61];
     v[0] = norm.raw.rms;
     v[1] = norm.zcr;
@@ -347,7 +348,7 @@ pub fn analyze_file_semantic_tone_with_vocab(
 /// Decode `audio_path` once for the legacy front end, make the 285-D (or 187-D) vector with the
 /// 61-D `rune_61` summary and run `model`. Returns the prediction, the tempo (bpm, confidence,
 /// feel) and the key id.
-pub(crate) fn decode_and_predict_285(
+pub fn decode_and_predict_285(
     fsio: &FsIo,
     audio_path: &Path,
     rune_61: &[f32; 61],
@@ -427,9 +428,9 @@ fn tones_of(pred: &StudentPrediction) -> HashMap<String, f64> {
         .collect()
 }
 
-// ---- The semantic prior of a track (viz-arch phase 3a). The calibration is a placeholder, class E
-// in `chart-analyzer/PARAMS.md` terms ("editorial: pending the out-of-fold calibration of phase
-// 3b"): named tags and bounded confidences, no fitted number.
+// ---- The semantic prior of a track (viz-arch phase 3b). The heads that are made, what they are
+// made of and the numbers are in `chart-analyzer/P3-PRIOR-EVAL.md` (the out-of-fold protocol on the
+// 864-dev split); the rows of `chart-analyzer/PARAMS.md` point there.
 /// The tags that say a song has a drum kit or a drum machine.
 const DRUM_TAGS: [&str; 4] = [
     "instrument:drums",
@@ -443,15 +444,20 @@ const SOLO_TAGS: [&str; 3] = [
     "instrument:acoustic_guitar",
     "instrument:classical_guitar",
 ];
-/// The confidence of a head that a tag supports, and of one that only the absence of every tag
-/// (a probability under `TAG_PERSIST_THRESHOLD`) supports: bounded evidence, never certainty.
-const PRIOR_CONF_PRESENT: f64 = 0.7;
-/// The confidence of "no drum tag at all" as evidence of no drums. It is under the analysis's
-/// `Params::prior_min_conf` (0.5) on purpose: a tag under the persist threshold is a weak sign of
-/// absence (the model may just not know the instrument), so until phase 3b calibrates it out of
-/// fold the head is rejected by the sanitizer and only a drum tag that is there counts.
-const PRIOR_CONF_ABSENT: f64 = 0.45;
-const PRIOR_CONF_TONE: f64 = 0.5;
+const CLASSICAL_TAG: &str = "genre:classical";
+/// A tag probability under `TAG_PERSIST_THRESHOLD` is not stored, so a missing tag means "under
+/// 0.05", not "0": the calibration reads it as this floor.
+const PRIOR_TAG_FLOOR: f64 = 0.02;
+/// The `acoustic_solo` head: the probability that the song has no drum kit (one acoustic
+/// instrument, or classical music), a logistic of four named signals, fitted on the labelled
+/// tracks of the 864-dev split (class-balanced, L2 `C = 1`), five-fold grouped out of fold in the
+/// report: the logit of the strongest solo-instrument tag, of the classical genre tag and of the
+/// strongest drum tag (each at least `PRIOR_TAG_FLOOR`), and the `acousticness` tone.
+const SOLO_INTERCEPT: f64 = -2.488_097;
+const SOLO_W_SOLO_TAG: f64 = 0.394_821;
+const SOLO_W_CLASSICAL: f64 = 1.353_007;
+const SOLO_W_ACOUSTICNESS: f64 = 3.301_296;
+const SOLO_W_DRUM_TAG: f64 = -1.187_730;
 
 fn max_prob(probs: &HashMap<String, f64>, names: &[&str]) -> Option<f64> {
     names
@@ -462,12 +468,55 @@ fn max_prob(probs: &HashMap<String, f64>, names: &[&str]) -> Option<f64> {
         .reduce(f64::max)
 }
 
+/// A tag probability read for the calibration: `None` when a named tag is there but out of
+/// range (the whole head is then rejected), the floor when none is there.
+fn floored_logit(probs: &HashMap<String, f64>, names: &[&str]) -> Option<f64> {
+    let in_range = |p: &f64| p.is_finite() && (0.0..=1.0).contains(p);
+    if names
+        .iter()
+        .filter_map(|n| probs.get(*n))
+        .any(|p| !in_range(p))
+    {
+        return None;
+    }
+    let p = max_prob(probs, names)
+        .unwrap_or(0.0)
+        .clamp(PRIOR_TAG_FLOOR, 1.0 - PRIOR_TAG_FLOOR);
+    Some((p / (1.0 - p)).ln())
+}
+
+/// The `acoustic_solo` head (see the constants above): its value is the probability of no drum
+/// kit, its confidence the probability of whichever side it is on (`max(p, 1 - p)`), so that a
+/// head near even odds is rejected by the analysis (`Params::prior_min_conf`). `None` when the
+/// `acousticness` tone is missing or out of range, or a tag probability is.
+fn acoustic_solo_head(
+    probs: &HashMap<String, f64>,
+    tones: &HashMap<String, f64>,
+) -> Option<PriorValue> {
+    let acousticness = tones
+        .get("acousticness")
+        .copied()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))?;
+    let z = SOLO_INTERCEPT
+        + SOLO_W_SOLO_TAG * floored_logit(probs, &SOLO_TAGS)?
+        + SOLO_W_CLASSICAL * floored_logit(probs, &[CLASSICAL_TAG])?
+        + SOLO_W_ACOUSTICNESS * acousticness
+        + SOLO_W_DRUM_TAG * floored_logit(probs, &DRUM_TAGS)?;
+    let value = 1.0 / (1.0 + (-z).exp());
+    Some(PriorValue {
+        value,
+        confidence: value.max(1.0 - value),
+    })
+}
+
 /// The prior from tag probabilities (`probs`, as persisted) and tone axes (`tones`). Both
 /// `from_prediction` and `from_record` end here, so that a fresh prediction and the row written
-/// from it give the same prior. Only the drum, solo and instrumental heads are made; the tempo,
-/// beatless, odd-meter and key hints stay `None` (the tempo and key of a record are the analysis's
-/// own, so they must not come back as a prior). Nothing at all in `probs` and `tones` gives the
-/// empty prior.
+/// from it give the same prior. Only the `acoustic_solo` head is made: the 864-dev out-of-fold
+/// study found no gain in the drum-tag head (a drum tag that is missing is no sign of no drums),
+/// the instrumental head, the tempo hint or the beatless hint (`chart-analyzer/P3-PRIOR-EVAL.md`),
+/// and the odd-meter and key hints are not made at all (the tempo and key of a record are the
+/// analysis's own, so they must not come back as a prior). Nothing at all in `probs` and `tones`
+/// gives the empty prior.
 pub fn semantic_prior_from_probs(
     probs: &HashMap<String, f64>,
     tones: &HashMap<String, f64>,
@@ -475,31 +524,8 @@ pub fn semantic_prior_from_probs(
     if probs.is_empty() && tones.is_empty() {
         return SemanticPrior::default();
     }
-    let drum = max_prob(probs, &DRUM_TAGS);
-    let drum_presence = Some(PriorValue {
-        value: drum.unwrap_or(0.0),
-        confidence: if drum.is_some() {
-            PRIOR_CONF_PRESENT
-        } else {
-            PRIOR_CONF_ABSENT
-        },
-    });
-    let acoustic_solo = max_prob(probs, &SOLO_TAGS).map(|p| PriorValue {
-        value: p * (1.0 - drum.unwrap_or(0.0)),
-        confidence: PRIOR_CONF_PRESENT,
-    });
-    let instrumental = tones
-        .get("instrumentalness")
-        .copied()
-        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
-        .map(|value| PriorValue {
-            value,
-            confidence: PRIOR_CONF_TONE,
-        });
     SemanticPrior {
-        drum_presence,
-        acoustic_solo,
-        instrumental,
+        acoustic_solo: acoustic_solo_head(probs, tones),
         ..SemanticPrior::default()
     }
 }
