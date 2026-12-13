@@ -4,7 +4,7 @@
 
 use crate::front::{
     CHOP, CN, ChromaTimbre, EPS32, Front, HOP, N, PitchStage, SR, TIMBRE_BANDS, TIMBRE_COEFFS,
-    band_ranges, energy_sums, hz_bin, mean_f32, merged_bands, power_sums,
+    band_ranges, energy_sums, hz_bin, is_flat, mean_f32, merged_bands, power_sums,
 };
 use crate::ndimage::{maximum_filter1d, median_filter1d};
 use crate::np::{geomspace, hanning, pairwise_sum, round_half_even};
@@ -204,7 +204,7 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
 }
 
 /// the loudness (dB) and the centroid (Hz).
-pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
+pub fn chroma_timbre(c: &Spectrogram, flat: &[bool]) -> ChromaTimbre {
     let f: Vec<f64> = (0..c.bins).map(|i| (i * SR) as f64 / CN as f64).collect();
     // The pitch class of the bins that vote, MIDI number mod 12.
     let pitch_class: Vec<Option<usize>> = f
@@ -239,7 +239,7 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
         band12: Vec::with_capacity(c.frames),
     };
     let pitch_stage = PitchStage::new(&pitch_class, &f, &Params::default());
-    for t in 0..c.frames {
+    for (t, &flat_t) in flat.iter().enumerate().take(c.frames) {
         let mut chroma = [0.0f64; 12];
         for (b, &v) in c.row(t).iter().enumerate() {
             if let Some(pc) = pitch_class[b] {
@@ -257,7 +257,7 @@ pub fn chroma_timbre(c: &Spectrogram) -> ChromaTimbre {
         let chroma = chroma.map(|v| (v / norm as f32) as f64);
         // The whole-array way: the powers of the row are made again here, not kept from the sums.
         let pw: Vec<f32> = c.row(t).iter().map(|&v| v * v).collect();
-        let (pitch, octave) = pitch_stage.frame(&pw, total, &chroma);
+        let (pitch, octave) = pitch_stage.frame(&pw, total, &chroma, flat_t);
         out.dominant_pitch.push(pitch);
         out.dominant_octave.push(octave);
         let (band6, band12) = merged_bands(&bands_t);
@@ -300,11 +300,22 @@ pub fn k_power(x: &[f32], frames: usize) -> Vec<f64> {
     out
 }
 
+/// Per frame of `stft(x, n, hop)`: whether the song's own samples under it are all one value.
+pub fn flat_frames(x: &[f32], n: usize, hop: usize) -> Vec<bool> {
+    (0..(x.len() + 1).div_ceil(hop))
+        .map(|t| {
+            let start = (t * hop) as isize - (n / 2) as isize;
+            let (lo, hi) = (start.max(0) as usize, (start + n as isize).max(0) as usize);
+            is_flat(&x[lo.min(x.len())..hi.min(x.len())])
+        })
+        .collect()
+}
+
 /// `front(x)` of the Python.
 pub fn front_whole(x: &[f32]) -> Front {
     let s = stft(x, N, HOP);
     let (l, lp, lh, e) = hpss(s);
-    let coarse = chroma_timbre(&stft(x, CN, CHOP));
+    let coarse = chroma_timbre(&stft(x, CN, CHOP), &flat_frames(x, CN, CHOP));
     // The K-weighted power, whole: one pass over the song, the frames' sums taken per sample.
     let k_power = k_power(x, coarse.loud.len());
     Front {

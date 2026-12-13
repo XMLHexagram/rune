@@ -125,7 +125,7 @@ impl AcfEngine {
 
     /// The autocorrelation of `seg` (its mean taken off) at the lags `0..=max_lag`, normalised
     /// as `norm` says, into `row` (zeros past the lags it has: past `max_lag`, past the padded
-    /// length, and for `Unbiased` from `seg.len()` on, where nothing overlaps). Returns the
+    /// length, and from `seg.len()` on for both norms, where nothing overlaps). Returns the
     /// segment's activity, the standard deviation of what is left of it. All zeros for a
     /// segment with no energy.
     pub fn run(
@@ -181,7 +181,9 @@ impl AcfEngine {
             match norm {
                 AcfNorm::Biased => {
                     let denom = zero + EPS;
-                    for (dst, &v) in row.iter_mut().zip(&self.ac) {
+                    // Cut at the segment's length like `Unbiased`: past it nothing overlaps, and
+                    // the real inverse FFT's tail only mirrors the negative lags.
+                    for (dst, &v) in row.iter_mut().zip(&self.ac).take(seg.len()) {
                         *dst = v / denom;
                     }
                 }
@@ -440,6 +442,26 @@ mod tests {
     }
 
     #[test]
+    fn the_biased_autocorrelation_stops_at_the_segment_length() {
+        let len = 200;
+        let x: Vec<f64> = (0..len)
+            .map(|i| (i as f64 * 0.37).sin() + 0.3 * (i as f64 * 0.11).cos())
+            .collect();
+        let acf = windowed_acf(&x, 2 * len, AcfNorm::Biased, PadMode::ExactDouble);
+        assert_eq!(acf.len(), 2 * len + 1);
+        // Against the direct linear correlation of the mean-free segment.
+        let m = x.iter().sum::<f64>() / len as f64;
+        let c: Vec<f64> = x.iter().map(|v| v - m).collect();
+        let zero: f64 = c.iter().map(|v| v * v).sum();
+        for lag in 0..len {
+            let direct: f64 = (0..len - lag).map(|i| c[i] * c[i + lag]).sum();
+            near(acf[lag], direct / (zero + EPS), 1e-9);
+        }
+        // Past the segment nothing overlaps: no mirrored negative lags.
+        assert!(acf[len..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
     fn lpf_1_is_the_one_pole_filter() {
         let y = lpf_1(&[1.0, 1.0, 1.0, 1.0], 0.5);
         assert_eq!(y, vec![0.5, 0.75, 0.875, 0.9375]);
@@ -580,7 +602,7 @@ mod tests {
         let oct = |n: usize| vec![1u8; n];
         // A held note, or a repeated one: no change.
         assert_eq!(interval_diversity(&[5, 5, 5, 5], &oct(4)), 0.0);
-        // One change C to G, taken three times: one state.
+        // C to G, G to C and C to G again: two distinct changes, so two states.
         let p = [0, 7, 0, 7];
         near(
             interval_diversity(&p, &oct(4)),

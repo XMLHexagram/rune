@@ -48,8 +48,12 @@ fn acf_lags(p: &Params) -> usize {
     if longest <= 4.0 {
         return four;
     }
-    let radius = (0.5 * (longest - 1.0)) as usize;
-    (((longest * 60.0 / p.min_bpm * FPS).ceil() as usize) + radius + 4).max(four)
+    // Nothing past the window's own length overlaps, so the reach stops there; the clamp is
+    // made on the float, so a huge multiple neither overflows nor asks for a huge row.
+    let radius = 0.5 * (longest - 1.0);
+    let wanted = (longest * 60.0 / p.min_bpm * FPS).ceil() + radius + 4.0;
+    let cap = tempo_window(p).saturating_sub(1) as f64;
+    (wanted.min(cap) as usize).max(four)
 }
 
 /// `window_acfs(odf)`: the autocorrelation of the onset strength over 8 s windows a second
@@ -93,17 +97,16 @@ pub fn tempo_scores(acfs: &[Vec<f64>], p: &Params) -> (Vec<usize>, Vec<Vec<f64>>
     let lags = tempo_lags(p);
     let mut out = vec![vec![0.0; lags.len()]; acfs.len()];
     for &(m, wgt) in &p.multiples {
-        let s = if m > 1.0 {
-            (0.5 * (m - 1.0)) as usize
-        } else {
-            0
-        };
+        let s = if m > 1.0 { 0.5 * (m - 1.0) } else { 0.0 };
         for (j, &lag) in lags.iter().enumerate() {
-            let c = round_half_even(m * lag as f64) as usize;
+            let c = round_half_even(m * lag as f64);
             for (row, acf) in out.iter_mut().zip(acfs) {
-                // A multiple past the end of the autocorrelation has no evidence (and no panic).
-                let (lo, hi) = (c.saturating_sub(s), (c + s + 1).min(acf.len()));
+                // A multiple past the end of the autocorrelation has no evidence (and no panic);
+                // the range is checked on the float so a huge one is skipped, not saturated.
+                let end = acf.len() as f64;
+                let (lo, hi) = ((c - s.trunc()).max(0.0), (c + s.trunc() + 1.0).min(end));
                 if lo < hi {
+                    let (lo, hi) = (lo as usize, hi as usize);
                     row[j] += wgt
                         * acf[lo..hi]
                             .iter()
@@ -515,6 +518,39 @@ mod tests {
             let chart = crate::analyze_with(&x, &p).expect("valid params");
             assert!(chart.tempo.bpm.is_finite() && chart.tempo.confidence.is_finite());
             assert!(chart.curves.loudness.iter().all(|v| v.is_finite()));
+        }
+    }
+
+    fn scores_with(multiples: Vec<(f64, f64)>) -> Vec<Vec<f64>> {
+        let p = Params {
+            multiples,
+            ..Params::default()
+        };
+        let x: Vec<f64> = (0..p.tempo_win as usize * 2 * FPS as usize)
+            .map(|i| if i % 43 < 3 { 1.0 } else { 0.1 })
+            .collect();
+        let w = window_acfs(&x, &p);
+        assert!(!w.acfs.is_empty());
+        let longest = w.acfs.iter().map(Vec::len).max().unwrap();
+        assert!(
+            longest <= tempo_window(&p).max(acf_lags(&p)) + 1,
+            "{longest}"
+        );
+        tempo_scores(&w.acfs, &p).1
+    }
+
+    #[test]
+    fn a_multiple_past_the_overlap_adds_nothing_and_reads_no_mirror() {
+        let base = scores_with(vec![(1.0, 1.0)]);
+        // Lag 1200 at 40 x lag 30 is far past the 8 s window's overlap.
+        assert_eq!(scores_with(vec![(1.0, 1.0), (40.0, 1.0)]), base);
+    }
+
+    #[test]
+    fn extreme_finite_multiples_are_skipped_not_overflowed() {
+        let base = scores_with(vec![(1.0, 1.0)]);
+        for m in [1e6, 1e18, 1e300] {
+            assert_eq!(scores_with(vec![(1.0, 1.0), (m, 1.0)]), base, "{m}");
         }
     }
 

@@ -198,22 +198,49 @@ fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
     }
 }
 
-/// The power-weighted mean bin of a spectrum row: where in frequency its energy sits. A row that
-/// has its energy right and its bins swapped moves it, so it is held where the bit-for-bit check
-/// of the oracle does not run (other CPUs, debug builds).
-fn centroid(row: &[f32]) -> f64 {
-    let (mut moment, mut power) = (0.0, 0.0);
-    for (k, &v) in row.iter().enumerate() {
-        let p = f64::from(v) * f64::from(v);
-        moment += k as f64 * p;
-        power += p;
+/// The bin regions whose energy `REGION_PINS` holds: below 300 Hz, 300 Hz to 3 kHz and above (the
+/// coarse spectrum's bins are `SR / CN` = 5.4 Hz wide).
+const REGIONS: [std::ops::Range<usize>; 3] = [0..56, 56..557, 557..CN / 2 + 1];
+
+/// The energy of a clip's coarse spectrum in each of `REGIONS`, over all its rows.
+fn region_energy(rows: &[Vec<f32>]) -> [f64; 3] {
+    let mut out = [0.0; 3];
+    for row in rows {
+        for (o, r) in out.iter_mut().zip(&REGIONS) {
+            *o += row[r.clone()]
+                .iter()
+                .map(|&v| f64::from(v).powi(2))
+                .sum::<f64>();
+        }
     }
-    moment / power.max(1e-30)
+    out
 }
 
-/// The rows of `x` against a fresh `Stft` of the same samples (the pinned public API): the same
-/// frames, each with the same energy per bin region, so that a swapped or shifted bin cannot pass
-/// on its row energy alone.
+/// The coarse spectrum's energy per region of every clip, from the run that made the oracle
+/// (the energy per row is in the oracle, the energy per region is not).
+const REGION_PINS: &[(&str, [f64; 3])] = &[
+    (
+        "a_drums_harmony_120",
+        [8.870307570286718, 4.584538484232225, 0.10953074995650185],
+    ),
+    (
+        "b_soft_piano_60_slow_grid",
+        [12.137601398035057, 5.990648458238909, 0.10149431648373315],
+    ),
+    (
+        "c_800_frames",
+        [5.059863664757534, 2.5937451620977763, 0.06129887544406202],
+    ),
+    (
+        "c_801_frames",
+        [5.0598636872782725, 2.5937451374157976, 0.06129887873848221],
+    ),
+];
+
+/// The rows of `x` against a fresh `Stft` of the same samples (the pinned public API), bin by
+/// bin: the same frames with the same value in every bin, so that a swapped or shifted bin cannot
+/// pass on its row energy alone. The energy of three frequency regions is pinned too, to a
+/// relative `ROW_REL`, where the oracle's bit hash does not run (other CPUs, debug builds).
 fn rows_keep_their_bins(name: &str, pcm: &[f32], x: &SemanticToneExtract) {
     let mut rows: Vec<Vec<f32>> = vec![];
     let mut stft = Stft::new(CN, CHOP);
@@ -221,10 +248,28 @@ fn rows_keep_their_bins(name: &str, pcm: &[f32], x: &SemanticToneExtract) {
     stft.finish(&mut |r| rows.push(r.to_vec()));
     assert_eq!(rows.len(), x.coarse_mag.len(), "{name}: rows");
     for (i, (a, b)) in rows.iter().zip(&x.coarse_mag).enumerate() {
-        let (ca, cb) = (centroid(a), centroid(b));
+        assert_eq!(a.len(), b.len(), "{name}: row {i} width");
+        let top = a.iter().copied().fold(0.0f32, f32::max);
+        for (k, (&va, &vb)) in a.iter().zip(b).enumerate() {
+            assert!(
+                (va - vb).abs() <= 1e-5 * top.max(1e-3),
+                "{name}: row {i}, bin {k}: {vb} against the spectrum's own {va}"
+            );
+        }
+    }
+    let got = region_energy(&x.coarse_mag);
+    if std::env::var_os("PRINT_REGION_PINS").is_some() {
+        eprintln!("PIN (\"{name}\", {got:?}),");
+        return;
+    }
+    let (_, want) = REGION_PINS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("{name}: no region pin"));
+    for (r, (g, w)) in got.iter().zip(want).enumerate() {
         assert!(
-            (ca - cb).abs() <= ROW_REL * ca.abs().max(1.0),
-            "{name}: row {i} has its energy at bin {cb}, the spectrum's own at {ca}"
+            (g - w).abs() <= ROW_REL * w.abs().max(1.0),
+            "{name}: region {r} holds {g}, pinned {w}"
         );
     }
 }

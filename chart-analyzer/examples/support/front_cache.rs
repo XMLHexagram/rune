@@ -313,6 +313,17 @@ pub fn decode(bytes: &[u8], key: u64) -> Result<Front> {
     if r.at != bytes.len() {
         bail!("the cache file has bytes after the Front");
     }
+    let frames = loud.len();
+    for (name, len) in [
+        ("dominant_pitch", dominant_pitch.len()),
+        ("dominant_octave", dominant_octave.len()),
+        ("band6", band6.len()),
+        ("band12", band12.len()),
+    ] {
+        if len != frames {
+            bail!("the cache file has {len} rows of {name} for {frames} coarse frames");
+        }
+    }
     Ok(Front {
         samples,
         raw_low,

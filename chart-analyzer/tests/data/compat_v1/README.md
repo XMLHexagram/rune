@@ -35,7 +35,11 @@ coarse spectrum to `1e-9` relative energy, and the whole coarse spectrum bit for
 in debug builds the last bits of an `f32` may differ, so there the `f32`-derived curves are held to
 `1e-5` relative or `1e-6` absolute, the rounded tempo to `0.01`, and each coarse row to `1e-6` relative
 energy. The oracle holds no per-bin data, so a row whose energy is right and whose bins are swapped
-is caught by comparing each row's power-weighted mean bin with a fresh `Stft` of the same samples
-(`rows_keep_their_bins`, in every mode); the 285-D test (`database/tests/compat_v1_285_parity.rs`)
+is caught by `rows_keep_their_bins` (in every mode): it compares every bin of every row with a fresh
+`Stft` of the same samples (to `1e-5` of the row's peak), and pins the energy of three frequency
+regions (below 300 Hz, 300 Hz to 3 kHz, above) of each clip to the run that made the oracle. That
+check runs against the same code, so it finds a bin swap or shift in the path from the `Stft` to
+`coarse_mag`; it does not find a change made in `Stft` itself that keeps the energy of each row and region
+(a swap of bins inside one region); the 285-D test (`database/tests/compat_v1_285_parity.rs`)
 holds the vector the model reads to a relative L2 error of `1e-6` (and `1e-5` absolute) on all
 platforms.

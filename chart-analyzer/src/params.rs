@@ -542,7 +542,11 @@ impl Params {
             "must list at least one meter",
         )?;
         for &(beats, prior) in &p.meters {
-            at_least_one(beats, "meters")?;
+            ensure(
+                (2..=7).contains(&beats),
+                "meters",
+                "beats per bar must be from 2 to 7",
+            )?;
             positive(prior, "meters")?;
         }
         ensure(

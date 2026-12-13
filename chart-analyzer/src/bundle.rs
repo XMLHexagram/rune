@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 pub use crate::operators::KeyEstimate;
 
 use crate::chart::{
-    ANALYZER, Beat, Chart, Curves, LeadSpan, Meter, Section, Streams, Tempo as ChartTempo,
+    ANALYZER, Beat, CHART_VERSION, Chart, Curves, LeadSpan, Meter, Section, Streams,
+    Tempo as ChartTempo,
 };
 use crate::front::{CFPS, EPS, Front};
 use crate::loudness::short_term;
@@ -246,7 +247,8 @@ pub fn section_stats(sections: &[Section], curves: &Curves) -> Vec<SectionStats>
 }
 
 /// The shares of the song's power in each of the `N` bands: the frames' power summed per band
-/// over the power summed over all bands.
+/// over the power summed over all bands. All zeros when the mean frame holds no power (the
+/// test is on the mean, so a song's length does not change what counts as silence).
 fn band_energy<const N: usize>(frames: &[[f32; N]]) -> [f64; N] {
     let mut total = [0.0f64; N];
     for frame in frames {
@@ -256,7 +258,7 @@ fn band_energy<const N: usize>(frames: &[[f32; N]]) -> [f64; N] {
             .for_each(|(t, &v)| *t += f64::from(v));
     }
     let all: f64 = total.iter().sum();
-    if all <= EPS {
+    if frames.is_empty() || all <= EPS * frames.len() as f64 {
         return [0.0; N];
     }
     total.map(|t| t / all)
@@ -395,6 +397,10 @@ fn finite_all(name: &str, v: &[f64]) -> Result<(), String> {
         .try_for_each(|(i, &x)| finite(&format!("{name}[{i}]"), x))
 }
 
+fn valid_denominator(d: u32) -> bool {
+    [2, 4, 8, 16].contains(&d)
+}
+
 impl AnalysisBundle {
     /// Whether the bundle is whole: every number finite, every confidence, weight and share
     /// between 0 and 1, the curves as long as one another with a positive hop, the meter
@@ -420,6 +426,12 @@ impl AnalysisBundle {
     fn validate_motion(&self) -> Result<(), String> {
         let m = &self.motion;
         unit("motion.meter.confidence", m.meter.confidence)?;
+        if !(2..=7).contains(&m.meter.beats_per_bar) || !valid_denominator(m.meter.denominator) {
+            return Err(format!(
+                "motion.meter is {} beats per bar over {}",
+                m.meter.beats_per_bar, m.meter.denominator
+            ));
+        }
         let segs = &m.meter_segments;
         let (first, last) = (
             segs.first().ok_or("meter_segments is empty")?,
@@ -431,6 +443,7 @@ impl AnalysisBundle {
                 first.start, last.end, self.duration
             ));
         }
+        let empty_song = self.duration == 0.0 && segs.len() == 1;
         for (i, s) in segs.iter().enumerate() {
             finite("meter_segments.start", s.start)?;
             finite("meter_segments.end", s.end)?;
@@ -440,7 +453,13 @@ impl AnalysisBundle {
                     "meter_segments[{i}] is out of order or leaves a gap"
                 ));
             }
-            if !(2..=7).contains(&s.beats_per_bar) || ![2, 4, 8, 16].contains(&s.denominator) {
+            if s.end == s.start && !empty_song {
+                return Err(format!("meter_segments[{i}] has no length"));
+            }
+            if s.numerator == 0
+                || !(2..=7).contains(&s.beats_per_bar)
+                || !valid_denominator(s.denominator)
+            {
                 return Err(format!(
                     "meter_segments[{i}] is {}/{} with {} beats per bar",
                     s.numerator, s.denominator, s.beats_per_bar
@@ -448,6 +467,29 @@ impl AnalysisBundle {
             }
             if s.beat_quarter_num == 0 || s.beat_quarter_den == 0 {
                 return Err(format!("meter_segments[{i}] has a beat of no length"));
+            }
+            // A bar of `numerator / denominator` whole notes holds `beats_per_bar` beats of
+            // `beat_quarter_num / beat_quarter_den` quarter notes.
+            let beats = u64::from(s.beats_per_bar)
+                * u64::from(s.beat_quarter_num)
+                * u64::from(s.denominator);
+            let bar = u64::from(s.numerator) * 4 * u64::from(s.beat_quarter_den);
+            if beats != bar {
+                return Err(format!(
+                    "meter_segments[{i}]: {} beats of {}/{} quarter notes do not fill a bar of {}/{}",
+                    s.beats_per_bar,
+                    s.beat_quarter_num,
+                    s.beat_quarter_den,
+                    s.numerator,
+                    s.denominator
+                ));
+            }
+            // A new meter starts on a downbeat.
+            if i > 0 && !m.beats.iter().any(|b| b.pos == 0 && b.t == s.start) {
+                return Err(format!(
+                    "meter_segments[{i}] starts at {}, which is no downbeat",
+                    s.start
+                ));
             }
         }
         let seg_of = |t: f64| {
@@ -460,12 +502,22 @@ impl AnalysisBundle {
             finite("beat.t", b.t)?;
             unit("beat.strength", b.strength)?;
             unit("beat.confidence", b.confidence)?;
+            if b.t < 0.0 || b.t > self.duration {
+                return Err(format!(
+                    "beat {i} is at {} s, outside the song [0, {}]",
+                    b.t, self.duration
+                ));
+            }
             if b.pos < 0 || b.pos >= i64::from(seg_of(b.t)) {
                 return Err(format!("beat {i} is at position {}", b.pos));
             }
             if let Some(a) = i.checked_sub(1).map(|j| &m.beats[j]) {
-                let want = if b.pos == 0 { a.bar + 1 } else { a.bar };
-                if b.t < a.t || b.bar != want {
+                let want = if b.pos == 0 {
+                    a.bar.checked_add(1)
+                } else {
+                    Some(a.bar)
+                };
+                if b.t <= a.t || Some(b.bar) != want {
                     return Err(format!(
                         "beat {i} (t {}, bar {}, pos {}) does not follow beat {} (t {}, bar {})",
                         b.t,
@@ -493,6 +545,12 @@ impl AnalysisBundle {
         for l in &m.lead {
             finite("lead.start", l.start)?;
             finite("lead.end", l.end)?;
+            if !(0.0 <= l.start && l.start <= l.end && l.end <= self.duration) {
+                return Err(format!(
+                    "lead [{}, {}] is not inside the song [0, {}]",
+                    l.start, l.end, self.duration
+                ));
+            }
         }
         Ok(())
     }
@@ -506,11 +564,19 @@ impl AnalysisBundle {
                 s.sections.len()
             ));
         }
-        for sec in &s.sections {
+        let mut previous_end = 0.0;
+        for (i, sec) in s.sections.iter().enumerate() {
             finite("section.start", sec.start)?;
             finite("section.end", sec.end)?;
-            finite("section.energy", sec.energy)?;
+            unit("section.energy", sec.energy)?;
             unit("section.confidence", sec.confidence)?;
+            if !(previous_end <= sec.start && sec.start <= sec.end && sec.end <= self.duration) {
+                return Err(format!(
+                    "section {i} [{}, {}] is out of order, overlaps or leaves the song [0, {}]",
+                    sec.start, sec.end, self.duration
+                ));
+            }
+            previous_end = sec.end;
         }
         for st in &s.section_stats {
             unit("section_stats.avg_drum_weight", st.avg_drum_weight)?;
@@ -597,7 +663,7 @@ impl AnalysisBundle {
     pub fn to_chart(&self) -> Chart {
         let (t, m, s, c) = (&self.tempo, &self.motion, &self.structure, &self.curves);
         Chart {
-            version: 2,
+            version: CHART_VERSION,
             title: self.title.clone(),
             audio: self.audio.clone(),
             duration: self.duration,
@@ -749,6 +815,18 @@ mod tests {
     }
 
     #[test]
+    fn the_band_energy_does_not_depend_on_how_long_the_song_repeats() {
+        let quiet = [[1e-10_f32; 6]];
+        let loud = [[0.5_f32, 0.0, 0.25, 0.0, 0.0, 0.25]];
+        for frames in [1usize, 7, 1000] {
+            assert_eq!(band_energy(&quiet.repeat(frames)), [0.0; 6], "{frames}");
+            let shares = band_energy(&loud.repeat(frames));
+            assert_eq!(shares, [0.5, 0.0, 0.25, 0.0, 0.0, 0.25], "{frames}");
+        }
+        assert_eq!(band_energy::<6>(&[]), [0.0; 6]);
+    }
+
+    #[test]
     fn the_band_energy_sums_to_one_over_the_covered_bands_whatever_lies_outside() {
         // A tone in the bands, a loud one under them and a loud one over them.
         let mut x = tone(1000.0, 0.2, 4.0);
@@ -888,6 +966,126 @@ mod tests {
             b.basic.loudness_percentiles_lu = [-10.0, -20.0, -30.0]
         });
         refused("a share over 1", &|b| b.basic.band_energy_6[0] = 2.0);
+    }
+
+    #[test]
+    fn validate_refuses_a_meter_beats_and_sections_that_do_not_hold_together() {
+        let good = analyze_bundle(&music(18.0));
+        good.validate().expect("valid");
+        assert!(good.motion.beats.len() > 8, "the fixture has beats");
+        let refused = |what: &str, change: &dyn Fn(&mut AnalysisBundle)| {
+            let mut b = good.clone();
+            change(&mut b);
+            assert!(b.validate().is_err(), "{what} was accepted");
+        };
+        // The meter.
+        refused("one beat per bar", &|b| b.motion.meter.beats_per_bar = 1);
+        refused("eight beats per bar", &|b| b.motion.meter.beats_per_bar = 8);
+        refused("a denominator of 3", &|b| b.motion.meter.denominator = 3);
+        refused("a segment of no numerator", &|b| {
+            b.motion.meter_segments[0].numerator = 0
+        });
+        refused("a segment of 9 beats", &|b| {
+            b.motion.meter_segments[0].beats_per_bar = 9
+        });
+        refused("a segment over 3", &|b| {
+            b.motion.meter_segments[0].denominator = 3
+        });
+        refused("a beat of no length", &|b| {
+            b.motion.meter_segments[0].beat_quarter_den = 0
+        });
+        refused("4/4 in beats of 3/2 quarters", &|b| {
+            let s = &mut b.motion.meter_segments[0];
+            (s.numerator, s.denominator, s.beats_per_bar) = (4, 4, 4);
+            (s.beat_quarter_num, s.beat_quarter_den) = (3, 2);
+        });
+        // A cut of a silent song, at 0.5 s, with no beat to start the second meter on.
+        refused("a cut with no downbeat", &|b| {
+            b.motion.beats.clear();
+            let mut tail = b.motion.meter_segments[0].clone();
+            b.motion.meter_segments[0].end = 0.5;
+            tail.start = 0.5;
+            b.motion.meter_segments.push(tail);
+        });
+        refused("a segment of no length", &|b| {
+            let mut head = b.motion.meter_segments[0].clone();
+            head.end = 0.0;
+            b.motion.meter_segments[0].start = 0.0;
+            b.motion.meter_segments.insert(0, head);
+        });
+        // The beats.
+        refused("a beat before the song", &|b| b.motion.beats[0].t = -0.1);
+        refused("a beat after the song", &|b| {
+            let n = b.motion.beats.len();
+            b.motion.beats[n - 1].t = b.duration + 1.0;
+        });
+        refused("two beats at one time", &|b| {
+            b.motion.beats[4].t = b.motion.beats[3].t
+        });
+        refused("a bar at the end of the range", &|b| {
+            b.motion.beats[0].bar = i64::MAX;
+            b.motion.beats[1].pos = 0;
+            b.motion.beats[1].bar = i64::MIN;
+        });
+        // The lead.
+        refused("a lead that runs backwards", &|b| {
+            b.motion.lead.push(LeadSpan {
+                start: 2.0,
+                end: 1.0,
+                stream: None,
+            })
+        });
+        refused("a lead past the song", &|b| {
+            b.motion.lead.push(LeadSpan {
+                start: 1.0,
+                end: b.duration + 1.0,
+                stream: None,
+            })
+        });
+        // The sections.
+        let with = |sections: Vec<Section>| {
+            let mut b = good.clone();
+            b.structure.section_stats = vec![b.structure.section_stats[0]; sections.len()];
+            b.structure.sections = sections;
+            b
+        };
+        let ok = with(vec![
+            section(0.0, 4.0, 0.5, 0, 0.5),
+            section(4.0, 9.0, 0.5, 0, 0.5),
+        ]);
+        ok.validate().expect("ordered sections");
+        for (what, sections) in [
+            (
+                "sections out of order",
+                vec![
+                    section(4.0, 9.0, 0.5, 0, 0.5),
+                    section(0.0, 4.0, 0.5, 0, 0.5),
+                ],
+            ),
+            (
+                "sections that overlap",
+                vec![
+                    section(0.0, 5.0, 0.5, 0, 0.5),
+                    section(4.0, 9.0, 0.5, 0, 0.5),
+                ],
+            ),
+            (
+                "a section past the song",
+                vec![section(0.0, good.duration + 1.0, 0.5, 0, 0.5)],
+            ),
+            (
+                "a section of negative start",
+                vec![section(-1.0, 2.0, 0.5, 0, 0.5)],
+            ),
+            (
+                "a section that ends before it starts",
+                vec![section(3.0, 2.0, 0.5, 0, 0.5)],
+            ),
+            ("an energy over 1", vec![section(0.0, 2.0, 1.5, 0, 0.5)]),
+            ("a negative energy", vec![section(0.0, 2.0, -0.1, 0, 0.5)]),
+        ] {
+            assert!(with(sections).validate().is_err(), "{what} was accepted");
+        }
     }
 
     fn section(start: f64, end: f64, energy: f64, repeat: u32, confidence: f64) -> Section {

@@ -574,16 +574,63 @@ fn the_none_check_passes_unchanged_and_removed_and_fails_added_and_changed() {
     assert_eq!(none_rows(md), set(&[("X", "1"), ("made up", "2")]));
 }
 
-/// Whether the source cell of a class-D row names its data or protocol: a document, a data file
-/// or a link.
-fn has_protocol_reference(source: &str) -> bool {
-    let words = source.to_lowercase();
-    !source.trim().is_empty()
-        && [
-            "http://", "https://", ".md", ".json", ".jsonl", ".csv", ".txt",
-        ]
+/// The class-D rows Stage 1 and 2 left, whose evidence is a report under `/Volumes/SSD2T2/tmp/stage*`
+/// (a scratch disk, not in the repository). Their paths are taken as written; a new class-D row
+/// has no such leave: its source names a link or a file that exists.
+const LEGACY_D_ROWS: [&str; 5] = [
+    "MEASURE_BAND",
+    "Params::drum_a",
+    "Params::drum_b",
+    "Params::drum_stream",
+    "Params::drum_window",
+];
+
+const DATA_EXTENSIONS: [&str; 6] = [".md", ".json", ".jsonl", ".csv", ".txt", ".tsv"];
+
+/// A link: `http` or `https`, then a host of at least one dot and no empty label.
+fn is_link(token: &str) -> bool {
+    let Some(rest) = token
+        .strip_prefix("https://")
+        .or_else(|| token.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host.contains('.') && host.split('.').all(|label| !label.is_empty())
+}
+
+/// A file that is in the repository (relative to this crate or to the repository root).
+fn is_repository_file(token: &str) -> bool {
+    // `join` of an absolute path is that path: a repository file is named relative to it.
+    if token.starts_with('/') {
+        return false;
+    }
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = crate_dir.parent().unwrap_or(crate_dir);
+    [crate_dir, root]
         .iter()
-        .any(|marker| words.contains(marker))
+        .any(|base| base.join(token).is_file())
+}
+
+/// Whether the source cell of class-D row `name` names its data or protocol: a link, or a file
+/// of the repository (`LEGACY_D_ROWS` also have their scratch-disk reports).
+fn has_protocol_reference(name: &str, source: &str) -> bool {
+    let spaced: String = source
+        .chars()
+        .map(|c| if "`,;()\"'<>[]".contains(c) { ' ' } else { c })
+        .collect();
+    spaced.split_whitespace().any(|word| {
+        let token = word.trim_end_matches(['.', ':']);
+        if is_link(token) {
+            return true;
+        }
+        let lower = token.to_lowercase();
+        if !DATA_EXTENSIONS.iter().any(|e| lower.ends_with(e)) {
+            return false;
+        }
+        (LEGACY_D_ROWS.contains(&name) && token.starts_with("/Volumes/SSD2T2/tmp/stage"))
+            || is_repository_file(token)
+    })
 }
 
 #[test]
@@ -596,24 +643,49 @@ fn every_class_d_row_names_its_data_or_protocol() {
     assert!(!d.is_empty(), "the ledger has class-D rows");
     for e in d {
         assert!(
-            has_protocol_reference(&e.source),
-            "{} is class D and its source cell has no dataset or protocol reference",
+            has_protocol_reference(&e.name, &e.source),
+            "{} is class D and its source cell has no link or repository file of its data or protocol",
             e.name
         );
     }
 }
 
 #[test]
+fn the_legacy_class_d_rows_are_the_rows_there_are() {
+    let rows = entries(&read("PARAMS.md"));
+    for name in LEGACY_D_ROWS {
+        let row = rows
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("{name} has no row"));
+        assert_eq!(class_word(&row.class), "D", "{name}");
+    }
+}
+
+#[test]
 fn the_protocol_reference_check_sees_what_is_there() {
+    let new = "Params::new_field";
+    // A link with a host.
     assert!(has_protocol_reference(
-        "dev split, `/tmp/x/REPORT.md` section M5"
+        new,
+        "see https://example.org/protocol"
     ));
-    assert!(has_protocol_reference("see https://example.org/protocol"));
-    assert!(has_protocol_reference(
-        "out-of-fold on dev, `priors/dev.jsonl`"
-    ));
-    assert!(!has_protocol_reference(""));
-    assert!(!has_protocol_reference("swept on dev"));
+    assert!(has_protocol_reference(new, "see (https://example.org)."));
+    // A file of the repository, named with or without its folder.
+    assert!(has_protocol_reference(new, "dev split, `PARAMS.md` row 3"));
+    assert!(has_protocol_reference(new, "see chart-analyzer/PARAMS.md."));
+    // What is not a reference: nothing, a link with no host, a file that is not there.
+    assert!(!has_protocol_reference(new, ""));
+    assert!(!has_protocol_reference(new, "missing.md"));
+    assert!(!has_protocol_reference(new, "https://"));
+    assert!(!has_protocol_reference(new, "https:///path.md"));
+    assert!(!has_protocol_reference(new, "https://localhost/x"));
+    assert!(!has_protocol_reference(new, "see http://a..b/c"));
+    assert!(!has_protocol_reference(new, "swept on dev"));
+    // A scratch-disk report is the leave of the legacy rows only.
+    let report = "dev split, `/Volumes/SSD2T2/tmp/stage1-diag/SIM.md` section D";
+    assert!(has_protocol_reference("MEASURE_BAND", report));
+    assert!(!has_protocol_reference(new, report));
 }
 
 /// The sources that hold no ledger constants, and the constants each is allowed to declare
@@ -625,7 +697,7 @@ fn the_protocol_reference_check_sees_what_is_there() {
 /// constant of the port, which the numbers must match to the last bit).
 const EXEMPT: [(&str, &[&str]); 6] = [
     ("lib.rs", &[]),
-    ("chart.rs", &["ANALYZER"]),
+    ("chart.rs", &["ANALYZER", "CHART_VERSION"]),
     ("params.rs", &[]),
     ("np.rs", &["BLOCK"]),
     (

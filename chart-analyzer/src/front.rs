@@ -120,6 +120,8 @@ pub struct Stft {
     output: Vec<Complex<f64>>,
     scratch: Vec<Complex<f64>>,
     row: Vec<f32>,
+    /// Whether the song's own samples under the last frame made are all one value.
+    flat: bool,
     /// The samples from the song's `base`-th on, as far as they were pushed.
     buf: Vec<f32>,
     base: usize,
@@ -154,6 +156,7 @@ impl Stft {
             scratch: fft.make_scratch_vec(),
             fft,
             row: Vec::with_capacity(n / 2 + 1),
+            flat: false,
             buf: Vec::new(),
             base: 0,
             next: 0,
@@ -164,6 +167,11 @@ impl Stft {
     /// Makes frame `t` into `row`; the samples it covers outside the song are 0.
     fn frame(&mut self, t: usize) {
         let start = (t * self.hop) as isize - (self.n / 2) as isize - self.base as isize;
+        let (lo, hi) = (
+            start.max(0) as usize,
+            (start + self.n as isize).max(0) as usize,
+        );
+        self.flat = is_flat(&self.buf[lo.min(self.buf.len())..hi.min(self.buf.len())]);
         for (j, v) in self.input.iter_mut().enumerate() {
             let i = start + j as isize;
             let s = if i >= 0 && (i as usize) < self.buf.len() {
@@ -192,12 +200,22 @@ impl Stft {
     /// As `push`, and `emit` also gets the frame's spectrum before the magnitudes are scaled and
     /// narrowed (the diagnostics' complex-domain curves need the phase).
     pub fn push_complex(&mut self, x: &[f32], emit: &mut impl FnMut(&[f32], &[Complex<f64>])) {
+        self.push_flat(x, &mut |row, out, _| emit(row, out));
+    }
+
+    /// As `push_complex`, and `emit` also gets whether the song's own samples under the frame
+    /// are all one value (nothing is zero-padded into the test).
+    pub(crate) fn push_flat(
+        &mut self,
+        x: &[f32],
+        emit: &mut impl FnMut(&[f32], &[Complex<f64>], bool),
+    ) {
         for part in x.chunks(PUSH) {
             self.buf.extend_from_slice(part);
             self.len += part.len();
             while self.next * self.hop + self.n / 2 <= self.len {
                 self.frame(self.next);
-                emit(&self.row, &self.output);
+                emit(&self.row, &self.output, self.flat);
                 self.next += 1;
             }
             let needed = (self.next * self.hop).saturating_sub(self.n / 2);
@@ -216,13 +234,29 @@ impl Stft {
 
     /// As `finish`, with the spectra as `push_complex` gives them.
     pub fn finish_complex(&mut self, emit: &mut impl FnMut(&[f32], &[Complex<f64>])) {
+        self.finish_flat(&mut |row, out, _| emit(row, out));
+    }
+
+    /// As `finish_complex`, with the flag `push_flat` gives.
+    pub(crate) fn finish_flat(&mut self, emit: &mut impl FnMut(&[f32], &[Complex<f64>], bool)) {
         let frames = (self.len + 1).div_ceil(self.hop);
         while self.next < frames {
             self.frame(self.next);
-            emit(&self.row, &self.output);
+            emit(&self.row, &self.output, self.flat);
             self.next += 1;
         }
     }
+}
+
+/// Whether the samples are all one value (to `EPS32`): a constant has no pitch, whatever the
+/// window and the padding make of its spectrum. An empty run is flat.
+pub(crate) fn is_flat(samples: &[f32]) -> bool {
+    let (lo, hi) = samples
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    samples.is_empty() || hi - lo <= EPS32
 }
 
 /// `hz_bin(f, n)`: the bin of `f` Hz in an `n`-point spectrum (Python's `round`).
@@ -702,11 +736,14 @@ impl PitchStage {
     }
 
     /// The dominant pitch class and octave of a frame with the powers `pw` per bin, `total`
-    /// in all and the normalised `chroma`.
-    pub(crate) fn frame(&self, pw: &[f32], total: f32, chroma: &[f64; 12]) -> (u8, u8) {
+    /// in all and the normalised `chroma`; `flat` says the song's own samples under the frame
+    /// are all one value (a constant has no pitch, however long, and the frames at its edges
+    /// leak into every bin).
+    pub(crate) fn frame(&self, pw: &[f32], total: f32, chroma: &[f64; 12], flat: bool) -> (u8, u8) {
         let in_band = pairwise_sum(&pw[self.in_band.clone()]);
         let db = |power: f32| f64::from(10.0 * (power + self.loud_floor).log10());
-        let silent = db(total) < self.silence_db
+        let silent = flat
+            || db(total) < self.silence_db
             || db(in_band) < self.silence_db
             || f64::from(in_band) / (f64::from(total) + EPS) < self.min_share;
         if silent {
@@ -826,7 +863,7 @@ impl ChromaTimbreStage {
     }
 
     /// Takes the next coarse frame's spectrum.
-    fn push(&mut self, row: &[f32]) {
+    fn push(&mut self, row: &[f32], flat: bool) {
         let mut chroma = [0.0f64; 12];
         for (b, &v) in row.iter().enumerate() {
             if let Some(pc) = self.pitch_class[b] {
@@ -848,7 +885,7 @@ impl ChromaTimbreStage {
             .sqrt();
         let norm = (norm as f32 + EPS32) as f64;
         let chroma = chroma.map(|v| (v / norm as f32) as f64);
-        let (pitch, octave) = self.pitch.frame(&self.pw_scratch, total, &chroma);
+        let (pitch, octave) = self.pitch.frame(&self.pw_scratch, total, &chroma, flat);
         self.out.dominant_pitch.push(pitch);
         self.out.dominant_octave.push(octave);
         let (band6, band12) = merged_bands(&bands);
@@ -939,7 +976,8 @@ impl FrontBuilder {
                 c.push(spectrum);
             }),
         }
-        self.coarse.push(x, &mut |row| self.timbre.push(row));
+        self.coarse
+            .push_flat(x, &mut |row, _, flat| self.timbre.push(row, flat));
         self.k_power.push(x);
     }
 
@@ -958,7 +996,8 @@ impl FrontBuilder {
                 c.push(spectrum);
             }),
         }
-        self.coarse.finish(&mut |row| self.timbre.push(row));
+        self.coarse
+            .finish_flat(&mut |row, _, flat| self.timbre.push(row, flat));
         self.hpss.run(true);
         let mut curves = self
             .candidates
@@ -1121,6 +1160,12 @@ mod tests {
         // into every bin; the interior frames have nothing but bin 0.
         none(&front_with(&vec![0.5; 3 * SR], &p));
         none(&front_with(&vec![-0.9; SR], &p));
+        // A constant too short to hold a whole frame: its one frame is all edge, and the
+        // spectrum of a windowed step looks pitched; the samples under it are one value.
+        for len in [1, 100, 3000] {
+            none(&front_with(&vec![0.5; len], &p));
+            none(&crate::front_whole::front_whole(&vec![0.5; len]));
+        }
         none(&front_with(&tone(10.0, 0.8, 3.0), &p));
         none(&front_with(&tone(9000.0, 0.8, 3.0), &p));
         // Nothing at all: no frame, no value.

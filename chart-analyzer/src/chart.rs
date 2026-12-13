@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 /// Names the Python tools know the analyzer by.
 pub const ANALYZER: &str = "rune-2";
+/// The wire version of a chart (the bundle's `to_chart` writes the same one).
+pub const CHART_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Chart {
@@ -139,7 +141,7 @@ impl Chart {
             events: vec![],
         };
         Chart {
-            version: 2,
+            version: CHART_VERSION,
             title: String::new(),
             audio: String::new(),
             duration,

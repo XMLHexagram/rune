@@ -3,7 +3,7 @@
 //! ```text
 //! eval --out DIR [--manifest FILE] [--corpus DIR] [--dataset D]... [--cell C]...
 //!      [--subset dev|test|all] [--workers N] [--limit N] [--resume] [--dump-charts DIR]
-//!      [--dump-diagnostics DIR]
+//!      [--dump-diagnostics DIR] [--check-bundle]
 //! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
@@ -27,6 +27,13 @@
 //! metrics are in `support/metrics.rs` (ports of `mir_eval`, with `trim_beats` off). The cells,
 //! the drum tags and the dev/test split are defined here, in code, so that all can be
 //! regenerated. The analysis is the public API as it is: `analyze_file`.
+//!
+//! `--check-bundle` makes each track's `AnalysisBundle` (`back_bundle_with`) beside its chart, and
+//! puts in the row: `bundle_valid` (`validate()` is `Ok`), `bundle_chart_equal` (`to_chart()` is
+//! `back_with`'s chart, byte for byte but for `analysis_seconds`), `bundle_error` for what failed,
+//! and the frames `pitch_frames` (all), `pitch_passing` (not silent: they have a pitch when
+//! `pitch_inband_min_share` is 0) and `pitch_share_rejected` (of those, the ones that default's
+//! share test leaves without one). It builds the `Front` of the file twice, which is slow.
 //!
 //! `--dump-diagnostics DIR` writes `DIR/<hash>.json` per track (the same hash), the analyzer's
 //! diagnostics (`chart_analyzer::diag`: the octave evidence and the band shares at the stream
@@ -304,6 +311,50 @@ fn record_measure(
     );
 }
 
+/// The bundle of the track against its chart (see `--check-bundle` at the top of this file).
+fn check_bundle_row(
+    fsio: &FsIo,
+    t: &Track,
+    params: &Params,
+    row: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    let front = front_of_file(fsio, &t.audio, params)?;
+    let mut bundle = back::back_bundle_with(&front, None, params);
+    let mut chart = back::back_with(&front, None, params);
+    let valid = bundle.validate();
+    row.insert("bundle_valid".into(), json!(valid.is_ok()));
+    if let Err(e) = &valid {
+        row.insert("bundle_error".into(), json!(e));
+    }
+    bundle.analysis_seconds = 0.0;
+    chart.analysis_seconds = 0.0;
+    let mut made = bundle.to_chart();
+    made.analysis_seconds = 0.0;
+    row.insert(
+        "bundle_chart_equal".into(),
+        json!(serde_json::to_vec(&made)? == serde_json::to_vec(&chart)?),
+    );
+    // The frames the pitch gate on loudness leaves, against the ones the share test then drops.
+    let open = Params {
+        pitch_inband_min_share: 0.0,
+        ..params.clone()
+    };
+    let loose = front_of_file(fsio, &t.audio, &open)?;
+    let frames = front.dominant_pitch.len();
+    let has = |p: &u8| *p != chart_analyzer::front::NO_PITCH;
+    let passing = loose.dominant_pitch.iter().filter(|p| has(p)).count();
+    let rejected = loose
+        .dominant_pitch
+        .iter()
+        .zip(&front.dominant_pitch)
+        .filter(|&(l, k)| has(l) && !has(k))
+        .count();
+    row.insert("pitch_frames".into(), json!(frames));
+    row.insert("pitch_passing".into(), json!(passing));
+    row.insert("pitch_share_rejected".into(), json!(rejected));
+    Ok(())
+}
+
 fn run_track(
     fsio: &FsIo,
     t: &Track,
@@ -311,6 +362,7 @@ fn run_track(
     params: &Params,
     cache: Option<&FrontCache>,
     measure: bool,
+    check_bundle: bool,
 ) -> Value {
     let mut row = serde_json::Map::new();
     row.insert("dataset".into(), json!(t.dataset));
@@ -365,6 +417,9 @@ fn run_track(
                 bail!("the chart of the diagnostics' analysis differs from the normal one");
             }
             fs::write(dir.join(format!("{name}.json")), serde_json::to_vec(&diag)?)?;
+        }
+        if check_bundle {
+            check_bundle_row(fsio, t, params, &mut row)?;
         }
         score(t, &chart, &mut row)
     }));
@@ -772,6 +827,8 @@ struct Args {
     charts_in_run: bool,
     /// `--drum-measure`: put the song's drum measure in each row (`drum_measure`), for the AUC.
     drum_measure: bool,
+    /// `--check-bundle`: make, validate and compare the bundle of each track.
+    check_bundle: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -804,6 +861,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--synthetic" => a.synthetic = Some(val("a directory")?.into()),
             "--charts-in-run" => a.charts_in_run = true,
             "--drum-measure" => a.drum_measure = true,
+            "--check-bundle" => a.check_bundle = true,
             other => bail!("unknown argument {other}; see the top of eval.rs"),
         }
     }
@@ -949,7 +1007,15 @@ fn run_once(
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(t) = tracks.get(i) else { break };
                     if tx
-                        .send(run_track(&fsio, t, dump, params, cache, a.drum_measure))
+                        .send(run_track(
+                            &fsio,
+                            t,
+                            dump,
+                            params,
+                            cache,
+                            a.drum_measure,
+                            a.check_bundle,
+                        ))
                         .is_err()
                     {
                         break;
