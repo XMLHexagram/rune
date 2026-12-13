@@ -125,7 +125,7 @@ pub struct Chart {
     /// `(time, strength)` per stream, in the order of [`STREAMS`].
     streams: [Vec<(f64, f64)>; 5],
     lead: Vec<Lead>,
-    curves: Curves,
+    curves: CurvesWire,
     song_feel: f64,
     /// How sure the analysis is of the tempo, 0 to 1.
     tempo_confidence: f64,
@@ -159,7 +159,7 @@ struct ChartWire {
     song: Arc<[SongSection]>,
     streams: [Vec<(f64, f64)>; 5],
     lead: Vec<Lead>,
-    curves: Curves,
+    curves: CurvesWire,
     song_feel: f64,
     tempo_confidence: f64,
     motion_octave: i32,
@@ -191,6 +191,41 @@ impl TryFrom<ChartWire> for Chart {
         };
         chart.check_meter()?;
         Ok(chart.finish())
+    }
+}
+
+/// The curves of the feed layout from version 2 on, frozen: `chart_analyzer::chart::Curves` as it
+/// is today (10 fields, same order and types). The analyzer's own type may grow, and a field added
+/// there would change what bincode reads and writes; this copy keeps the layout of the versions
+/// that use it (2, 3 and later) where it was.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct CurvesWire {
+    hop: f64,
+    loudness: Vec<f64>,
+    brightness: Vec<f64>,
+    percussive: Vec<f64>,
+    beat_conf: Vec<f64>,
+    feel: Vec<f64>,
+    harmonic_change: Vec<f64>,
+    note_density: Vec<f64>,
+    swell: Vec<f64>,
+    drum_weight: Vec<f64>,
+}
+
+impl From<Curves> for CurvesWire {
+    fn from(c: Curves) -> Self {
+        Self {
+            hop: c.hop,
+            loudness: c.loudness,
+            brightness: c.brightness,
+            percussive: c.percussive,
+            beat_conf: c.beat_conf,
+            feel: c.feel,
+            harmonic_change: c.harmonic_change,
+            note_density: c.note_density,
+            swell: c.swell,
+            drum_weight: c.drum_weight,
+        }
     }
 }
 
@@ -233,7 +268,7 @@ struct ChartV2 {
     /// `(time, strength)` per stream, in the order of [`STREAMS`].
     streams: [Vec<(f64, f64)>; 5],
     lead: Vec<Lead>,
-    curves: Curves,
+    curves: CurvesWire,
     song_feel: f64,
     /// How sure the analysis is of the tempo, 0 to 1.
     tempo_confidence: f64,
@@ -253,6 +288,8 @@ struct ChartV2 {
 const MAGIC: [u8; 4] = *b"\xFFRCH";
 /// The version of the feed layout [`Chart::encode`] writes, the byte after [`MAGIC`].
 const VERSION: u8 = 3;
+/// A song whose drum weight is under this has no drums (see [`Chart::drumless`]).
+pub const DRUMLESS_BELOW: f64 = 0.5;
 /// The motion octave a decoded chart may hold; the analyzer writes -1, 0 or 1.
 const MOTION_OCTAVE_MAX: i32 = 3;
 
@@ -317,7 +354,7 @@ impl From<ChartV1> for Chart {
             song: v1.song,
             streams: v1.streams,
             lead: v1.lead,
-            curves: Curves {
+            curves: CurvesWire {
                 hop: v1.curves.hop,
                 loudness: v1.curves.loudness,
                 brightness: v1.curves.brightness,
@@ -631,7 +668,7 @@ impl Chart {
             song,
             streams,
             lead,
-            curves: chart.curves,
+            curves: CurvesWire::from(chart.curves),
             song_feel: chart.tempo.feel,
             tempo_confidence: chart.tempo.confidence,
             motion_octave: chart.tempo.motion_octave,
@@ -966,7 +1003,7 @@ impl Chart {
     /// such a chart is the grid the analysis kept, not a kick that was heard, so a scene that
     /// plays a kick for a beat should not (a kick it heard is a `Low` event).
     pub fn drumless(&self) -> bool {
-        self.drum_weight < 0.5
+        self.drum_weight < DRUMLESS_BELOW
     }
 
     fn section_at(&self, t: f64, state: &mut ChartState) {

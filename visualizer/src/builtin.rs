@@ -128,29 +128,35 @@ mod tests {
     /// so that every scene hears the music the same way.
     const REPLACED: &[(&str, &str)] = &[
         ("bpm", "tempo, locked"),
-        ("feel", "tempo"),
-        ("song_feel", "tempo"),
-        ("beat_confidence", "locked"),
-        ("meter_confidence", "locked"),
-        ("pulse", "locked"),
-        ("section_confidence", "cues"),
         ("beat", "clock"),
+        ("beat_confidence", "locked"),
         ("beats_per_bar", "meter"),
-        ("energy", "drive, intensity"),
-        ("loudness", "drive, intensity"),
-        ("section_energy", "drive, cue"),
-        ("section_left", "cue_in"),
+        ("meter_confidence", "locked"),
         ("sections", "cues"),
+        ("section_repeat", "section_label"),
+        ("section_energy", "drive, cue"),
+        ("next_label", "section_label, cue_in"),
+        ("section_time", "bar_clock, cue_in"),
+        ("section_left", "cue_in"),
+        ("section_confidence", "cues"),
+        ("harmonic", "notes"),
+        ("phrase", "hits, cues"),
+        ("lead", "notes"),
+        ("lead_onset", "notes"),
+        ("loudness", "drive, intensity"),
+        ("brightness", "band_high"),
+        ("percussive", "low, mid, high"),
+        ("pulse", "locked"),
+        ("bass", "band_low"),
+        ("mids", "band_mid"),
+        ("treble", "band_high"),
+        ("energy", "drive, intensity"),
         (
             "has_chart",
             "nothing: a scene does not ask whether there is a chart",
         ),
-        ("harmonic", "notes"),
-        ("lead", "notes"),
-        ("lead_onset", "notes"),
-        ("bass", "band_low"),
-        ("mids", "band_mid"),
-        ("treble", "band_high"),
+        ("feel", "tempo"),
+        ("song_feel", "tempo"),
     ];
 
     /// The fields read as `music.<name>` in WGSL source.
@@ -322,5 +328,295 @@ mod tests {
             ),
             ["a", "b"]
         );
+    }
+
+    /// Every word of a manifest that names a source: the `source` and the words of the `fallback`,
+    /// `mul`, `reset`, `phase`, `on`, `from` and `to` of a `when` (the director's burst reads
+    /// `from`/`to`; elsewhere those are numbers). `input:<id>` is a scene input, `rest`, `hold`
+    /// and `{ value }` are not sources.
+    fn source_words(manifest: &str) -> Vec<String> {
+        let table: toml::Table = manifest.parse().expect("a manifest parses");
+        let mut words = Vec::new();
+        let binds = table
+            .get("bind")
+            .and_then(toml::Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        for bind in binds {
+            let mut take = |value: Option<&toml::Value>| {
+                if let Some(word) = value.and_then(toml::Value::as_str)
+                    && !word.starts_with("input:")
+                    && !matches!(word, "rest" | "hold")
+                {
+                    words.push(word.to_string());
+                }
+            };
+            take(bind.get("source"));
+            take(bind.get("fallback"));
+            if let Some(when) = bind.get("when") {
+                for key in ["mul", "reset", "phase", "on", "from", "to"] {
+                    take(when.get(key));
+                }
+            }
+        }
+        words
+    }
+
+    /// A built-in scene and the runtime bind the core and context sources only: a legacy source
+    /// stays registered for the scenes people wrote, but nothing of ours reads it.
+    #[test]
+    fn built_in_scenes_and_runtime_bind_only_core_or_context_sources() {
+        let mut manifests: Vec<(String, String)> = SCENES
+            .iter()
+            .map(|(dir, files)| {
+                let (_, bytes) = files
+                    .iter()
+                    .find(|(path, _)| *path == "scene.toml")
+                    .expect("a scene has a manifest");
+                (dir.to_string(), String::from_utf8(bytes.to_vec()).unwrap())
+            })
+            .collect();
+        manifests.push((
+            "runtime.toml".to_string(),
+            crate::bind::RUNTIME_TOML.to_string(),
+        ));
+        let mut bad = Vec::new();
+        let mut seen = 0;
+        for (name, manifest) in &manifests {
+            for word in source_words(manifest) {
+                seen += 1;
+                match crate::bind::find(&word) {
+                    None => bad.push(format!("{name}: {word:?} is no source")),
+                    Some(source) if source.tier == crate::bind::Tier::Legacy => {
+                        bad.push(format!("{name}: {word:?} is a legacy source"));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        assert!(seen > 100, "the scan found only {seen} source words");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn the_scan_of_source_words_takes_sources_fallbacks_and_the_words_of_when() {
+        let manifest = r#"
+            [[bind]]
+            target = "a"
+            source = "input:x"
+            when = { mul = "input:y" }
+            [[bind]]
+            target = "b"
+            source = "bars"
+            fallback = "hits"
+            when = { mul = "locked", on = "beats", from = "section_energy", to = "next_energy", reset = "cut" }
+            [[bind]]
+            target = "c"
+            source = "tempo"
+            fallback = { value = 2.0 }
+            when = { from = [0.0, 1.0], to = [0.0, 1.0] }
+        "#;
+        assert_eq!(
+            source_words(manifest),
+            [
+                "bars",
+                "hits",
+                "locked",
+                "cut",
+                "beats",
+                "section_energy",
+                "next_energy",
+                "tempo"
+            ]
+        );
+    }
+
+    /// Armillary's two turns count radians a bind wraps at one turn, and the inputs that carry
+    /// them range over one turn: the shaders read them by index and turn by that range.
+    #[test]
+    fn armillary_keeps_its_turn_wraps() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = fs::read_to_string(root.join("scenes/armillary/scene.toml")).unwrap();
+        let table: toml::Table = text.parse().unwrap();
+        let turn: f64 = "6.2831853".parse().unwrap();
+        let inputs = table["input"].as_array().unwrap();
+        let binds = table["bind"].as_array().unwrap();
+        for id in ["spin", "planet_turn"] {
+            let input = inputs
+                .iter()
+                .find(|i| i["id"].as_str() == Some(id))
+                .unwrap_or_else(|| panic!("armillary has no input {id}"));
+            let range: Vec<f64> = input["range"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    v.as_float()
+                        .or_else(|| v.as_integer().map(|i| i as f64))
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(range, [0.0, turn], "the range of {id}");
+            let bind = binds
+                .iter()
+                .find(|b| b["target"].as_str() == Some(id))
+                .unwrap_or_else(|| panic!("armillary has no bind for {id}"));
+            assert_eq!(
+                bind["when"]["wrap"].as_float(),
+                Some(turn),
+                "the wrap of {id}"
+            );
+        }
+    }
+
+    /// A 90 s song with drums all through: 120 beats a minute in 4/4, a kick on each beat, a snare
+    /// on the second and fourth, hats on the eighths, notes of its own, four sections (A B A B)
+    /// that rise and fall, and a drum weight of 1 (song and curve). The plans of the built-in
+    /// scenes over it are pinned below.
+    fn drum_chart() -> crate::Chart {
+        use chart_analyzer::chart::{Beat, Chart, LeadSpan, Section};
+        let duration = 90.0;
+        let mut chart = Chart::empty(duration);
+        chart.tempo.bpm = 120.0;
+        chart.tempo.confidence = 0.9;
+        chart.tempo.feel = 4.0;
+        chart.meter.confidence = 0.9;
+        let beats = (duration * 2.0) as i64;
+        chart.beats = (0..beats)
+            .map(|i| Beat {
+                t: i as f64 * 0.5,
+                bar: i / 4,
+                pos: i % 4,
+                strength: if i % 4 == 0 { 1.0 } else { 0.7 },
+                confidence: 0.9,
+            })
+            .collect();
+        let events = |step: f64, from: f64, strength: f64| -> Vec<[f64; 2]> {
+            (0..)
+                .map(|i| from + i as f64 * step)
+                .take_while(|t| *t < duration)
+                .map(|t| [t, strength])
+                .collect()
+        };
+        chart.streams.low.events = events(0.5, 0.0, 0.9);
+        chart.streams.mid.events = events(1.0, 0.5, 0.8);
+        chart.streams.high.events = events(0.25, 0.25, 0.4);
+        chart.streams.harmonic.events = events(0.75, 0.1, 0.6);
+        chart.streams.phrase.events = vec![[0.0, 0.8], [22.5, 0.8], [45.0, 0.8], [67.5, 0.8]];
+        let energies = [0.35, 0.75, 0.4, 0.95];
+        chart.sections = (0..4)
+            .map(|i| Section {
+                start: f64::from(i) * 22.5,
+                end: f64::from(i + 1) * 22.5,
+                label: if i % 2 == 0 { "A" } else { "B" }.to_string(),
+                energy: energies[i as usize],
+                repeat: (i / 2) as u32,
+                confidence: 0.8,
+            })
+            .collect();
+        chart.lead = vec![
+            LeadSpan {
+                start: 0.0,
+                end: 45.0,
+                stream: Some("low".to_string()),
+            },
+            LeadSpan {
+                start: 45.0,
+                end: 90.0,
+                stream: Some("harmonic".to_string()),
+            },
+        ];
+        let frames = (duration / chart.curves.hop) as usize;
+        let level = |i: usize| energies[(i * 4 / frames).min(3)];
+        chart.curves.loudness = (0..frames).map(level).collect();
+        chart.curves.brightness = vec![0.5; frames];
+        chart.curves.percussive = (0..frames).map(|i| 0.3 + level(i) * 0.5).collect();
+        chart.curves.beat_conf = vec![0.8; frames];
+        chart.curves.feel = vec![4.0; frames];
+        chart.curves.harmonic_change = vec![0.3; frames];
+        chart.curves.note_density = vec![2.0; frames];
+        chart.curves.swell = vec![0.0; frames];
+        chart.curves.drum_weight = vec![1.0; frames];
+        chart.drum_weight = 1.0;
+        chart.lra = 6.0;
+        crate::Chart::from_analysis(chart)
+    }
+
+    fn fnv(hash: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    /// A hash of what a plan decides: its sections, cuts, looks, moments and hits, and every
+    /// column of the lab's series but those of the signals added after `a86fe6351` (`build`,
+    /// `dynamics`).
+    fn plan_hash(chart: &crate::Chart, scene: &str) -> u64 {
+        let (plan, columns) =
+            crate::plan_builtin(chart, scene, 1, crate::Chances::default()).unwrap();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let decided = format!(
+            "{:?}",
+            (
+                &plan.sections,
+                &plan.cuts,
+                &plan.looks,
+                &plan.moments,
+                &plan.hits
+            )
+        );
+        fnv(&mut hash, decided.as_bytes());
+        let series = plan.series.as_ref().expect("the plan has its series");
+        for (c, column) in columns.columns.iter().enumerate() {
+            if matches!(column.id.as_str(), "build" | "dynamics") {
+                continue;
+            }
+            fnv(&mut hash, column.id.as_bytes());
+            for v in series.column(c) {
+                fnv(&mut hash, &v.to_bits().to_le_bytes());
+            }
+        }
+        hash
+    }
+
+    /// The hash of each built-in scene's plan over [`drum_chart`], made at `a86fe6351` before the
+    /// signal layer of phase 4 changed anything. A song with drums plans the same in every scene
+    /// from then on: no later change may move a drum song's plan (the signals added since are not
+    /// in the hash).
+    const DRUM_PLANS: &[(&str, u64)] = &[
+        ("Aquarium", 0x61e973e711d41c0a),
+        ("Armillary", 0xbedd580f35f8fca3),
+        ("Bellamy", 0x5b5ecf669f0bce36),
+        ("CRT Wall", 0xc9dd6fc1da445deb),
+        ("Emoji Tunnel", 0x34ebfa496ca054a9),
+        ("Endless Subway", 0xf9e104c665317899),
+        ("Growth", 0x2e8de7ff83f37f29),
+        ("Neon Street", 0xddb5f840c101ea68),
+        ("Paperclip", 0xadce1832bf1de896),
+        ("City Craft", 0x61e973e711d41c0a),
+        ("Torii Sea", 0x28896ae576256e81),
+    ];
+
+    #[test]
+    fn every_builtin_scene_plans_the_same_as_before_on_a_drum_chart() {
+        let chart = drum_chart();
+        let mut now = Vec::new();
+        for scene in scenes() {
+            now.push((scene.name.clone(), plan_hash(&chart, &scene.name)));
+        }
+        if std::env::var_os("PRINT_PLAN_HASHES").is_some() {
+            for (name, hash) in &now {
+                println!("        ({name:?}, 0x{hash:016x}),");
+            }
+        }
+        for (name, hash) in &now {
+            let want = DRUM_PLANS.iter().find(|(n, _)| n == name);
+            assert_eq!(
+                Some(hash),
+                want.map(|(_, h)| h),
+                "the plan of {name} over a drum chart changed"
+            );
+        }
+        assert_eq!(DRUM_PLANS.len(), now.len());
     }
 }

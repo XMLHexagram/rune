@@ -36,6 +36,23 @@ pub struct Reading {
     pub count: u32,
 }
 
+/// Where a source stands in the contract with the scenes (`docs/music.md`, "The signals"). Source
+/// names are an ABI: one is never removed or renamed, so the tier says what a new scene should
+/// bind, not what still loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    /// The signals a scene is drawn from: time (`tempo`, `beat_tempo`, `clock`, `meter`,
+    /// `locked`), energy (`drive`, `intensity`, `section_level`, `dynamics`), moments (`hits`,
+    /// `cues`, `notes`, `impacts`) and anticipation (`build`).
+    Core,
+    /// A companion of a core signal (an envelope, a bar count, a band, a plan-ahead value) that a
+    /// built-in scene or the runtime may bind.
+    Context,
+    /// Kept for scenes that already bind it; no built-in scene or runtime rule binds it, and a new
+    /// scene should bind the signal that replaces it.
+    Legacy,
+}
+
 /// One entry of the registry.
 pub struct Source {
     pub name: &'static str,
@@ -43,6 +60,8 @@ pub struct Source {
     pub event: bool,
     /// Whether it means something at A, B and C (see [`Level::index`]).
     pub levels: [bool; 3],
+    /// Which part of the scene contract it belongs to (see [`Tier`]).
+    pub tier: Tier,
     /// One line for the lab.
     pub about: &'static str,
     read: fn(&MusicValues, &Frame) -> Reading,
@@ -98,6 +117,7 @@ const A_AND_B: [bool; 3] = [true, true, false];
 const fn level_source(
     name: &'static str,
     levels: [bool; 3],
+    tier: Tier,
     about: &'static str,
     read: fn(&MusicValues, &Frame) -> Reading,
 ) -> Source {
@@ -105,6 +125,7 @@ const fn level_source(
         name,
         event: false,
         levels,
+        tier,
         about,
         read,
     }
@@ -113,6 +134,7 @@ const fn level_source(
 const fn event_source(
     name: &'static str,
     levels: [bool; 3],
+    tier: Tier,
     about: &'static str,
     read: fn(&MusicValues, &Frame) -> Reading,
 ) -> Source {
@@ -120,6 +142,7 @@ const fn event_source(
         name,
         event: true,
         levels,
+        tier,
         about,
         read,
     }
@@ -138,204 +161,259 @@ pub static SOURCES: &[Source] = &[
     level_source(
         "tempo",
         ALL,
+        Tier::Core,
         "The speed of the music in beats per minute, never 0.",
         |m, _| value(m.tempo),
     ),
     level_source(
         "beat_tempo",
         ALL,
+        Tier::Core,
         "How long a beat is, in beats per minute, never 0: the speed's beat. Equals `tempo` unless the song's motion is an octave from its beat.",
         |m, _| value(m.beat_tempo),
     ),
     level_source(
         "clock",
         ALL,
+        Tier::Core,
         "A beat clock that always runs; the fraction is the phase in the beat.",
         |m, _| value(m.clock),
     ),
     level_source(
         "flow",
         ALL,
+        Tier::Context,
         "A phase in beats that moves on as much as the music does.",
         |m, _| value(m.flow),
     ),
     level_source(
         "meter",
         ALL,
+        Tier::Core,
         "Length of a bar in the beats of `clock` (quarter notes).",
         |m, _| value(m.meter),
     ),
     level_source(
         "bar_clock",
         ALL,
+        Tier::Context,
         "The bars the song has run, the fraction the phase in the bar: the chart's own bar, which holds across a change of meter, else `clock` in bars.",
         |m, _| value(m.bar_position()),
     ),
     level_source(
         "locked",
         ALL,
+        Tier::Core,
         "1 while the beat is followed, else 0.",
         |m, _| value(m.locked),
     ),
     level_source(
         "drive",
         ALL,
+        Tier::Core,
         "Slow energy, at the scale of a section.",
         |m, _| value(m.drive),
     ),
     level_source(
         "intensity",
         ALL,
+        Tier::Core,
         "Fast energy, at the scale of a phrase.",
         |m, _| value(m.intensity),
     ),
     level_source(
         "section_level",
         ALL,
+        Tier::Core,
         "How high the section is in the song: half its loudness, half how it ranks among the song's sections (the loudest 1), so every song has quiet and high parts and a loud one more high ones.",
         |m, _| value(m.level),
     ),
     level_source(
         "audible",
         ALL,
+        Tier::Context,
         "How much is heard: 1 at a usual loudness, falling with a fade-out to 0 in silence.",
         |m, _| value(audible(m)),
     ),
     event_source(
         "hits",
         ALL,
+        Tier::Core,
         "Moments to move on: every beat when it is followed, else the onsets heard.",
         |m, _| event(m.hit, m.hits),
     ),
-    level_source("hit", ALL, "The envelope of the last hit.", |m, _| {
-        value(m.hit)
-    }),
+    level_source(
+        "hit",
+        ALL,
+        Tier::Context,
+        "The envelope of the last hit.",
+        |m, _| value(m.hit),
+    ),
     level_source(
         "bar",
         A_ONLY,
+        Tier::Context,
         "The bar number since the chart's start, the fraction the phase in the bar.",
         |m, _| value(m.bar),
     ),
     level_source(
         "beat",
         A_ONLY,
+        Tier::Legacy,
         "The beat number since the song's first beat, the fraction the phase in the beat.",
         |m, _| value(m.beat),
     ),
     event_source(
         "bars",
         A_ONLY,
+        Tier::Context,
         "A bar line passed; only while the beat is followed.",
         |m, _| event(1.0, m.bars),
     ),
     event_source(
         "beats",
         A_ONLY,
+        Tier::Context,
         "A beat passed; only while the beat is followed.",
         |m, _| event(1.0, m.beats),
     ),
     event_source(
         "cues",
         ALL,
+        Tier::Core,
         "Big moments: section starts, or every 8 bars, or the first hit after 16 s.",
         |m, _| event(m.cue, m.cues),
     ),
-    level_source("cue", ALL, "The envelope of the last cue.", |m, _| {
-        value(m.cue)
-    }),
+    level_source(
+        "cue",
+        ALL,
+        Tier::Context,
+        "The envelope of the last cue.",
+        |m, _| value(m.cue),
+    ),
     level_source(
         "cue_in",
         A_AND_B,
+        Tier::Context,
         "Seconds until the next section starts, -1 when unknown.",
         |m, _| value(m.cue_in),
     ),
     event_source(
         "impacts",
         ALL,
+        Tier::Core,
         "A hard hit inside a section, at most one in 6 s.",
         |m, _| event(m.impact, m.impacts),
     ),
-    level_source("impact", ALL, "The envelope of the last impact.", |m, _| {
-        value(m.impact)
-    }),
-    event_source("notes", ALL, "A melody note was played.", |m, _| {
-        event(m.note, m.notes)
-    }),
-    level_source("note", ALL, "The envelope of the last note.", |m, _| {
-        value(m.note)
-    }),
+    level_source(
+        "impact",
+        ALL,
+        Tier::Context,
+        "The envelope of the last impact.",
+        |m, _| value(m.impact),
+    ),
+    event_source(
+        "notes",
+        ALL,
+        Tier::Core,
+        "A melody note was played.",
+        |m, _| event(m.note, m.notes),
+    ),
+    level_source(
+        "note",
+        ALL,
+        Tier::Context,
+        "The envelope of the last note.",
+        |m, _| value(m.note),
+    ),
     level_source(
         "section_label",
         A_AND_B,
+        Tier::Context,
         "Which kind of section this is: the same number for every chorus.",
         |m, _| value(m.section_label),
     ),
     level_source(
         "section",
         A_AND_B,
+        Tier::Context,
         "The index of the section in the chart, counting from 0: every section has its own number, unlike its label.",
         |m, _| value(m.section),
     ),
     level_source(
         "section_energy",
         A_AND_B,
+        Tier::Context,
         "The loudness of the section, 0 to 1.",
         |m, _| value(m.section_energy),
     ),
     level_source(
         "next_energy",
         A_AND_B,
+        Tier::Context,
         "The loudness of the section that comes next, 0 to 1.",
         |m, _| value(m.next_energy),
     ),
     level_source(
         "low",
         ALL,
+        Tier::Context,
         "The percussive low band: jumps to an onset's strength, then decays (the kick without a chart).",
         |m, _| value(m.low),
     ),
     level_source(
         "mid",
         ALL,
+        Tier::Context,
         "The percussive mid band the same way (the snare without a chart).",
         |m, _| value(m.mid),
     ),
     level_source(
         "high",
         ALL,
+        Tier::Context,
         "The percussive high band the same way (the hat without a chart).",
         |m, _| value(m.high),
     ),
     level_source(
         "band_low",
         ALL,
+        Tier::Context,
         "The bass level, about 1 on average, quick to rise and slow to fall.",
         |m, _| value(m.band_low),
     ),
-    level_source("band_mid", ALL, "The mids level, the same way.", |m, _| {
-        value(m.band_mid)
-    }),
+    level_source(
+        "band_mid",
+        ALL,
+        Tier::Context,
+        "The mids level, the same way.",
+        |m, _| value(m.band_mid),
+    ),
     level_source(
         "band_high",
         ALL,
+        Tier::Context,
         "The treble level, the same way.",
         |m, _| value(m.band_high),
     ),
     event_source(
         "cut",
         ALL,
+        Tier::Context,
         "The scene's own camera cut to another shot in this frame, or took its first (strength 1); never in a scene without shots.",
         |_, frame| event(1.0, u32::from(frame.cut)),
     ),
     level_source(
         "local_time",
         ALL,
+        Tier::Context,
         "The hours since local midnight on the device's clock (0 to 24). It is -1 until the app tells it. It does not come from the music, so every song hears the same.",
         |_, frame| value(frame.local_time.unwrap_or(-1.0)),
     ),
     event_source(
         "moment.strong",
         A_AND_B,
+        Tier::Context,
         "A section start that lifts the energy: the moment that plays the strong effects.",
         |m, _| match moments::moment_of(m, 0) {
             Some((Strength::Strong, _)) => event(m.cue, 1),
@@ -345,6 +423,7 @@ pub static SOURCES: &[Source] = &[
     event_source(
         "moment.medium",
         ALL,
+        Tier::Context,
         "Another section start or an impact: the moment that plays the light effects.",
         |m, _| match moments::moment_of(m, 0) {
             // Whether it is a section start (the cue's strength) or an impact (its own).
@@ -525,5 +604,96 @@ mod tests {
         };
         assert_eq!(read("moment.medium", &impact), event(0.9, 1));
         assert_eq!(read("moment.strong", &impact).count, 0);
+    }
+
+    /// The names of the sources at `a86fe6351`, in the registry's order. A name is an ABI: a
+    /// manifest that binds one that is gone is refused whole. A new source goes after these.
+    const SOURCES_AT_PHASE_4: [&str; 38] = [
+        "tempo",
+        "beat_tempo",
+        "clock",
+        "flow",
+        "meter",
+        "bar_clock",
+        "locked",
+        "drive",
+        "intensity",
+        "section_level",
+        "audible",
+        "hits",
+        "hit",
+        "bar",
+        "beat",
+        "bars",
+        "beats",
+        "cues",
+        "cue",
+        "cue_in",
+        "impacts",
+        "impact",
+        "notes",
+        "note",
+        "section_label",
+        "section",
+        "section_energy",
+        "next_energy",
+        "low",
+        "mid",
+        "high",
+        "band_low",
+        "band_mid",
+        "band_high",
+        "cut",
+        "local_time",
+        "moment.strong",
+        "moment.medium",
+    ];
+
+    #[test]
+    fn no_source_is_ever_removed_or_moved() {
+        for (i, name) in SOURCES_AT_PHASE_4.iter().enumerate() {
+            assert_eq!(SOURCES[i].name, *name, "source {i} was removed or moved");
+        }
+    }
+
+    #[test]
+    fn every_source_has_a_tier_and_the_signals_of_the_contract_are_core() {
+        let tier = |name: &str| find(name).unwrap().tier;
+        for core in [
+            "tempo",
+            "beat_tempo",
+            "clock",
+            "meter",
+            "locked",
+            "drive",
+            "intensity",
+            "section_level",
+            "hits",
+            "cues",
+            "notes",
+            "impacts",
+        ] {
+            assert_eq!(tier(core), Tier::Core, "{core}");
+        }
+        assert_eq!(tier("beat"), Tier::Legacy);
+        let legacy: Vec<_> = SOURCES
+            .iter()
+            .filter(|s| s.tier == Tier::Legacy)
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(legacy, ["beat"]);
+        // Every source of the registry is one of the three tiers (the compiler sees to that);
+        // the companions of the signals are context.
+        for context in [
+            "hit",
+            "bars",
+            "beats",
+            "bar_clock",
+            "audible",
+            "low",
+            "cue_in",
+        ] {
+            assert_eq!(tier(context), Tier::Context, "{context}");
+        }
     }
 }

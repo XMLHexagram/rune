@@ -10,7 +10,12 @@
 //! The sources are scanned line by line, which is enough for the plain declarations they have. A
 //! row is a table line whose first cell is a name in backticks; a constant is named by its name
 //! (with the file in front, `file.rs::NAME`, where two files have one). Other tables (the
-//! constraints, the inline literals) are not checked.
+//! constraints) are not checked; the inline literals are read for their class only (see
+//! [`inline_rows`]).
+//!
+//! Two rules keep the classes honest: the `none` rows may only be those frozen in
+//! [`FROZEN_NONE`] (nothing new is added with no source, and no value changes under a `none`
+//! row), and a row of class D names the protocol file that holds its sweep, which must exist.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -36,6 +41,129 @@ const SOURCES: [&str; 12] = [
 
 /// The longest value a row spells out.
 const LONG: usize = 80;
+
+/// The `none` rows of `PARAMS.md` at `a86fe6351` (the end of phase 3b), by name and value as the
+/// row shows it. A candidate set of `none` rows may only be a subset of this: a new row of class
+/// `none` is refused (give it a class or a source), and so is a `none` row whose value changed
+/// (re-source it, then take it off this list). A row that has been given a class, or removed,
+/// leaves the list shorter, never longer.
+const FROZEN_NONE: &[(&str, &str)] = &[
+    (r#"SEEK_THRESHOLD"#, r#"0.3"#),
+    (r#"CLOCK_PULL"#, r#"0.1"#),
+    (r#"SILENT_LOUDNESS"#, r#"0.05"#),
+    (r#"SILENT_SPAN"#, r#"1.0"#),
+    (r#"LEVEL_RANK"#, r#"0.5"#),
+    (r#"MOTION_OCTAVE_MAX"#, r#"3"#),
+    (r#"CHART_HIT_MIN"#, r#"0.3"#),
+    (r#"LIVE_HIT_MIN"#, r#"0.5"#),
+    (r#"HIT_MAX_FRAME"#, r#"2.0"#),
+    (r#"TEMPO_STEP"#, r#"2.0"#),
+    (r#"TEMPO_EXACT"#, r#"0.5"#),
+    (r#"TEMPO_FEEL_SLOW"#, r#"70.0"#),
+    (r#"TEMPO_FEEL_FAST"#, r#"110.0"#),
+    (r#"CLOCK_ARRIVED"#, r#"0.002"#),
+    (r#"METER_MIN"#, r#"2.0"#),
+    (r#"METER_MAX"#, r#"7.0"#),
+    (r#"LOCK_BEATS"#, r#"2.5"#),
+    (r#"LOCK_SMOOTH"#, r#"0.3"#),
+    (r#"LEVEL_BINS"#, r#"16"#),
+    (r#"LEVEL_MEMORY"#, r#"180.0"#),
+    (r#"INTENSITY_ENERGY_FLOOR"#, r#"0.6"#),
+    (r#"INTENSITY_ENERGY_SPAN"#, r#"1.0"#),
+    (r#"CUE_LIFT"#, r#"0.1"#),
+    (r#"CUE_LOCKED"#, r#"0.5"#),
+    (r#"NOTE_RISE"#, r#"0.35"#),
+    (r#"NOTE_SLOW"#, r#"0.6"#),
+    (r#"NOTE_GAP"#, r#"0.1"#),
+    (r#"NOTE_MIN_STRENGTH"#, r#"0.4"#),
+    (r#"CHART_NOTE_MIN"#, r#"0.3"#),
+    (r#"BAND_ATTACK"#, r#"0.03"#),
+    (r#"BAND_RELEASE"#, r#"0.2"#),
+    (r#"IMPACT_LEVEL"#, r#"0.95"#),
+    (r#"IMPACT_DRIVE"#, r#"0.55"#),
+    (r#"IMPACT_GAP"#, r#"6.0"#),
+    (r#"PULSE_CONFIDENCE"#, r#"0.3"#),
+    (r#"MAX_WALL_DT"#, r#"1.0"#),
+    (r#"MAX_JUMP"#, r#"8.0"#),
+    (r#"FOLLOWED"#, r#"0.5"#),
+    (r#"AUDIBLE_FULL"#, r#"0.25"#),
+    (r#"SPECTRUM_WIDTH"#, r#"256"#),
+    (r#"SPECTRUM_ROWS"#, r#"128"#),
+    (r#"WAVEFORM_WIDTH"#, r#"1024"#),
+    (r#"FFT_SIZE"#, r#"2048"#),
+    (
+        r#"scene/audio.rs::BANDS"#,
+        r#"[(20.0, 250.0), (250.0, 4_000.0), (4_000.0, 16_000.0)]"#,
+    ),
+    (r#"LEVEL_ATTACK"#, r#"0.03"#),
+    (r#"LEVEL_RELEASE"#, r#"0.15"#),
+    (r#"LEVEL_AVERAGE"#, r#"5.0"#),
+    (r#"FEEL_WINDOW"#, r#"8.0"#),
+    (r#"FEEL_EVERY"#, r#"0.5"#),
+    (r#"FEEL_RATE"#, r#"100.0"#),
+    (r#"FEEL_FFT"#, r#"1024"#),
+    (r#"MAX_OPTIONS"#, r#"64"#),
+    (r#"moments.strong.strength"#, r#"0.8"#),
+    (r#"moments.medium@cues.strength"#, r#"0.5"#),
+    (r#"moments.medium@impacts.strength"#, r#"0.0"#),
+    (r#"director.cadence.below"#, r#"0.35"#),
+    (r#"director.cadence.above"#, r#"0.71"#),
+    (r#"director.burst.lift"#, r#"0.1"#),
+    (r#"look.change.strength"#, r#"0.5"#),
+    (r#"look.change.strength_unlabelled"#, r#"0.0"#),
+    (r#"HOPS_PER_SECOND"#, r#"100.0"#),
+    (r#"WINDOW_SECONDS"#, r#"0.02"#),
+    (r#"FLUX_LAG"#, r#"2"#),
+    (
+        r#"rhythm.rs::BANDS"#,
+        r#"[(30.0, 160.0), (160.0, 4_000.0), (5_000.0, 16_000.0)]"#,
+    ),
+    (r#"COMPRESSION"#, r#"1_000.0"#),
+    (r#"FLUX_FLOOR"#, r#"0.02"#),
+    (r#"FLUX_AVERAGE_SECONDS"#, r#"3.0"#),
+    (r#"HISTORY_SECONDS"#, r#"10.0"#),
+    (r#"TEMPO_WINDOW_SECONDS"#, r#"8.0"#),
+    (r#"TEMPO_MIN_SECONDS"#, r#"2.5"#),
+    (r#"TEMPO_EVERY"#, r#"25"#),
+    (r#"MIN_BPM"#, r#"50.0"#),
+    (r#"MAX_BPM"#, r#"220.0"#),
+    (r#"PRIOR_BPM"#, r#"150.0"#),
+    (r#"PRIOR_OCTAVES"#, r#"1.0"#),
+    (
+        r#"MULTIPLES"#,
+        r#"[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]"#,
+    ),
+    (r#"SAME_TEMPO"#, r#"0.04"#),
+    (r#"KEEP_SHARE"#, r#"0.8"#),
+    (r#"RIVAL_ESTIMATES"#, r#"4"#),
+    (r#"TEMPO_FOLLOW"#, r#"0.3"#),
+    (r#"COMB_BEATS"#, r#"8"#),
+    (r#"COMB_DECAY"#, r#"0.85"#),
+    (r#"LOCK_GAIN"#, r#"0.6"#),
+    (r#"RATE_GAIN"#, r#"0.05"#),
+    (r#"MAX_RATE_CHANGE"#, r#"0.3"#),
+    (r#"MAX_RATE_DRIFT"#, r#"0.05"#),
+    (r#"DRIFT_LEAK_SECONDS"#, r#"8.0"#),
+    (r#"PHASE_REACH"#, r#"0.2"#),
+    (r#"RIVAL_PHASE"#, r#"1.3"#),
+    (r#"RIVAL_PHASE_SECONDS"#, r#"1.5"#),
+    (r#"CONFIDENCE_SECONDS"#, r#"0.7"#),
+    (r#"UNSURE"#, r#"0.15"#),
+    (r#"UNLOCK_SECONDS"#, r#"2.0"#),
+    (r#"ONSET_DECAY_SECONDS"#, r#"0.06"#),
+    (r#"PEAK_DECAY_SECONDS"#, r#"5.0"#),
+    (r#"MIN_PEAK"#, r#"3.0"#),
+    (r#"ENERGY_SHORT_SECONDS"#, r#"1.0"#),
+    (r#"ENERGY_LONG_SECONDS"#, r#"20.0"#),
+    (r#"SILENT_POWER"#, r#"1e-7"#),
+];
+
+/// The inline literals of class `none` at `a86fe6351` (names only; their values are not checked).
+const FROZEN_NONE_INLINE: &[&str] = &[
+    "onset event strength",
+    "section accent strength",
+    "feel to tempo, 3 Hz and 7 Hz",
+];
 
 fn read(path: &str) -> String {
     let full = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
@@ -214,6 +342,7 @@ struct Row {
     place: String,
     value: String,
     class: String,
+    source: String,
 }
 
 fn rows(md: &str) -> Vec<Row> {
@@ -227,6 +356,7 @@ fn rows(md: &str) -> Vec<Row> {
                 place: cells[2].trim_matches('`').to_string(),
                 value: cells[3].trim_matches('`').to_string(),
                 class: cells[5].to_string(),
+                source: cells[6].to_string(),
             }
         })
         .collect()
@@ -314,4 +444,238 @@ fn the_scan_reads_values_as_written() {
     assert_eq!(found[0].2, "1.5");
     assert_eq!(found[1].2, "[(0.5, 0.5), (1.0, 1.0)]");
     assert!(is_class("E (pending hand test)") && is_class("none") && !is_class("B?"));
+}
+
+/// The `(name, class)` of each row of the "Inline literals" table: the numbers written in
+/// functions. Their values and places are not checked (a line number there goes stale without a
+/// failure; the class is what counts).
+fn inline_rows(md: &str) -> Vec<(String, String)> {
+    let mut in_table = false;
+    let mut found = vec![];
+    for line in md.lines() {
+        if line.starts_with("## ") {
+            in_table = line.trim() == "## Inline literals";
+            continue;
+        }
+        if !in_table || !line.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        // The header and the rule under it are not rows.
+        if cells.get(1) == Some(&"name") || cells.get(1).is_some_and(|c| c.starts_with("---")) {
+            continue;
+        }
+        assert!(cells.len() >= 8, "an inline row has 6 cells: {line}");
+        found.push((cells[1].to_string(), cells[5].to_string()));
+    }
+    found
+}
+
+/// Whether `none` rows (named ones with their value, and inline ones) are all frozen ones: the
+/// first thing wrong is the error.
+fn none_rows_are_frozen(
+    named: &[(String, String)],
+    inline: &[String],
+    frozen: &[(&str, &str)],
+    frozen_inline: &[&str],
+) -> Result<(), String> {
+    for (name, value) in named {
+        match frozen.iter().find(|(n, _)| n == name) {
+            None => {
+                return Err(format!(
+                    "`{name}` is a new row of class none: give it a class"
+                ));
+            }
+            Some((_, was)) if was != value => {
+                return Err(format!(
+                    "the value of the none row `{name}` changed from {was} to {value}: source it \
+                     (class A to E) and take it off FROZEN_NONE"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for name in inline {
+        if !frozen_inline.contains(&name.as_str()) {
+            return Err(format!(
+                "the inline literal {name:?} is a new row of class none"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The first protocol file a class D row names that is missing (a file name ending `.md` in its
+/// source cell, looked for under the crate), or the row has none.
+fn missing_protocol(rows: &[Row], exists: impl Fn(&str) -> bool) -> Option<String> {
+    for row in rows
+        .iter()
+        .filter(|r| r.class.split(" (").next() == Some("D"))
+    {
+        let file = row
+            .source
+            .split(|c: char| c.is_whitespace() || "`,;:()".contains(c))
+            .map(|w| w.trim_matches('.'))
+            .find(|w| w.ends_with(".md") && w.len() > 3);
+        match file {
+            None => {
+                return Some(format!(
+                    "{} is class D and names no protocol file",
+                    row.name
+                ));
+            }
+            Some(file) if !exists(file) => {
+                return Some(format!("{} names {file}, which does not exist", row.name));
+            }
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn only_the_frozen_rows_are_none_and_a_class_d_row_names_its_protocol() {
+    let md = read("PARAMS.md");
+    let named: Vec<(String, String)> = rows(&md)
+        .into_iter()
+        .filter(|r| r.class == "none")
+        .map(|r| (r.name, r.value))
+        .collect();
+    let inline: Vec<String> = inline_rows(&md)
+        .into_iter()
+        .filter(|(_, class)| class == "none")
+        .map(|(name, _)| name)
+        .collect();
+    none_rows_are_frozen(&named, &inline, FROZEN_NONE, FROZEN_NONE_INLINE).unwrap();
+    for (name, class) in inline_rows(&md) {
+        assert!(is_class(&class), "the class of {name} is {class:?}");
+    }
+    let all = rows(&md);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(
+        missing_protocol(&all, |file| root.join(file).is_file()),
+        None
+    );
+}
+
+#[test]
+fn the_frozen_none_list_is_what_it_says() {
+    assert_eq!(FROZEN_NONE.len(), 99);
+    assert!(FROZEN_NONE.iter().all(|(n, _)| !n.is_empty()));
+    let mut names: Vec<_> = FROZEN_NONE.iter().map(|(n, _)| *n).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), FROZEN_NONE.len(), "a name is listed twice");
+}
+
+#[test]
+fn a_none_row_that_is_new_or_changed_in_value_is_refused_and_a_removed_one_is_not() {
+    let frozen: &[(&str, &str)] = &[("A", "1"), ("B", "2")];
+    let row = |n: &str, v: &str| (n.to_string(), v.to_string());
+    assert!(none_rows_are_frozen(&[row("A", "1"), row("B", "2")], &[], frozen, &[]).is_ok());
+    // A row given a class (or deleted) leaves the list shorter.
+    assert!(none_rows_are_frozen(&[row("B", "2")], &[], frozen, &[]).is_ok());
+    assert!(none_rows_are_frozen(&[], &[], frozen, &[]).is_ok());
+    let added = none_rows_are_frozen(&[row("A", "1"), row("C", "3")], &[], frozen, &[]);
+    assert!(added.unwrap_err().contains("`C` is a new row"));
+    let changed = none_rows_are_frozen(&[row("A", "1.5")], &[], frozen, &[]);
+    assert!(changed.unwrap_err().contains("`A` changed from 1 to 1.5"));
+    let inline = ["x".to_string()];
+    assert!(none_rows_are_frozen(&[], &inline, frozen, &["x", "y"]).is_ok());
+    assert!(none_rows_are_frozen(&[], &inline, frozen, &["y"]).is_err());
+}
+
+#[test]
+fn the_inline_table_is_read_by_name_and_class() {
+    let md = "## Constants\n\n| `X` | a | b | c | none | d | e |\n\n## Inline literals\n\nText.\n\n\
+              | name | where | value | in s or Hz | class | source | note |\n|---|---|---|---|---|---|---|\n\
+              | beat event | chart.rs:1 | x |  | C | derivation | n |\n\
+              | drumless | chart.rs | y |  | E (pending hand test) | editorial | n |\n\n## Next\n\n| p | q |\n";
+    assert_eq!(
+        inline_rows(md),
+        [
+            ("beat event".to_string(), "C".to_string()),
+            ("drumless".to_string(), "E (pending hand test)".to_string())
+        ]
+    );
+}
+
+#[test]
+fn a_class_d_row_without_a_protocol_file_that_exists_is_refused() {
+    let row = |class: &str, source: &str| Row {
+        name: "X".to_string(),
+        place: String::new(),
+        value: String::new(),
+        class: class.to_string(),
+        source: source.to_string(),
+    };
+    let there = |file: &str| file == "P4-SIGNALS.md";
+    assert_eq!(
+        missing_protocol(&[row("D", "protocol: `P4-SIGNALS.md`, 864 dev")], there),
+        None
+    );
+    assert_eq!(missing_protocol(&[row("C", "derivation")], there), None);
+    assert!(
+        missing_protocol(&[row("D", "protocol: `P9.md`")], there)
+            .unwrap()
+            .contains("P9.md")
+    );
+    assert!(
+        missing_protocol(&[row("D", "a sweep")], there)
+            .unwrap()
+            .contains("names no protocol")
+    );
+}
+
+/// The classes of the rows, in the order the "Class counts" line gives them: A, B, C, D, E, none.
+const CLASSES: [&str; 6] = ["A", "B", "C", "D", "E", "none"];
+
+/// How many rows each class has: those of the tables in scope (the named rows and the inline
+/// literals) and those of the "Out of scope" table.
+fn class_counts(md: &str) -> ([usize; 6], [usize; 6]) {
+    let (mut inside, mut outside) = ([0; 6], [0; 6]);
+    let mut out_of_scope = false;
+    for line in md.lines() {
+        if line.starts_with("## ") {
+            out_of_scope = line.starts_with("## Out of scope");
+        }
+        if !line.starts_with("| `") {
+            continue;
+        }
+        let class = line.split('|').map(str::trim).nth(5).unwrap_or("");
+        let word = class.split(" (").next().unwrap_or("");
+        let at = CLASSES.iter().position(|c| *c == word).expect("a class");
+        if out_of_scope {
+            outside[at] += 1;
+        } else {
+            inside[at] += 1;
+        }
+    }
+    for (_, class) in inline_rows(md) {
+        let word = class.split(" (").next().unwrap_or("");
+        inside[CLASSES.iter().position(|c| *c == word).expect("a class")] += 1;
+    }
+    (inside, outside)
+}
+
+fn counts_line(counts: [usize; 6]) -> String {
+    CLASSES
+        .iter()
+        .zip(counts)
+        .map(|(class, n)| format!("{class} {n}"))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+#[test]
+fn the_class_counts_line_is_the_count_of_the_rows() {
+    let md = read("PARAMS.md");
+    let (inside, outside) = class_counts(&md);
+    for counts in [inside, outside] {
+        let want = format!("**{}**", counts_line(counts));
+        assert!(
+            md.contains(&want),
+            "PARAMS.md's \"Class counts\" needs {want} (in scope, then out of scope)"
+        );
+    }
 }

@@ -7,7 +7,7 @@ The runtime does all the measuring and all the falling back. It decides whether 
 Two kinds of field exist:
 
 - The **semantic signals** (`tempo` to `impact`) say what the music is doing. They are the interface for built-in scenes and the one to prefer in any scene.
-- The **raw fields** (`song_time` to `hit`) are what the chart and the live analysis found, unprocessed. They stay available to every scene. Built-in scenes may not read the ones that have a semantic replacement (see "Raw fields").
+- The **raw fields** (`song_time` to `hit`) are what the chart and the live analysis found, unprocessed. They stay available to every scene. Built-in scenes may read only the raw fields of the context tier (see "Raw fields").
 
 Principles the signals follow:
 
@@ -109,7 +109,12 @@ They rise with a time constant of 0.03 s and fall with 0.2 s. They are three sca
 
 ## Raw fields
 
-The raw fields keep the order of `MusicValues::fields()` in `src/scene/inputs.rs`. Third-party scenes may read any of them. Built-in scenes may read only the fields marked "yes" in the last column; the others are checked by a test that scans `visualizer/scenes`, and the table says what to read instead.
+The raw fields keep the order of `MusicValues::fields()` in `src/scene/inputs.rs`, and none is ever removed or moved: the music row of the state texture is positional, and a scene people wrote reads its fields by name. The last columns give each one a **tier**:
+
+- **context** (13 fields): a built-in scene may read it, and it is the companion of a signal (`bar`, `beats`, `bars`, `section`, `section_label`, `next_energy`, `low`, `mid`, `high`, `hits`, `hit`, `song_time`, `playing`).
+- **legacy** (27 fields): kept at its place, and still filled, because the runtime and the signals read most of them. No built-in scene reads one, and a new scene should read what the table says instead. A test (`built_in_scenes_read_the_signals_rather_than_the_raw_fields_they_replace`) scans the built-in scenes' shaders for them. Nothing in the contract will give them a new bind source.
+
+A scene that binds sources has the same two tiers (see "Sources"): the built-in scenes and the runtime bind core and context sources only. Removing a legacy field would be a change of the music ABI, with a version and a migration note for scenes; it is not planned.
 
 The three cases:
 
@@ -119,7 +124,7 @@ The three cases:
 
 Without a chart, `music()` fills in as follows: `has_chart` is 0, `beats_per_bar` is 4, `bar` is 0, there is one long section (`section`, `section_label`, `section_repeat`, `section_time`, `section_left`, `section_confidence`, `next_label` and `sections` read 0), `low`, `mid` and `high` are the tracker's kick, snare and hat onsets, `loudness` is the tracker's `energy / 2` limited to 0 to 1, and `section_energy` and `next_energy` both equal that `loudness`. `pulse` is 0, `lead` is -1, and `harmonic`, `phrase`, `lead_onset`, `brightness`, `percussive` and `meter_confidence` read 0.
 
-| Field | Meaning, range | A: chart with beat | B: chart without beat | C: live only | Built-in scene may read | Instead |
+| Field | Meaning, range | A: chart with beat | B: chart without beat | C: live only | Tier | Instead |
 |---|---|---|---|---|---|---|
 | `song_time` | Seconds into the song | same | same | same | not restricted | |
 | `playing` | u32, 1 while the song plays | same | same | same | not restricted | |
@@ -166,7 +171,7 @@ Notes on the table:
 
 - Two hits made of onsets are at least 0.25 s apart, and a seek, a stall or the chart arriving fires none. `hits - beats` is the number of hits that were not beats.
 - The chart's `bar` is derived from its beats, so in B it is 0.
-- `pulse`, `section_time`, `section_confidence`, `meter_confidence`, `song_time` and `playing` have no semantic replacement and are not on the restricted list.
+- `pulse`, `section_time`, `section_confidence` and `meter_confidence` were once "not restricted". They are legacy now like the rest: the table says what to read instead (`locked` for the first and the last, `cue_in` and `bar_clock` for the time in a section, `cues` for how sure a section start is).
 - Fields that no case fills (a 0 in the table) stay 0 for the whole song, so a scene that reads one of them in a case that does not fill it gets a constant.
 
 Always allowed besides these fields: `rv_spectrum`, `rv_waveform`, and every `frame.*` field.
@@ -317,6 +322,14 @@ fallback = "hits"            # what to do where the source means nothing here
 Every frame is at one of three levels, said in one place (`bind::Level::of`): **A** is a chart and a followed beat (`locked` above 0.5), **B** a chart with no beat followed, **C** no chart. They are the A, B and C of "Fallbacks at a glance". A lab can hold the music at a level (key `L` in scene-lab): C passes no chart, B keeps the chart and loses its beat, A is the song as it is. It only takes the music down from what the song has.
 
 ### Sources
+
+The names of the sources are an ABI: a source is **never removed or renamed** (a manifest that binds an unknown name is refused whole), and a new one goes at the end of the registry. Each has a **tier** (`bind::Tier`), which says what a scene should bind, not what loads:
+
+- **core**: the signals a scene is drawn from. Time: `tempo`, `beat_tempo`, `clock`, `meter`, `locked`. Energy: `drive`, `intensity`, `section_level`. Moments: `hits`, `cues`, `notes`, `impacts`.
+- **context**: the companions of those: the envelopes (`hit`, `cue`, `note`, `impact`), `bar_clock`, `bars`, `beats`, `bar`, `audible`, `flow`, the three percussive bands and the three live bands, `cue_in`, `section`, `section_label`, `section_energy`, `next_energy`, `cut`, `local_time` and the two runtime moments.
+- **legacy**: `beat` (the absolute beat number, at A only; read `clock` or `bar_clock`). Still registered for scenes that bind it.
+
+The built-in scenes and `runtime.toml` bind core and context sources only; a test reads every manifest for that.
 
 Each source has a value and, if it is an event, a count of events this frame (the value is then the event's strength). A source **means something** at a level when the music at that level really measures it: its value is always there (the signals fall back as the tables above say), but `bars` never fires without a followed beat and `cue_in` is -1 without a chart.
 

@@ -196,7 +196,7 @@ class StatePacker {
   /// Populate CPU staging bytes for the current frame.
   ///
   /// Layout in the `256x256` texture:
-  /// - Row 0: `0..63` spectrum, `64..127` waveform, `128..191` `music` (58 floats).
+  /// - Row 0: `0..63` spectrum, `64..127` waveform, `128..191` `music` (`MusicValues::fields()`, at most 64 floats).
   /// - Rows 1..3: unused.
   /// - Rows 4..255: linear scene `state` floats (`0..64,511`).
   void writeFrame({
