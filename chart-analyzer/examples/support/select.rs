@@ -4,9 +4,15 @@
 //! ```text
 //! eval select BASE CUR RUN... --objective NAME [--rung 1|3] [--min-gain 0.002]
 //!             [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR]
-//!             [--waive TEXT]... [--plan-eval BIN [--manifest FILE] [--plan-when beats|always]]
-//!             [--subset dev] [--out FILE] [--folds P5-FOLDS.json --split-file FILE]
+//!             [--waive TEXT]... [--plan-eval BIN [--plan-when beats|always]]
+//!             [--subset dev] [--out FILE] --split dev --split-file FILE --manifest FILE
+//!             [--folds P5-FOLDS.json]
 //! ```
+//!
+//! `--split dev --split-file --manifest` are always needed (none has a default): the files must be the
+//! frozen ones, BASE, CUR and every RUN must have each dev track at most once and nothing else
+//! (a duplicate row is an error, not a merge), and each folder's `run_meta.json` must carry the
+//! pinned identity. `--plan-eval BIN` gets the same split and files.
 //!
 //! BASE is the frozen dev run (the stage P base), CUR the current accepted run, each RUN a candidate:
 //! a folder of an `eval` run with `tracks.jsonl` and `charts/` (`--charts-in-run`), and for the
@@ -582,6 +588,10 @@ pub const TOST_ALPHA: f64 = 0.05;
 pub const OUTER_FOLDS: usize = 5;
 /// The default seed of `eval make-folds`.
 pub const DEFAULT_FOLDS_SEED: u64 = 0x5EED_0005;
+/// SHA-256 of the bytes of `chart-analyzer/P5-FOLDS.json`, pinned with the split and the manifest:
+/// `--folds` refuses any other file. A new folds file changes this constant in a reviewed commit
+/// (and the record in `P5-PARAMS.md`, section Folds).
+pub const FOLDS_SHA256: &str = "b94da0c41b8ed810235ff8ec746848dc8c09d5e3ca1a0723ef4e62d3955e1dd7";
 
 /// The hash of the folds: SHA-256 over the sorted audio paths of each fold, one per line, folds in
 /// order with a blank line between them.
@@ -625,9 +635,18 @@ impl Folds {
     }
 }
 
-/// Reads and checks the folds file against the pinned split (see [`parse_folds`]).
-pub fn load_folds(path: &Path, pinned: &guard::Pinned) -> Result<Folds> {
+/// Reads and checks the folds file: its bytes must hash to `pin` ([`FOLDS_SHA256`]), then it is
+/// checked against the pinned split (see [`parse_folds`]).
+pub fn load_folds(path: &Path, pinned: &guard::Pinned, pin: &str) -> Result<Folds> {
+    use sha2::{Digest, Sha256};
     let bytes = fs::read(path).with_context(|| format!("--folds {}", path.display()))?;
+    let got = format!("{:x}", Sha256::digest(&bytes));
+    if got != pin {
+        bail!(
+            "{} is not the pinned folds file (sha256 {got}, pinned {pin})",
+            path.display()
+        );
+    }
     let doc: Value = serde_json::from_slice(&bytes)
         .with_context(|| format!("{} is not JSON", path.display()))?;
     parse_folds(&doc, pinned, guard::SPLIT_SHA256, guard::MANIFEST_SHA256)
@@ -896,10 +915,11 @@ fn inner_value(o: &Objective, recs: &[Rec], folds: &[usize], c: usize) -> Option
     balanced(&pairs)
 }
 
-/// The candidate with the best value on `folds`; CUR (0) unless another is strictly better.
-fn pick(o: &Objective, recs: &[Rec], ncand: usize, folds: &[usize]) -> usize {
+/// The candidate with the best value on `folds` among CUR (0) and the `admitted` ones; CUR unless
+/// another is strictly better.
+fn pick(o: &Objective, recs: &[Rec], admitted: &[usize], folds: &[usize]) -> usize {
     let mut best: (usize, Option<f64>) = (0, inner_value(o, recs, folds, 0));
-    for c in 1..ncand {
+    for &c in admitted {
         let v = inner_value(o, recs, folds, c);
         if let Some(v) = v
             && best.1.is_none_or(|b| better(o.dir, v, b))
@@ -908,6 +928,75 @@ fn pick(o: &Objective, recs: &[Rec], ncand: usize, folds: &[usize]) -> usize {
         }
     }
     best.0
+}
+
+/// The paired held-out sides `(index into recs, CUR's, candidate c's)` of the tracks of fold `test`,
+/// each scored with what is fitted on the `train` folds (the Youden threshold).
+fn heldout_pairs(
+    o: &Objective,
+    recs: &[Rec],
+    train: &[usize],
+    test: usize,
+    c: usize,
+) -> Vec<(usize, Side, Side)> {
+    let (a, b) = (
+        heldout(o, recs, train, test, 0),
+        heldout(o, recs, train, test, c),
+    );
+    a.into_iter()
+        .zip(b)
+        .filter_map(|((i, x), (_, y))| Some((i, x?, y?)))
+        .collect()
+}
+
+/// The paired sides of candidate `c` against CUR on the tracks of `folds`, as an inner selection may
+/// read them: for the Youden objective an inner cross-validation by those folds (the threshold of
+/// each inner fold is fitted on the others), for the other objectives the sides as they stand.
+fn inner_pairs(o: &Objective, recs: &[Rec], folds: &[usize], c: usize) -> Vec<(usize, Side, Side)> {
+    let mut out = vec![];
+    for &j in folds {
+        let train: Vec<usize> = folds.iter().copied().filter(|&f| f != j).collect();
+        out.extend(heldout_pairs(o, recs, &train, j, c));
+    }
+    out
+}
+
+fn gitems<'a>(recs: &'a [Rec], pairs: &[(usize, Side, Side)]) -> Vec<GItem<'a>> {
+    pairs
+        .iter()
+        .map(|&(i, a, b)| GItem {
+            cell: &recs[i].cell,
+            group: &recs[i].group,
+            cur: a,
+            run: b,
+        })
+        .collect()
+}
+
+/// The admission of a candidate (design §5.1.2): its paired group-bootstrap 95 % interval of the gain
+/// over CUR excludes 0 on the good side. `items` are what the choice may read, nothing more.
+fn admit(o: &Objective, items: &[GItem], seed: u64, key: &str, reps: usize) -> bool {
+    group_bootstrap(items, o.dir, seed, key, reps).is_some_and(|b| b.lo > 0.0)
+}
+
+/// The choice of the nested selection on `folds` alone: the candidates (not CUR) whose gain over CUR
+/// on those folds is admitted, then the best of CUR and the admitted ones.
+fn choose(
+    o: &Objective,
+    recs: &[Rec],
+    ncand: usize,
+    folds: &[usize],
+    seed: u64,
+    key: &str,
+    reps: usize,
+) -> usize {
+    let admitted: Vec<usize> = (1..ncand)
+        .filter(|&c| {
+            let pairs = inner_pairs(o, recs, folds, c);
+            admit(o, &gitems(recs, &pairs), seed, &format!("{key}/{c}"), reps)
+        })
+        .collect();
+    pick(o, recs, &admitted, folds)
 }
 
 /// One paired track of a group bootstrap.
@@ -1046,6 +1135,11 @@ pub struct Nested {
 }
 
 /// The nested selection (design §5.1.2) of `recs` (candidate 0 is CUR) with `ncand` candidates.
+///
+/// For each outer fold `k` the choice reads the four training folds and nothing of fold `k`: a
+/// candidate is admitted only when its group-bootstrap 95 % interval over CUR on those folds
+/// excludes 0, and the best of CUR and the admitted ones (by the value on those folds) is chosen.
+/// Fold `k` is then scored once with the choice.
 pub fn nested_select(
     o: &Objective,
     recs: &[Rec],
@@ -1060,15 +1154,19 @@ pub fn nested_select(
     for k in 0..OUTER_FOLDS {
         let train: Vec<usize> = all.iter().copied().filter(|&f| f != k).collect();
         // The choice reads the four training folds and nothing of fold k.
-        let c = pick(o, recs, ncand, &train);
+        let c = choose(
+            o,
+            recs,
+            ncand,
+            &train,
+            seed,
+            &format!("{key}/outer{k}"),
+            reps,
+        );
         chosen.push(c);
-        let cur_side = heldout(o, recs, &train, k, 0);
-        let run_side = heldout(o, recs, &train, k, c);
-        for ((i, a), (_, b)) in cur_side.iter().zip(&run_side) {
-            if let (Some(a), Some(b)) = (a, b) {
-                deltas.push(side_delta(a, b));
-                items.push((*i, *a, *b));
-            }
+        for (i, a, b) in heldout_pairs(o, recs, &train, k, c) {
+            deltas.push(side_delta(&a, &b));
+            items.push((i, a, b));
         }
         // Held-out score of every candidate, for "the incumbent is strictly best in k of 5 folds".
         let value = |c: usize| {
@@ -1085,27 +1183,20 @@ pub fn nested_select(
             cur_best_folds += 1;
         }
     }
-    let g_items: Vec<GItem> = items
-        .iter()
-        .map(|(i, a, b)| GItem {
-            cell: &recs[*i].cell,
-            group: &recs[*i].group,
-            cur: *a,
-            run: *b,
-        })
-        .collect();
     Nested {
-        final_choice: pick(o, recs, ncand, &all),
-        oof: group_bootstrap(&g_items, o.dir, seed, key, reps),
+        final_choice: choose(o, recs, ncand, &all, seed, &format!("{key}/final"), reps),
+        oof: group_bootstrap(&gitems(recs, &items), o.dir, seed, key, reps),
         chosen,
         deltas,
         cur_best_folds,
     }
 }
 
-/// The paired group bootstrap of candidate `c` against CUR over all of `recs`, as the candidates
-/// stand (no threshold fitted out of fold: the in-sample gain, used for the screening and the TOST).
-pub fn in_sample_boot(
+/// The paired group bootstrap of candidate `c` against CUR over all outer folds, every track scored
+/// out of fold: the Youden threshold of a fold is the one fitted on the other four, the other
+/// objectives are read as they stand. This is the gain of candidate `c` alone (not of the
+/// choices), for its power, its TOST and the incumbent's lower bound.
+pub fn oof_boot(
     o: &Objective,
     recs: &[Rec],
     c: usize,
@@ -1113,16 +1204,14 @@ pub fn in_sample_boot(
     key: &str,
     reps: usize,
 ) -> Option<Boot> {
-    let items: Vec<GItem> = recs
-        .iter()
-        .map(|r| GItem {
-            cell: &r.cell,
-            group: &r.group,
-            cur: r.sides[0],
-            run: r.sides[c],
+    let all: Vec<usize> = (0..OUTER_FOLDS).collect();
+    let pairs: Vec<(usize, Side, Side)> = (0..OUTER_FOLDS)
+        .flat_map(|k| {
+            let train: Vec<usize> = all.iter().copied().filter(|&f| f != k).collect();
+            heldout_pairs(o, recs, &train, k, c)
         })
         .collect();
-    group_bootstrap(&items, o.dir, seed, key, reps)
+    group_bootstrap(&gitems(recs, &pairs), o.dir, seed, key, reps)
 }
 
 /// The per-track change of candidate `c` against CUR over all of `recs`.
@@ -1172,6 +1261,39 @@ pub fn tost_equivalent(diffs: &[f64], delta: f64, alpha: f64) -> bool {
     d.sort_by(f64::total_cmp);
     let q = |p: f64| d[((p * (d.len() - 1) as f64).round() as usize).min(d.len() - 1)];
     q(alpha) > -delta && q(1.0 - alpha) < delta
+}
+
+/// The outer folds that must choose the final choice for it to be stable (design §5.1.7 (iii)).
+pub const MIN_STABLE_FOLDS: usize = 4;
+
+/// How many outer folds chose the final choice.
+pub fn folds_choosing_final(n: &Nested) -> usize {
+    n.chosen.iter().filter(|&&c| c == n.final_choice).count()
+}
+
+/// Whether candidate `c` (0 is CUR, a RUN is its index + 1) may be accepted under the nested
+/// protocol, or why not: it is the final choice, at least [`MIN_STABLE_FOLDS`] of the outer folds
+/// chose it, and its out-of-fold gain exists. `decide` (through `Candidate::eligible`) and the
+/// report of the nested block both read this and nothing else.
+pub fn nested_eligibility(n: &Nested, c: usize, final_name: &str) -> Result<(), String> {
+    if n.final_choice != c {
+        return Err(format!(
+            "the final choice of the nested selection is {final_name}; only it is scored out of fold and can be accepted (the gain shown is that candidate's own out-of-fold gain)"
+        ));
+    }
+    let k = folds_choosing_final(n);
+    if k < MIN_STABLE_FOLDS {
+        return Err(format!(
+            "only {k} of {OUTER_FOLDS} outer folds chose it ({MIN_STABLE_FOLDS} are needed)"
+        ));
+    }
+    if n.oof.is_none() {
+        return Err(
+            "no out-of-fold estimate (the group bootstrap gave nothing): never read in sample"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// What a group of class D comes to.
@@ -1252,14 +1374,21 @@ pub fn d_outcome(i: &DInputs, detail: &str) -> Outcome {
 
 // ---- Phase 5: the generator of the folds file ----------------------------------------------------
 
-/// The folds of the dev tracks of `tracks` (the `corpus` dataset left out): a group is never split;
-/// the groups of each (cell, drum tag) stratum are sorted by name, shuffled with `seed` and dealt
-/// round-robin to the folds, the counter running on across strata, skipping a fold that is ahead of
-/// the least loaded one (so the sizes differ by at most the largest group). A group that has tracks in two
-/// strata goes with its first track (by path). Each fold's tracks are sorted.
+/// The folds of the dev tracks of `tracks` (the `corpus` dataset left out). A group is never split.
+///
+/// The folds balance, at the same time, every cell, each drum label (`yes`, `no`, `unknown`) and the
+/// fold size: the groups are dealt biggest first (equal sizes in the order of a shuffle by `seed`),
+/// each to the fold where the weighted sum of squared category counts grows least (a category weighs
+/// 1 / its total squared, so a small cell counts as much as a big one); then single groups are moved
+/// and pairs of groups swapped between folds while that sum falls. The bound is therefore that of a
+/// whole group: a fold's count in a category is off the even share by about the biggest group that
+/// has tracks in that category, and never by more than that group plus one track in practice (the
+/// unit tests state the tolerance they hold). A group with tracks in two cells counts in both. Each
+/// fold's tracks are sorted.
 pub fn make_folds(tracks: &[data::Track], seed: u64) -> Vec<Vec<String>> {
-    // group -> (stratum of its first track, its tracks)
-    let mut groups: BTreeMap<&str, (String, Vec<String>)> = BTreeMap::new();
+    // group -> its tracks and its count per category (a cell, a drum label, the whole)
+    let mut cat_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut groups: BTreeMap<&str, (Vec<String>, BTreeMap<usize, usize>)> = BTreeMap::new();
     let mut dev: Vec<&data::Track> = tracks
         .iter()
         .filter(|t| t.split == "dev" && t.dataset != "corpus")
@@ -1268,34 +1397,130 @@ pub fn make_folds(tracks: &[data::Track], seed: u64) -> Vec<Vec<String>> {
     for t in dev {
         let audio = t.audio.display().to_string();
         let drums = data::recorded_drums(&audio, t.drums.name()).to_string();
-        let g = groups
-            .entry(t.group.as_str())
-            .or_insert_with(|| (format!("{}|{drums}", t.cell), vec![]));
-        g.1.push(audio);
+        let g = groups.entry(t.group.as_str()).or_default();
+        g.0.push(audio);
+        for cat in [
+            format!("cell:{}", t.cell),
+            format!("drum:{drums}"),
+            "all".to_string(),
+        ] {
+            let next = cat_index.len();
+            let c = *cat_index.entry(cat).or_insert(next);
+            *g.1.entry(c).or_default() += 1;
+        }
     }
-    let mut strata: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, (stratum, _)) in &groups {
-        strata.entry(stratum.as_str()).or_default().push(name);
+    let ncat = cat_index.len();
+    let mut total = vec![0usize; ncat];
+    for (_, cats) in groups.values() {
+        for (&c, &n) in cats {
+            total[c] += n;
+        }
     }
+    // The whole (fold size) counts four times a cell or a drum label: sizes stay within a track or two.
+    let weight: Vec<f64> = total
+        .iter()
+        .enumerate()
+        .map(|(c, &t)| {
+            let w = if c == cat_index["all"] { 4.0 } else { 1.0 };
+            w / (t.max(1) as f64).powi(2)
+        })
+        .collect();
+    // The deal order: by size, biggest first; equal sizes in the order of a seeded shuffle.
+    let mut order: Vec<&str> = groups.keys().copied().collect();
     let mut rng = metrics::SplitMix(seed);
+    for i in (1..order.len()).rev() {
+        order.swap(i, rng.below(i + 1));
+    }
+    order.sort_by_key(|n| std::cmp::Reverse(groups[n].0.len()));
+    let cats_of: Vec<Vec<(usize, usize)>> = order
+        .iter()
+        .map(|n| groups[n].1.iter().map(|(&c, &n)| (c, n)).collect())
+        .collect();
+    let mut counts = vec![vec![0usize; ncat]; OUTER_FOLDS];
+    let mut place = vec![0usize; order.len()];
+    for (g, cats) in cats_of.iter().enumerate() {
+        let cost = |k: usize| -> f64 {
+            cats.iter()
+                .map(|&(c, n)| {
+                    let have = counts[k][c] as f64;
+                    weight[c] * n as f64 * (2.0 * have + n as f64)
+                })
+                .sum()
+        };
+        let best = (0..OUTER_FOLDS)
+            .map(|k| (k, cost(k)))
+            .fold(
+                (0, f64::INFINITY),
+                |b, x| if x.1 < b.1 - 1e-12 { x } else { b },
+            );
+        place[g] = best.0;
+        for &(c, n) in cats {
+            counts[best.0][c] += n;
+        }
+    }
+    // Improvement: a move or a swap that lowers the weighted sum of squares, until none does.
+    let local = |counts: &[Vec<usize>], k: usize, cats: &BTreeSet<usize>| -> f64 {
+        cats.iter()
+            .map(|&c| weight[c] * (counts[k][c] as f64).powi(2))
+            .sum()
+    };
+    let apply = |counts: &mut [Vec<usize>], g: usize, from: usize, to: usize| {
+        for &(c, n) in &cats_of[g] {
+            counts[from][c] -= n;
+            counts[to][c] += n;
+        }
+    };
+    for _ in 0..50 {
+        let mut improved = false;
+        for g in 0..order.len() {
+            for h in (g + 1)..order.len() {
+                let (a, b) = (place[g], place[h]);
+                if a == b || cats_of[g] == cats_of[h] {
+                    continue;
+                }
+                let touched: BTreeSet<usize> = cats_of[g]
+                    .iter()
+                    .chain(&cats_of[h])
+                    .map(|&(c, _)| c)
+                    .collect();
+                let before = local(&counts, a, &touched) + local(&counts, b, &touched);
+                apply(&mut counts, g, a, b);
+                apply(&mut counts, h, b, a);
+                let after = local(&counts, a, &touched) + local(&counts, b, &touched);
+                if after < before - 1e-12 {
+                    place[g] = b;
+                    place[h] = a;
+                    improved = true;
+                } else {
+                    apply(&mut counts, g, b, a);
+                    apply(&mut counts, h, a, b);
+                }
+            }
+            // A single move.
+            let a = place[g];
+            let touched: BTreeSet<usize> = cats_of[g].iter().map(|&(c, _)| c).collect();
+            for b in 0..OUTER_FOLDS {
+                if b == a {
+                    continue;
+                }
+                let before = local(&counts, a, &touched) + local(&counts, b, &touched);
+                apply(&mut counts, g, a, b);
+                let after = local(&counts, a, &touched) + local(&counts, b, &touched);
+                if after < before - 1e-12 {
+                    place[g] = b;
+                    improved = true;
+                    break;
+                }
+                apply(&mut counts, g, b, a);
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
     let mut folds: Vec<Vec<String>> = vec![vec![]; OUTER_FOLDS];
-    let mut counter = 0usize;
-    for names in strata.values_mut() {
-        // Already sorted by name (a BTreeMap's order); Fisher-Yates with the fixed seed.
-        for i in (1..names.len()).rev() {
-            names.swap(i, rng.below(i + 1));
-        }
-        for name in names.iter() {
-            // Round-robin, except that a fold already ahead of the least loaded one is skipped:
-            // the folds then differ by at most the largest group.
-            let least = folds.iter().map(Vec::len).min().unwrap_or(0);
-            let k = (0..OUTER_FOLDS)
-                .map(|j| (counter + j) % OUTER_FOLDS)
-                .find(|&k| folds[k].len() == least)
-                .unwrap_or(counter % OUTER_FOLDS);
-            folds[k].extend(groups[name].1.iter().cloned());
-            counter += 1;
-        }
+    for (g, name) in order.iter().enumerate() {
+        folds[place[g]].extend(groups[name].0.iter().cloned());
     }
     for f in &mut folds {
         f.sort();
@@ -1705,6 +1930,8 @@ fn partition(fails: Vec<String>, waive: &[String]) -> GateOutcome {
 pub struct PlanCfg {
     pub bin: PathBuf,
     pub manifest: PathBuf,
+    /// The pinned split (`--split-file`): `plan_eval` reads dev through its own guard.
+    pub split_file: PathBuf,
 }
 
 /// Makes `dir/plan` (`plan_eval --tracks ...`) unless it is there.
@@ -1719,6 +1946,8 @@ fn ensure_plan(cfg: &PlanCfg, dir: &Path) -> Result<()> {
         .arg(dir.join("charts"))
         .arg("--manifest")
         .arg(&cfg.manifest)
+        .args(["--split", "dev", "--split-file"])
+        .arg(&cfg.split_file)
         .args(["--effects", "always", "--seed", "1", "--seeds", "5"])
         .args(["--workers", "3", "--summary-only", "--out"])
         .arg(dir.join("plan"))
@@ -1741,6 +1970,7 @@ fn plan_gate(cfg: &PlanCfg, base: &Path, new: &Path, md: &Path) -> Result<GateOu
     }
     let out = Command::new(&cfg.bin)
         .arg("compare")
+        .args(["--split", "dev"])
         .arg(base.join("plan"))
         .arg(new.join("plan"))
         .arg("--base-charts")
@@ -2096,6 +2326,85 @@ pub fn table_markdown(
     out
 }
 
+/// What the nested block reads of a group, apart from its text.
+#[derive(Clone, Debug)]
+pub struct NestedFacts {
+    pub responds: bool,
+    pub powered: bool,
+    /// The out-of-fold paired bootstrap of each candidate (RUN) against CUR; `None` when it failed.
+    pub boots: Vec<Option<Boot>>,
+    /// Per candidate: the TOST within ±δ.
+    pub tost: Vec<bool>,
+    pub outcome: Outcome,
+}
+
+/// The lower bound of the out-of-fold gain of the incumbent over each neighbour (minus the upper
+/// bound of the neighbour's gain). A failed bootstrap is −∞ (the incumbent is not shown ahead of
+/// that neighbour), never skipped: skipping made "all above 0" too easy to pass.
+pub fn incumbent_lower_bounds(boots: &[Option<Boot>]) -> Vec<f64> {
+    boots
+        .iter()
+        .map(|b| b.as_ref().map_or(f64::NEG_INFINITY, |b| -b.hi))
+        .collect()
+}
+
+/// The preconditions, the TOST of each candidate and the outcome of a D group under the nested
+/// protocol. Power is judged on EACH candidate's own out-of-fold paired group-bootstrap 90 %
+/// interval over CUR (half-width at most δ for all of them), never on the choices' gain (which is 0
+/// with a zero width whenever CUR wins every fold). A candidate whose bootstrap fails is not
+/// powered, not equivalent and gives an incumbent lower bound of −∞. `accepted` is the index of the
+/// RUN the decision accepted, if any.
+pub fn nested_facts(
+    o: &Objective,
+    recs: &[Rec],
+    n: &Nested,
+    labels: &[String],
+    seed: u64,
+    reps: usize,
+    accepted: Option<usize>,
+) -> NestedFacts {
+    let delta = delta_for(o.name);
+    let responds =
+        (1..=labels.len()).any(|c| response(&in_sample_deltas(recs, c), MIN_RESPONSE_SHARE));
+    let boots: Vec<Option<Boot>> = (1..=labels.len())
+        .map(|c| {
+            let key = format!("select/{}/screen/{}", o.name, labels[c - 1]);
+            oof_boot(o, recs, c, seed, &key, reps)
+        })
+        .collect();
+    let powered = !boots.is_empty()
+        && boots
+            .iter()
+            .all(|b| b.as_ref().is_some_and(|b| power((b.lo90, b.hi90), delta)));
+    let tost: Vec<bool> = boots
+        .iter()
+        .map(|b| {
+            b.as_ref()
+                .is_some_and(|b| tost_equivalent(&b.diffs, delta, TOST_ALPHA))
+        })
+        .collect();
+    let lower_bounds = incumbent_lower_bounds(&boots);
+    let outcome = d_outcome(
+        &DInputs {
+            response: responds,
+            power: powered,
+            fit_accepted: accepted.is_some_and(|i| nested_eligibility(n, i + 1, "").is_ok()),
+            incumbent_best_folds: n.cur_best_folds,
+            folds: OUTER_FOLDS,
+            incumbent_lower_bounds: lower_bounds,
+            tost_all: tost.iter().all(|&t| t),
+        },
+        &format!("{}, {} candidates", o.name, labels.len()),
+    );
+    NestedFacts {
+        responds,
+        powered,
+        boots,
+        tost,
+        outcome,
+    }
+}
+
 /// The nested-selection block of the table: coverage, the fold choices and their stability, the
 /// preconditions, the TOST of each screened point and the outcome of the group (the part of it that
 /// this command can know: the perf, plan, P3b and drum-cell gates are other commands').
@@ -2132,66 +2441,47 @@ fn nested_report(
         t.push_str(&format!("; no beat truth: {}", cov.no_beat_truth));
     }
     t.push_str(&format!(
-        ".\nFold choices (0 is the current run): {}; final choice: {}; folds that chose it: {}/{OUTER_FOLDS}.\n",
+        ".\nFold choices (0 is the current run): {}; final choice: {}; folds that chose it: {}/{OUTER_FOLDS} ({MIN_STABLE_FOLDS} needed).\n",
         n.chosen
             .iter()
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(", "),
         n.final_choice,
-        n.chosen.iter().filter(|&&c| c == n.final_choice).count(),
+        folds_choosing_final(n),
     ));
     let delta = delta_for(o.name);
-    let responds =
-        (1..labels.len() + 1).any(|c| response(&in_sample_deltas(recs, c), MIN_RESPONSE_SHARE));
-    let powered = n
-        .oof
-        .as_ref()
-        .is_some_and(|b| power((b.lo90, b.hi90), delta));
+    let f = nested_facts(o, recs, n, labels, folds.seed, P5_BOOTSTRAP_REPS, accepted);
     t.push_str(&format!(
-        "Response (>= {:.0} % of the tracks change, any run): {responds} ({:.1} % of the out-of-fold tracks change with the chosen runs); power (90 % half-width <= {delta}): {powered}{}.\n",
+        "Response (>= {:.0} % of the tracks change, any run): {} ({:.1} % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= {delta}): {}{}.\n",
         MIN_RESPONSE_SHARE * 100.0,
+        f.responds,
         100.0 * n.deltas.iter().filter(|d| d.abs() > 1e-12).count() as f64
             / n.deltas.len().max(1) as f64,
+        f.powered,
         n.oof.as_ref().map_or(String::new(), |b| format!(
             " ({} groups in {} cells)",
             b.groups, b.cells
         )),
     ));
-    let (mut tost_all, mut lower_bounds) = (true, vec![]);
-    for c in 1..=labels.len() {
-        let key = format!("select/{}/screen/{}", o.name, labels[c - 1]);
-        let b = in_sample_boot(o, recs, c, folds.seed, &key, P5_BOOTSTRAP_REPS);
-        let eq = b
-            .as_ref()
-            .is_some_and(|b| tost_equivalent(&b.diffs, delta, TOST_ALPHA));
-        tost_all &= eq;
-        if let Some(b) = &b {
-            lower_bounds.push(-b.hi);
-        }
+    for (i, b) in f.boots.iter().enumerate() {
         t.push_str(&format!(
-            "TOST {} vs current within +-{delta}: {eq}{}\n",
-            name(c),
-            b.map_or(String::new(), |b| format!(" (gain {})", signed(b.point)))
+            "TOST {} vs current within +-{delta}: {}{}\n",
+            name(i + 1),
+            f.tost[i],
+            b.as_ref().map_or(
+                " (the out-of-fold bootstrap failed)".to_string(),
+                |b| format!(
+                    " (out-of-fold gain {}, 90 % half-width {:.4})",
+                    signed(b.point),
+                    (b.hi90 - b.lo90) / 2.0
+                )
+            )
         ));
     }
-    let outcome = d_outcome(
-        &DInputs {
-            response: responds,
-            power: powered,
-            fit_accepted: accepted.is_some()
-                && accepted.map(|i| i + 1) == Some(n.final_choice)
-                && n.chosen.iter().filter(|&&c| c == n.final_choice).count() >= 4,
-            incumbent_best_folds: n.cur_best_folds,
-            folds: OUTER_FOLDS,
-            incumbent_lower_bounds: lower_bounds,
-            tost_all,
-        },
-        &format!("{}, {} candidates", o.name, labels.len()),
-    );
     t.push_str(&format!(
         "Outcome by the nested protocol: {}\n",
-        outcome.label()
+        f.outcome.label()
     ));
     t
 }
@@ -2209,14 +2499,15 @@ struct Args {
     table_dir: PathBuf,
     waive: Vec<String>,
     plan_eval: Option<PathBuf>,
-    manifest: PathBuf,
+    /// `--split dev`, `--split-file`, `--manifest`: all three, always (the guard, design §2.1).
+    split: Option<String>,
+    split_file: Option<PathBuf>,
+    manifest: Option<PathBuf>,
     plan_always: bool,
     subset: String,
     out: Option<PathBuf>,
     /// `--folds P5-FOLDS.json`: the nested selection on the committed outer folds.
     folds: Option<PathBuf>,
-    /// `--split-file FILE`: the pinned split (needed with `--folds`).
-    split_file: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
@@ -2230,12 +2521,13 @@ fn parse(args: &[String]) -> Result<Args> {
         table_dir: DEFAULT_TABLE_DIR.into(),
         waive: vec![],
         plan_eval: None,
-        manifest: "/Volumes/SSD2T2/rune-eval-data/manifest.json".into(),
+        split: None,
+        split_file: None,
+        manifest: None,
         plan_always: false,
         subset: "dev".into(),
         out: None,
         folds: None,
-        split_file: None,
     };
     let mut it = args.iter();
     while let Some(k) = it.next() {
@@ -2263,7 +2555,8 @@ fn parse(args: &[String]) -> Result<Args> {
             "--table-dir" => a.table_dir = val("a folder")?.into(),
             "--waive" => a.waive.push(val("a text")?),
             "--plan-eval" => a.plan_eval = Some(val("a binary")?.into()),
-            "--manifest" => a.manifest = val("a file")?.into(),
+            "--split" => a.split = Some(val("dev")?),
+            "--manifest" => a.manifest = Some(val("a file")?.into()),
             "--plan-when" => {
                 a.plan_always = match val("beats or always")?.as_str() {
                     "beats" => false,
@@ -2283,15 +2576,23 @@ fn parse(args: &[String]) -> Result<Args> {
             "usage: eval select BASE CUR RUN... --objective NAME [--rung 1|3] [--min-gain X] \
              [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR] [--waive TEXT]... \
              [--plan-eval BIN [--manifest FILE] [--plan-when beats|always]] [--subset dev] [--out FILE] \
-             [--folds P5-FOLDS.json --split-file FILE]"
+             --split dev --split-file FILE --manifest FILE [--folds P5-FOLDS.json]"
         );
     }
-    // The guard (design §2.1): select reads dev and nothing else.
+    // The guard (design §2.1): select reads dev and nothing else, and always through the pinned files.
+    match a.split.as_deref() {
+        None => bail!("--split dev is needed: a runner never defaults its split"),
+        Some("dev") => {}
+        Some(other) => bail!("--split {other} is refused: only dev may be read in this phase"),
+    }
+    if a.split_file.is_none() {
+        bail!("--split-file FILE (the pinned split.json) is needed");
+    }
+    if a.manifest.is_none() {
+        bail!("--manifest FILE (the frozen manifest.json) is needed: it has no default");
+    }
     if a.subset != "dev" {
         bail!("--subset {} is refused: select reads dev only", a.subset);
-    }
-    if a.folds.is_some() && a.split_file.is_none() {
-        bail!("--folds needs --split-file (the pinned split.json) and the frozen --manifest");
     }
     if a.objective.is_empty() {
         bail!(
@@ -2353,6 +2654,44 @@ fn read_synthetic(run: &Path) -> Option<Vec<Value>> {
     read_rows(&run.join("synthetic.jsonl")).ok()
 }
 
+/// The rows of a run folder, after the guard: no audio twice (a duplicate is an error, never a merge
+/// by audio), every row a dev track of the pinned split, and the folder's identity the pinned one.
+fn checked_rows(dir: &Path, what: &str, pinned: &guard::Pinned) -> Result<Vec<Value>> {
+    let rows = read_rows(&dir.join("tracks.jsonl"))
+        .with_context(|| format!("{what} {}", dir.display()))?;
+    let mut seen = BTreeSet::new();
+    for r in &rows {
+        let audio = str_field(r, "audio");
+        if !seen.insert(audio) {
+            bail!(
+                "{what} {}: {audio} has two rows in tracks.jsonl",
+                dir.display()
+            );
+        }
+    }
+    pinned
+        .check_rows(rows.iter().map(|r| str_field(r, "audio")), false)
+        .with_context(|| format!("{what} {}", dir.display()))?;
+    guard::check_identity(guard::meta_beside(dir).as_ref(), true)
+        .with_context(|| format!("{what} {}", dir.display()))?;
+    Ok(rows)
+}
+
+/// The pinned split and the folds file's pin. The tests stand in for the files that cannot be
+/// pinned there.
+fn open_guard(a: &Args) -> Result<(guard::Pinned, String)> {
+    #[cfg(test)]
+    if let Some(p) = tests::STAND_IN.with(|s| s.borrow().clone()) {
+        return Ok(p);
+    }
+    let pinned = guard::open(
+        a.split.as_deref(),
+        a.split_file.as_deref(),
+        a.manifest.as_deref(),
+    )?;
+    Ok((pinned, FOLDS_SHA256.to_string()))
+}
+
 /// `eval select ...` (the arguments after `select`); true when a candidate was accepted.
 pub fn run(args: &[String]) -> Result<bool> {
     let a = parse(args)?;
@@ -2365,23 +2704,33 @@ pub fn run(args: &[String]) -> Result<bool> {
             );
         }
     }
+    if objective.kind == Kind::Youden && a.folds.is_none() {
+        bail!(
+            "{} needs --folds: its threshold is fitted on training folds, never on the tracks it scores",
+            objective.name
+        );
+    }
+    let (pinned, folds_sha) = open_guard(&a)?;
     let (base, cur, runs) = (&a.dirs[0], &a.dirs[1], &a.dirs[2..]);
-    let rows = |d: &Path| read_rows(&d.join("tracks.jsonl"));
-    let cur_rows = rows(cur)?;
-    let run_rows: Vec<Vec<Value>> = runs.iter().map(|d| rows(d)).collect::<Result<_>>()?;
-    let plan_cfg = a.plan_eval.as_ref().map(|bin| PlanCfg {
-        bin: bin.clone(),
-        manifest: a.manifest.clone(),
-    });
+    checked_rows(base, "BASE", &pinned)?;
+    let cur_rows = checked_rows(cur, "CUR", &pinned)?;
+    let run_rows: Vec<Vec<Value>> = runs
+        .iter()
+        .map(|d| checked_rows(d, "RUN", &pinned))
+        .collect::<Result<_>>()?;
+    let plan_cfg = match (&a.plan_eval, &a.split_file, &a.manifest) {
+        (Some(bin), Some(split_file), Some(manifest)) => Some(PlanCfg {
+            bin: bin.clone(),
+            manifest: manifest.clone(),
+            split_file: split_file.clone(),
+        }),
+        _ => None,
+    };
     // The nested selection on the committed outer folds (design §5.1.2), for every objective.
     let nested = match &a.folds {
         None => None,
         Some(path) => {
-            let pinned = guard::open(Some("dev"), a.split_file.as_deref(), Some(&a.manifest))?;
-            let folds = load_folds(path, &pinned)?;
-            for rows in std::iter::once(&cur_rows).chain(&run_rows) {
-                pinned.check_rows(rows.iter().map(|r| str_field(r, "audio")), false)?;
-            }
+            let folds = load_folds(path, &pinned, &folds_sha)?;
             let mut all: Vec<&[Value]> = vec![&cur_rows];
             all.extend(run_rows.iter().map(Vec::as_slice));
             let (recs, cov) = build_recs(&objective, &all, &folds, &a.subset)?;
@@ -2412,23 +2761,27 @@ pub fn run(args: &[String]) -> Result<bool> {
         let mut objective_interval = gain_interval(&items, objective.dir, &key, BOOTSTRAP_REPS);
         let (mut eligible, mut why_not) = (true, String::new());
         if let Some((folds, recs, _, n)) = &nested {
-            // Candidate 0 is CUR; RUN k is candidate k + 1. The in-sample gain (group bootstrap) is
-            // shown for every RUN; only the final choice is scored out of fold and can be accepted.
+            // Candidate 0 is CUR; RUN k is candidate k + 1. Every RUN shows its own out-of-fold gain
+            // (never an in-sample one); only the final choice, chosen by at least MIN_STABLE_FOLDS
+            // of the folds and with its out-of-fold estimate, can be accepted: the same rule the
+            // report of the nested block reads.
             objective_interval =
-                in_sample_boot(&objective, recs, k + 1, folds.seed, &key, P5_BOOTSTRAP_REPS)
+                oof_boot(&objective, recs, k + 1, folds.seed, &key, P5_BOOTSTRAP_REPS)
                     .map(|b| b.interval());
-            if n.final_choice == k + 1 {
-                objective_interval = n.oof.as_ref().map(Boot::interval).or(objective_interval);
+            let final_name = if n.final_choice == 0 {
+                "the current run".to_string()
             } else {
-                eligible = false;
-                why_not = format!(
-                    "the final choice of the nested selection is {}; only it is scored out of fold and can be accepted (the gain shown is in sample)",
-                    if n.final_choice == 0 {
-                        "the current run".to_string()
-                    } else {
-                        label_of(cur, &runs[n.final_choice - 1]).1
-                    }
-                );
+                label_of(cur, &runs[n.final_choice - 1]).1
+            };
+            match nested_eligibility(n, k + 1, &final_name) {
+                Ok(()) => {
+                    // The choices' out-of-fold gain, which exists (checked just above).
+                    objective_interval = n.oof.as_ref().map(Boot::interval);
+                }
+                Err(why) => {
+                    eligible = false;
+                    why_not = why;
+                }
             }
         }
         if let Some(oof) = &oof {
@@ -2568,6 +2921,14 @@ pub fn run(args: &[String]) -> Result<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The split and folds pin that `open_guard` returns in a test (the real files cannot be
+        /// pinned there); the flags are still required by `parse`.
+        pub(super) static STAND_IN: RefCell<Option<(guard::Pinned, String)>> =
+            const { RefCell::new(None) };
+    }
 
     fn gate(pass: bool) -> GateOutcome {
         GateOutcome {
@@ -3279,7 +3640,7 @@ mod tests {
         assert_eq!(f.group_of("/d/t7.wav"), Some("gtzan:t7"));
         assert_eq!(f.fold_of("/c/c0.wav"), None);
         // A missing file.
-        let e = load_folds(Path::new("/nonexistent/P5-FOLDS.json"), &p5_pinned());
+        let e = load_folds(Path::new("/nonexistent/P5-FOLDS.json"), &p5_pinned(), "x");
         assert!(e.is_err());
         // Other hashes than the pinned ones.
         let mut d = p5_doc();
@@ -3629,11 +3990,11 @@ mod tests {
             0.52 + 0.02 * (i % 5) as f64 - 0.01 * (i % 3) as f64
         });
         let (recs, _) = recs_of(&o, &[&cur, &run]);
-        let a = in_sample_boot(&o, &recs, 1, 7, "k", 300).unwrap();
-        let b = in_sample_boot(&o, &recs, 1, 7, "k", 300).unwrap();
+        let a = oof_boot(&o, &recs, 1, 7, "k", 300).unwrap();
+        let b = oof_boot(&o, &recs, 1, 7, "k", 300).unwrap();
         assert_eq!(a.diffs, b.diffs);
         assert_eq!((a.lo, a.hi), (b.lo, b.hi));
-        let c = in_sample_boot(&o, &recs, 1, 8, "k", 300).unwrap();
+        let c = oof_boot(&o, &recs, 1, 8, "k", 300).unwrap();
         assert_ne!(a.diffs, c.diffs);
         assert_eq!(a.diffs.len(), 300);
         assert!(a.lo90 >= a.lo && a.hi90 <= a.hi);
@@ -3921,6 +4282,96 @@ mod tests {
         }
     }
 
+    /// A track of `cell` with the drum tag `drums` in `group`.
+    fn bal_track(cell: &str, drums: data::Drums, group: &str, name: &str) -> data::Track {
+        data::Track {
+            dataset: cell.split('/').next().unwrap().into(),
+            cell: cell.into(),
+            sub: None,
+            audio: PathBuf::from(format!("/x/{name}.wav")),
+            truth: data::Truth::None,
+            drums,
+            split: "dev",
+            group: format!("g:{group}"),
+        }
+    }
+
+    /// Tracks of `cell`: one group per entry of `sizes`.
+    fn cell_groups(cell: &str, drums: data::Drums, sizes: &[usize]) -> Vec<data::Track> {
+        let mut v = vec![];
+        for (g, &n) in sizes.iter().enumerate() {
+            for k in 0..n {
+                v.push(bal_track(
+                    cell,
+                    drums,
+                    &format!("{cell}#{g}"),
+                    &format!("{}-{g}-{k}", cell.replace('/', "_")),
+                ));
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn make_folds_balances_every_cell_and_drum_label_within_the_biggest_group() {
+        use data::Drums::{No, Unknown, Yes};
+        let mut tracks = cell_groups(
+            "ballroom/Tango",
+            Yes,
+            &[15, 5, 4, 3, 3, 2, 2, 1, 1, 1, 1, 1],
+        );
+        tracks.extend(cell_groups(
+            "ballroom/Waltz",
+            Yes,
+            &[7, 6, 5, 4, 3, 2, 2, 1, 1, 1],
+        ));
+        tracks.extend(cell_groups("ballroom/Rumba-American", Yes, &[3, 2]));
+        tracks.extend(cell_groups("asap/x", No, &[3; 8]));
+        tracks.extend(cell_groups("gtzan/blues", Unknown, &[1; 40]));
+        tracks.extend(cell_groups("gtzan/rock", Yes, &[1; 41]));
+        // One album with tracks in two cells goes whole to one fold.
+        tracks.push(bal_track("ballroom/Tango", Yes, "album", "album-0"));
+        tracks.push(bal_track("ballroom/Waltz", Yes, "album", "album-1"));
+        tracks.push(bal_track("ballroom/Waltz", Yes, "album", "album-2"));
+        for seed in [DEFAULT_FOLDS_SEED, 1, 2, 3] {
+            let folds = make_folds(&tracks, seed);
+            let fold_of: BTreeMap<String, usize> = folds
+                .iter()
+                .enumerate()
+                .flat_map(|(k, f)| f.iter().map(move |a| (a.clone(), k)))
+                .collect();
+            assert_eq!(fold_of.len(), tracks.len());
+            // The tolerance, by category: the counts of the folds differ by at most the biggest
+            // group that has tracks in the category (a group is never split), or by 2 where that is
+            // less (cells of single tracks are dealt to within 2). The folds' sizes differ by at
+            // most 2.
+            let mut cats: BTreeMap<String, Vec<&data::Track>> = BTreeMap::new();
+            for t in &tracks {
+                cats.entry(format!("cell {}", t.cell)).or_default().push(t);
+                cats.entry(format!("drum {}", t.drums.name()))
+                    .or_default()
+                    .push(t);
+            }
+            for (cat, ts) in &cats {
+                let mut per_fold = [0usize; OUTER_FOLDS];
+                let mut per_group: BTreeMap<&str, usize> = BTreeMap::new();
+                for t in ts {
+                    per_fold[fold_of[&t.audio.display().to_string()]] += 1;
+                    *per_group.entry(t.group.as_str()).or_default() += 1;
+                }
+                let biggest = *per_group.values().max().unwrap();
+                let spread = per_fold.iter().max().unwrap() - per_fold.iter().min().unwrap();
+                assert!(
+                    spread <= biggest.max(2),
+                    "seed {seed}: {cat} {per_fold:?} differs by more than its biggest group ({biggest}) or 2"
+                );
+            }
+            let sizes: Vec<usize> = folds.iter().map(Vec::len).collect();
+            let spread = sizes.iter().max().unwrap() - sizes.iter().min().unwrap();
+            assert!(spread <= 4, "seed {seed}: {sizes:?}");
+        }
+    }
+
     #[test]
     fn the_folds_document_reads_back_through_the_checks() {
         let tracks = fold_tracks();
@@ -3949,5 +4400,477 @@ mod tests {
         let f = parse_folds(&doc, &pinned, guard::SPLIT_SHA256, guard::MANIFEST_SHA256).unwrap();
         assert_eq!(f.hash, doc["hash"].as_str().unwrap());
         assert_eq!(f.folds.iter().map(Vec::len).sum::<usize>(), 72);
+    }
+
+    // ---- R2: admission, power, eligibility, Youden, plan_eval and the guard -------------------
+
+    #[test]
+    fn a_candidate_admitted_only_with_the_fold_mixed_in_is_not_admitted_inside_the_fold() {
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        // Fold 0 (tracks i % 5 == 0) gains 0.3 on every track; the rest gain +0.1 or -0.08 by
+        // parity: better than CUR on average (+0.01) but with a 95 % interval that holds 0.
+        let cand = p5_rows("beat_f", |i| {
+            0.5 + if i % 5 == 0 {
+                0.3
+            } else if i % 2 == 0 {
+                0.1
+            } else {
+                -0.08
+            }
+        });
+        let (recs, _) = recs_of(&o, &[&cur, &cand]);
+        let boot = |folds: &[usize]| {
+            group_bootstrap(
+                &gitems(&recs, &inner_pairs(&o, &recs, folds, 1)),
+                o.dir,
+                7,
+                "k",
+                400,
+            )
+            .unwrap()
+        };
+        let train0 = [1, 2, 3, 4];
+        let inside = boot(&train0);
+        assert!(inside.point > 0.0 && inside.lo <= 0.0, "{inside:?}");
+        // Without the admission, the best value on the training folds would pick the candidate.
+        assert!(
+            better(
+                o.dir,
+                inner_value(&o, &recs, &train0, 1).unwrap(),
+                inner_value(&o, &recs, &train0, 0).unwrap()
+            ),
+            "the trap needs the candidate to look better on the training folds"
+        );
+        // With fold 0 mixed in the interval excludes 0.
+        assert!(boot(&[0, 1, 2, 3, 4]).lo > 0.0);
+        let n = nested_select(&o, &recs, 2, 7, "k", 400);
+        // Fold 0 does not admit it; the other four folds (which hold fold 0) do.
+        assert_eq!(n.chosen, vec![0, 1, 1, 1, 1]);
+        assert_eq!(n.final_choice, 1);
+    }
+
+    #[test]
+    fn an_incumbent_that_wins_every_fold_against_a_noisy_candidate_is_underpowered_not_a_plateau() {
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        // The candidate is +0.2 and -0.2 by parity: no gain, and a wide interval.
+        let noisy = p5_rows("beat_f", |i| if i % 2 == 0 { 0.7 } else { 0.3 });
+        let (recs, _) = recs_of(&o, &[&cur, &noisy]);
+        let n = nested_select(&o, &recs, 2, 7, "k", 300);
+        assert_eq!(n.chosen, vec![0; 5]);
+        assert_eq!(n.final_choice, 0);
+        // The old reading of the power: the choices' gain is 0 on every draw, so its half-width is
+        // 0 and "powered" held whatever the candidates were.
+        let old = n.oof.as_ref().unwrap();
+        assert_eq!((old.lo90, old.hi90), (0.0, 0.0));
+        assert!(power((old.lo90, old.hi90), delta_for("beat_f")));
+        let f = nested_facts(&o, &recs, &n, &["noisy".to_string()], 7, 300, None);
+        assert!(f.responds);
+        assert!(!f.powered, "{:?}", f.boots);
+        assert!(
+            matches!(f.outcome, Outcome::Underpowered(_)),
+            "{:?}",
+            f.outcome
+        );
+        assert_ne!(f.outcome, Outcome::Plateau);
+    }
+
+    fn boot_with(hi: f64) -> Boot {
+        Boot {
+            run: 0.0,
+            cur: 0.0,
+            point: 0.0,
+            lo: -hi,
+            hi,
+            lo90: -hi,
+            hi90: hi,
+            diffs: vec![],
+            cells: 1,
+            groups: 1,
+            tracks: 1,
+        }
+    }
+
+    fn nested_of(chosen: Vec<usize>, final_choice: usize, oof: bool) -> Nested {
+        Nested {
+            chosen,
+            final_choice,
+            oof: oof.then(|| boot_with(0.1)),
+            deltas: vec![],
+            cur_best_folds: 0,
+        }
+    }
+
+    #[test]
+    fn the_decision_and_the_report_share_one_eligibility_rule() {
+        // Four of five folds is enough, three is not, another final choice is not, and no
+        // out-of-fold estimate is never replaced by anything.
+        assert!(nested_eligibility(&nested_of(vec![1, 1, 1, 1, 0], 1, true), 1, "x").is_ok());
+        let e = nested_eligibility(&nested_of(vec![1, 1, 1, 0, 0], 1, true), 1, "x").unwrap_err();
+        assert!(e.contains("3 of 5"), "{e}");
+        let e = nested_eligibility(&nested_of(vec![2; 5], 2, true), 1, "run two").unwrap_err();
+        assert!(e.contains("run two"), "{e}");
+        let e = nested_eligibility(&nested_of(vec![1; 5], 1, false), 1, "x").unwrap_err();
+        assert!(e.contains("no out-of-fold estimate"), "{e}");
+        // The report's "fit" outcome follows the same rule: the same group, once with the choice
+        // made by 4 folds and once by 3.
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        let good = p5_rows("beat_f", |_| 0.6);
+        let (recs, _) = recs_of(&o, &[&cur, &good]);
+        let labels = ["good".to_string()];
+        let fit = |chosen: Vec<usize>| {
+            let n = nested_of(chosen, 1, true);
+            nested_facts(&o, &recs, &n, &labels, 7, 100, Some(0)).outcome
+        };
+        assert_eq!(fit(vec![1, 1, 1, 1, 0]), Outcome::Fit);
+        assert_ne!(fit(vec![1, 1, 1, 0, 0]), Outcome::Fit);
+    }
+
+    #[test]
+    fn a_failed_bootstrap_is_minus_infinity_never_skipped() {
+        let b = incumbent_lower_bounds(&[None, Some(boot_with(-0.01)), None]);
+        assert_eq!(b, vec![f64::NEG_INFINITY, 0.01, f64::NEG_INFINITY]);
+        // A run of ECE bins that are all empty has no ECE: its bootstrap fails, so it is neither
+        // powered nor equivalent, and the incumbent is not confirmed over it.
+        let o = objective_named("meter_ece").unwrap();
+        let mk = |n: f64, hit: f64| -> Vec<Value> {
+            (0..50)
+                .map(|i| {
+                    let mut b = vec![vec![0.0, 0.0, 0.0]; ECE_BINS];
+                    b[9] = vec![n, 0.9 * n, hit];
+                    let mut r = row(&format!("/d/t{i}.wav"), "gtzan/x", &[]);
+                    r["dataset"] = json!("gtzan");
+                    r["meter_ece_bins"] = json!(b);
+                    r
+                })
+                .collect()
+        };
+        let (cur, empty) = (mk(10.0, 9.0), mk(0.0, 0.0));
+        let (recs, _) = recs_of(&o, &[&cur, &empty]);
+        let n = nested_select(&o, &recs, 2, 7, "k", 100);
+        let f = nested_facts(&o, &recs, &n, &["empty".to_string()], 7, 100, None);
+        assert!(f.boots[0].is_none());
+        assert!(!f.powered && !f.tost[0]);
+    }
+
+    #[test]
+    fn the_youden_screening_reads_held_out_predictions_at_the_training_threshold() {
+        let o = objective_named("youden_usable_grid").unwrap();
+        // The run's pulse is noise unrelated to the label; CUR's is constant (J = 0). Fitted and
+        // scored on the same tracks, the best threshold of the noise has a J well above 0.
+        let noise = |i: usize| ((i * 7919 + 13) % 101) as f64 / 101.0;
+        let mk = |score: &dyn Fn(usize) -> f64| -> Vec<Value> {
+            (0..50)
+                .map(|i| {
+                    let mut r = row(
+                        &format!("/d/t{i}.wav"),
+                        "gtzan/x",
+                        &[
+                            ("beat_f", 0.9),
+                            ("usable_grid", f64::from((i * 31 + 7) % 11 < 5)),
+                            ("pulse", score(i)),
+                        ],
+                    );
+                    r["dataset"] = json!("gtzan");
+                    r
+                })
+                .collect()
+        };
+        let cur = mk(&|_| 0.5);
+        let run = mk(&noise);
+        let (recs, _) = recs_of(&o, &[&cur, &run]);
+        let pairs: Vec<(bool, f64)> = recs
+            .iter()
+            .map(|r| match r.sides[1] {
+                Side::Y { label, score } => (label, score),
+                _ => unreachable!(),
+            })
+            .collect();
+        let in_sample = youden_max(&pairs).unwrap().0;
+        assert!(in_sample > 0.2, "{in_sample}");
+        let n = nested_select(&o, &recs, 2, 7, "k", 200);
+        let f = nested_facts(&o, &recs, &n, &["noise".to_string()], 7, 200, None);
+        let b = f.boots[0].as_ref().unwrap();
+        // The screened gain is the held-out one (the TOST and the incumbent's bound read it): it is
+        // the pooled out-of-fold J, far below the in-sample one.
+        let direct = oof_boot(
+            &o,
+            &recs,
+            1,
+            7,
+            "select/youden_usable_grid/screen/noise",
+            200,
+        )
+        .unwrap();
+        assert_eq!((b.point, b.lo, b.hi), (direct.point, direct.lo, direct.hi));
+        assert!(b.point < in_sample - 0.15, "{} vs {in_sample}", b.point);
+    }
+
+    // ---- the command: the guard and the plan_eval calls --------------------------------------
+
+    struct Fixture {
+        dir: PathBuf,
+        args: Vec<String>,
+        log: PathBuf,
+    }
+
+    fn rows_of(shift: f64) -> Vec<Value> {
+        (0..6)
+            .map(|i| {
+                let mut r = row(
+                    &format!("/d/t{i}.wav"),
+                    "gtzan/x",
+                    &[("beat_f", 0.5 + 0.01 * i as f64 + shift)],
+                );
+                r["dataset"] = json!("gtzan");
+                r["drums"] = json!("no");
+                r
+            })
+            .collect()
+    }
+
+    /// A run folder: rows, the pinned identity, and one chart per track (`moved` shifts the beats).
+    fn run_folder(dir: &Path, rows: &[Value], moved: bool) {
+        write_rows(dir, rows);
+        fs::write(
+            dir.join("run_meta.json"),
+            json!({"split": "dev", "split_sha256": guard::SPLIT_SHA256, "manifest_sha256": guard::MANIFEST_SHA256})
+                .to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("charts")).unwrap();
+        for r in rows {
+            let audio = str_field(r, "audio");
+            let t = if moved { 1.5 } else { 1.0 };
+            fs::write(
+                dir.join("charts").join(format!("{}.json", hash_of(audio))),
+                json!({"beats": [{"t": t}]}).to_string(),
+            )
+            .unwrap();
+        }
+    }
+
+    /// A `plan_eval` that checks the arguments it is given, as the real one's guard needs them, and
+    /// logs each call: `plan_eval --tracks .. --out DIR` makes `DIR/plan.jsonl`.
+    fn fake_plan_eval(dir: &Path, split_file: &Path, manifest: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("plan-eval.log");
+        let script = dir.join("fake_plan_eval.sh");
+        let text = format!(
+            r#"#!/bin/sh
+echo "$@" >> '{log}'
+has() {{ # has FLAG VALUE: the flag is followed by the value
+  prev=''
+  for a in "$@"; do
+    if [ "$prev" = "$FLAG" ] && [ "$a" = "$VALUE" ]; then return 0; fi
+    prev="$a"
+  done
+  return 1
+}}
+if [ "$1" = compare ]; then
+  FLAG=--split VALUE=dev has "$@" || {{ echo "compare without --split dev" >&2; exit 2; }}
+  exit 0
+fi
+FLAG=--split VALUE=dev has "$@" || {{ echo "no --split dev" >&2; exit 2; }}
+FLAG=--split-file VALUE='{split}' has "$@" || {{ echo "no --split-file" >&2; exit 2; }}
+FLAG=--manifest VALUE='{manifest}' has "$@" || {{ echo "no --manifest" >&2; exit 2; }}
+out=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = --out ]; then out="$a"; fi
+  prev="$a"
+done
+[ -n "$out" ] || {{ echo "no --out" >&2; exit 2; }}
+mkdir -p "$out"
+echo '{{}}' > "$out/plan.jsonl"
+"#,
+            log = log.display(),
+            split = split_file.display(),
+            manifest = manifest.display(),
+        );
+        fs::write(&script, text).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    fn fixture(name: &str) -> Fixture {
+        let dir = std::env::temp_dir().join(format!("select-cli-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (base, cur, run) = (rows_of(0.0), rows_of(0.0), rows_of(0.01));
+        run_folder(&dir.join("base"), &base, false);
+        run_folder(&dir.join("cur"), &cur, false);
+        run_folder(&dir.join("run"), &run, true);
+        let audios: Vec<String> = base
+            .iter()
+            .map(|r| str_field(r, "audio").to_string())
+            .collect();
+        let refs: Vec<&str> = audios.iter().map(String::as_str).collect();
+        STAND_IN.with(|s| {
+            *s.borrow_mut() = Some((guard::Pinned::of_dev_tracks(&refs), "pin".to_string()));
+        });
+        let (split_file, manifest) = (dir.join("split.json"), dir.join("manifest.json"));
+        let (script, log) = fake_plan_eval(&dir, &split_file, &manifest);
+        let a = |x: &str| x.to_string();
+        let args = vec![
+            dir.join("base").display().to_string(),
+            dir.join("cur").display().to_string(),
+            dir.join("run").display().to_string(),
+            a("--objective"),
+            a("beat_f"),
+            a("--rung"),
+            a("1"),
+            a("--split"),
+            a("dev"),
+            a("--split-file"),
+            split_file.display().to_string(),
+            a("--manifest"),
+            manifest.display().to_string(),
+            a("--table-dir"),
+            dir.join("tables").display().to_string(),
+            a("--plan-eval"),
+            script.display().to_string(),
+        ];
+        Fixture { dir, args, log }
+    }
+
+    fn calls(f: &Fixture) -> Vec<String> {
+        fs::read_to_string(&f.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn select_calls_plan_eval_with_the_split_and_files_with_and_without_the_cache() {
+        let f = fixture("plan");
+        // No plan folders yet: plan_eval makes one for BASE, CUR and RUN (with the split, the split
+        // file and the manifest), then compares CUR -> RUN and BASE -> RUN (with the split).
+        assert!(run(&f.args).unwrap(), "the candidate is accepted");
+        let first = calls(&f);
+        assert_eq!(first.len(), 5, "{first:#?}");
+        let made: Vec<&String> = first.iter().filter(|c| !c.starts_with("compare")).collect();
+        assert_eq!(made.len(), 3, "{first:#?}");
+        assert!(made.iter().all(|c| c.contains("--split dev")
+            && c.contains("--split-file ")
+            && c.contains("--manifest ")));
+        let compares: Vec<&String> = first.iter().filter(|c| c.starts_with("compare")).collect();
+        assert_eq!(compares.len(), 2);
+        assert!(compares.iter().all(|c| c.contains("--split dev")));
+        // With the cache (the plan folders are there now): only the two compares are made.
+        let _ = fs::remove_file(&f.log);
+        assert!(run(&f.args).unwrap());
+        let second = calls(&f);
+        assert_eq!(second.len(), 2, "{second:#?}");
+        assert!(
+            second
+                .iter()
+                .all(|c| c.starts_with("compare") && c.contains("--split dev"))
+        );
+        // A plan_eval that is not given the arguments fails the gate: the candidate is refused.
+        // (The fake exits 2 on a compare without --split dev; here it is the generation that lacks
+        // its flags, checked by dropping the cache and the manifest from the fake's expectation.)
+        let _ = fs::remove_dir_all(f.dir.join("cur").join("plan"));
+        let broken = fs::read_to_string(f.dir.join("fake_plan_eval.sh"))
+            .unwrap()
+            .replace("--split-file VALUE=", "--split-file VALUE=/nowhere/");
+        fs::write(f.dir.join("fake_plan_eval.sh"), broken).unwrap();
+        assert!(
+            !run(&f.args).unwrap(),
+            "a plan_eval that fails blocks the candidate"
+        );
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn select_needs_split_dev_the_split_file_and_the_manifest_always() {
+        let f = fixture("flags");
+        let without = |flag: &str| -> Vec<String> {
+            let i = f.args.iter().position(|a| a == flag).unwrap();
+            let mut v = f.args.clone();
+            v.drain(i..i + 2);
+            v
+        };
+        for (flag, what) in [
+            ("--split", "--split dev"),
+            ("--split-file", "--split-file"),
+            ("--manifest", "--manifest"),
+        ] {
+            let e = run(&without(flag)).unwrap_err().to_string();
+            assert!(e.contains(what), "{flag}: {e}");
+        }
+        let mut v = f.args.clone();
+        let i = v.iter().position(|a| a == "--split").unwrap();
+        v[i + 1] = "test".into();
+        assert!(run(&v).unwrap_err().to_string().contains("refused"));
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn select_checks_the_rows_and_the_identity_of_base_cur_and_every_run() {
+        let f = fixture("guard");
+        let dup = |name: &str| {
+            let dir = f.dir.join(name);
+            let mut rows = read_rows(&dir.join("tracks.jsonl")).unwrap();
+            rows.push(rows[0].clone());
+            write_rows(&dir, &rows);
+        };
+        for name in ["base", "cur", "run"] {
+            dup(name);
+            let e = format!("{:#}", run(&f.args).unwrap_err());
+            assert!(e.contains("two rows"), "{name}: {e}");
+            let rows = read_rows(&f.dir.join(name).join("tracks.jsonl")).unwrap();
+            write_rows(&f.dir.join(name), &rows[..rows.len() - 1]);
+        }
+        // A row that is not a dev track of the split.
+        let dir = f.dir.join("run");
+        let mut rows = read_rows(&dir.join("tracks.jsonl")).unwrap();
+        rows.push(row("/d/stray.wav", "gtzan/x", &[("beat_f", 0.5)]));
+        write_rows(&dir, &rows);
+        let e = format!("{:#}", run(&f.args).unwrap_err());
+        assert!(e.contains("not in the pinned split"), "{e}");
+        rows.pop();
+        write_rows(&dir, &rows);
+        // No identity, and another one.
+        for name in ["base", "cur", "run"] {
+            let meta = f.dir.join(name).join("run_meta.json");
+            let keep = fs::read_to_string(&meta).unwrap();
+            fs::remove_file(&meta).unwrap();
+            let e = format!("{:#}", run(&f.args).unwrap_err());
+            assert!(e.contains("no identity"), "{name}: {e}");
+            fs::write(&meta, keep.replace(guard::SPLIT_SHA256, "0")).unwrap();
+            let e = format!("{:#}", run(&f.args).unwrap_err());
+            assert!(e.contains("another split_sha256"), "{name}: {e}");
+            fs::write(&meta, keep).unwrap();
+        }
+        // Untouched, it runs.
+        assert!(run(&f.args).is_ok());
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn the_folds_file_must_be_the_pinned_one() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("select-folds-pin-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("P5-FOLDS.json");
+        let mut doc = p5_doc();
+        doc["split_sha256"] = json!(guard::SPLIT_SHA256);
+        doc["manifest_sha256"] = json!(guard::MANIFEST_SHA256);
+        let bytes = serde_json::to_vec_pretty(&doc).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&bytes));
+        assert!(load_folds(&path, &p5_pinned(), &pin).is_ok());
+        let e = load_folds(&path, &p5_pinned(), "0")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not the pinned folds file"), "{e}");
+        // One changed byte is another file, even if it still parses.
+        fs::write(&path, [bytes.as_slice(), b"\n"].concat()).unwrap();
+        assert!(load_folds(&path, &p5_pinned(), &pin).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

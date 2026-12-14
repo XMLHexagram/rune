@@ -8,9 +8,11 @@
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
 //!                       [--out FILE] [--no-charts] [--pool]
-//! eval select BASE CUR RUN... --objective NAME [...] [--folds P5-FOLDS.json --split-file FILE]
-//!                       # the stage P decision rule, and with --folds the nested selection of
-//!                       # Phase 5 on the committed outer folds, see support/select.rs
+//! eval select BASE CUR RUN... --objective NAME [...] --split dev --split-file FILE --manifest FILE
+//!                       [--folds P5-FOLDS.json]
+//!                       # the stage P decision rule (the three guard flags are always needed), and
+//!                       # with --folds the nested selection of Phase 5 on the committed outer
+//!                       # folds (the file must hash to select::FOLDS_SHA256), see support/select.rs
 //! eval make-folds --split-file S --manifest M --corpus DIR --out P5-FOLDS.json [--seed N]
 //!                       # the generator of the committed outer folds (dev only, corpus left out)
 //! ```
