@@ -45,10 +45,53 @@ live output on normal audio, so the row stays `none (no truth: silence)`.
 
 ## E-trace
 
-Pending 5b (design 3.4): the code trace for each display candidate: `LEVEL_RANK`, `LEVEL_MEMORY`,
-`INTENSITY_ENERGY_FLOOR`, `INTENSITY_ENERGY_SPAN`, `NOTE_MIN_STRENGTH`, `BAND_ATTACK`, `BAND_RELEASE`,
-`AUDIBLE_FULL`, `director.cadence.below`, `director.cadence.above`, and the inline `onset event
-strength` and `section accent strength`.
+The criterion of design 3.4: every consumer of the value only shapes something already decided (an easing or decay, a display floor or range, a mapping from a measured level to a visual pace or intensity). It fails when a consumer decides whether, or when, an onset, hit, note, impact, silence, beat, lock or section is emitted, or sets the song time used for lookups.
+
+How the trace was made. For each value: every use in `src/` (by name), the field it ends in (`MusicValues` or a chart event), every source of `src/bind/sources.rs` that reads the field, every `[[bind]]` of `runtime.toml` and of the 11 shipped `scene.toml` files that reads such a source (with its `how` and `when`), and every comparison a shipped scene's Rust state makes on the input the bind feeds. A consumer that is a scene's own visual choice (a mood, a pose, a pace, a size) is a consumer that "shapes"; the event sets of the criterion are the ones `Signals` and `Chart` emit. Open to a scene a user writes: an event source can always be read with a `when.strength`, and a `level` source can be compared in a scene's code; the trace covers the shipped files, and the owner's hand test (O3) covers the look. Result: 11 rows pass, 1 fails (`AUDIBLE_FULL`).
+
+| row | value | consumers | what they decide | verdict |
+|---|---|---|---|---|
+| `LEVEL_RANK` | 0.5 | `section_level` (`chart.rs:81`) → `Signals::level` (`signals.rs:663`, `m.level` at 513) and `SongSection.level` (`chart.rs:728`) → `Decider::tier_at` (`bind/runtime.rs:710`; `director.rs:503`, `looks.rs:218`, `plan.rs:183`), `last_chance` (`chart.rs:102`), the `level` source (`bind/sources.rs:229`) | the tier (quiet, normal, high) of a section: how often the director cuts, which shot sizes and looks are wanted. Which section gets a promised shot or look. The scenes' `level` input (a mood in `paperclip.rs:734`). It emits no onset, hit, note, impact, silence, beat, lock or section, and sets no song time | passes: shapes the director's own scheduling and the look |
+| `LEVEL_MEMORY` | 180 s | `Signals::level` (`signals.rs:667`), the forgetting of the heard-level histogram that gives the live `rank` | only the live `rank`, so only `level` above. `drive` and the hit, note and impact gates do not read the histogram (`drive` is made in `follow_energy`, `signals.rs:626`) | passes |
+| `INTENSITY_ENERGY_FLOOR` | 0.6 | `follow_energy` (`signals.rs:647-651`), without a chart only; the `intensity` source (`bind/sources.rs:218`) and the input `intensity` (`inputs.rs:208`) | `self.intensity`, eased by `INTENSITY_SMOOTH`: 10 of the 11 shipped scenes bind it with `follow` to their `energy` input (a scale of motion and light), `course.amount` follows it (`runtime.toml:147`). `drive`, which gates the impacts (`signals.rs:793`), reads the loudness, not `intensity`. `endless_subway/sim.rs:177` calls the live grid `silent` where the input is 0.01 or less, and only to choose the strength of the beats it still makes (0.5, 0.3, 0.35); the beats are made in either case | passes |
+| `INTENSITY_ENERGY_SPAN` | 1.0 | as `INTENSITY_ENERGY_FLOOR` | as `INTENSITY_ENERGY_FLOOR` | passes |
+| `NOTE_MIN_STRENGTH` | 0.4 | `Signals::notes` (`signals.rs:752`): the lower clamp of the strength of a live note; `self.note` (`signals.rs:759`), the `notes` and `note` sources (`bind/sources.rs:320,327`) | the strength of a note. The note comes before the clamp: the rise against `NOTE_RISE` (`signals.rs:748`) and the gap `NOTE_GAP` decide it. The two scenes that bind `notes` (`bellamy`, `emoji-tunnel`) give no `when.strength`, so every note counts and its strength only scales the effect | passes (a scene that sets `when.strength` of `notes` at 0.4 or less would be a consumer that filters) |
+| `BAND_ATTACK` | 0.03 s | `follow_bands` (`signals.rs:768-778`), the displayed `band_low`, `band_mid`, `band_high` (`m.band_*` at 519-521) and `follow_flow` (`signals.rs:608-611`, `m.flow` at 524) | the easing of the bands and of `flow`. `notes` read the raw `m.mids` (`signals.rs:743`), `impacts` the raw `m.low` or `rhythm.kick` (`signals.rs:785-787`), so no event reads the smoothed bands. The shipped scenes bind the bands with `follow` only; no scene binds `flow` | passes |
+| `BAND_RELEASE` | 0.2 s | as `BAND_ATTACK` | as `BAND_ATTACK` | passes |
+| `AUDIBLE_FULL` | 0.25 | `audible` (`bind/sources.rs:25`) → the `audible` input of `armillary`, `crt-wall`, `emoji-tunnel`, `growth`, `neon-street`, `paperclip` and `torii-sea` | `heard = audible > 0.3` (`armillary.rs:756`, `crt_wall.rs:758`, `emoji_tunnel.rs:782`, `neon_street.rs:729`): a discrete move or a beat step is made only while it holds. So the value decides at which loudness the scenes treat the music as silent | fails: it decides silence, so the row is `none (no truth: silence)` |
+| `director.cadence.below` | 0.35 | `Decider::tier_at` (`bind/runtime.rs:710`) → `tier` (`runtime.rs:700`) | the tier: `seconds`, `sizes`, `suits` (class E rows of this file) | passes: the cut interval and the look are the director's own scheduling; the tier emits none of the events of the criterion |
+| `director.cadence.above` | 0.71 | as `below` | as `below` | passes |
+| `onset event strength` | clamp(0.05, 1.0) | `Chart::events_in` (`chart.rs:1019`): used by `endless_subway/sim.rs:116`, `pixel_city/schedule.rs:128`, `aquarium/mod.rs:394` | the strength of a low, mid or high event, never whether it is there or when. All three scenes lift an onset to 0.1 or more (`sim.rs:158`, `schedule.rs:153`, `aquarium/mod.rs:252`), and the one filter on it (`sim.rs:142`, a snare under 0.25 is dropped) lies above the floor. So no value of the floor in [0, 0.1] reaches a decision | passes |
+| `section accent strength` | clamp(0.5, 1.0) | `Chart::events_in` (`chart.rs:1032`), the accent events of the three scenes above | the strength of a section start's accent. No shipped scene filters an accent by its strength (`.max(0.1)` or `clamp(0.1, 1.0)` only). The section itself is emitted by the chart, not by this clamp | passes |
+
+The cadence rows `seconds`, `gap` and `lead` of the same file are already class E (Phase 4); the two thresholds here are the ones that choose the tier they apply to.
+
+The invariance replay. The six live-path values (`BAND_ATTACK`, `BAND_RELEASE`, `INTENSITY_ENERGY_FLOOR`, `INTENSITY_ENERGY_SPAN`, `NOTE_MIN_STRENGTH`, `LEVEL_MEMORY`) were set together to half and to twice their value in a scratch tree of the 5b head, and `live_eval run` (16 tracks, 8 settings: 44.1 and 48 kHz, 20, 30 and 60 fps, a backlog and an empty-frame pattern; the digest has the `hits` and `notes` counts and the energy of every frame, so it moves if any hit or note changes its count or its frame) was compared with the run at the unchanged values: **128 rows, 0 differ, for half and for twice**. The replay has no chart, so it covers the live branches only. `LEVEL_RANK`, `director.cadence.below` and `above`, `onset event strength` and `section accent strength` are read on the chart side (the director, `events_in`) and have no replay in `live_eval`; their trace above rests on the code and the shipped scenes. `AUDIBLE_FULL` was not replayed: it fails the trace.
+
+
+## Residual
+
+Phase 5b rewrites every row that no data and no trace can move as `none (<reason>)`: its destination in `P5_MIGRATION` is `keep-none(<reason>)`, and the class cell of `PARAMS.md` says the same reason. The note of each row says which data, or which decision, would lift it, and the table below groups the rows by reason. Rows still `keep-none("pending")` are the class D candidates of 5c and 5d (and the rows of the other crate's `Dc` list), which wait for their sweeps.
+
+| reason | rows | what would lift them |
+|---|---|---|
+| no truth: silence | 4: `SILENT_SPAN`, `SILENT_LOUDNESS`, `AUDIBLE_FULL`, `SILENT_POWER` | Lifted by licensed audio with annotated silent spans and fades, so that a silence decision could be scored. |
+| no truth: lift/energy | 8: `CUE_LIFT`, `director.burst.lift`, `IMPACT_LEVEL`, `IMPACT_DRIVE`, `IMPACT_GAP`, `LEVEL_BINS`, `ENERGY_SHORT_SECONDS`, `ENERGY_LONG_SECONDS` | Lifted by annotations of energy lifts and section energy, to score what the value decides. |
+| no truth: clock control | 4: `TEMPO_STEP`, `TEMPO_EXACT`, `CLOCK_ARRIVED`, `CLOCK_PULL` | Lifted by recorded play sessions with a known song position, to score the played clock against. |
+| no truth: live feel | 3: `FEEL_WINDOW`, `FEEL_RATE`, `FEEL_EVERY` | Lifted by a truth for the live modulation feel (a rate annotated per passage). |
+| no truth: live onsets | 13: `LIVE_HIT_MIN`, `FFT_SIZE`, `scene/audio.rs::BANDS`, `HOPS_PER_SECOND`, `WINDOW_SECONDS`, `FLUX_LAG`, `rhythm.rs::BANDS`, `COMPRESSION`, `FLUX_FLOOR`, `FLUX_AVERAGE_SECONDS`, `ONSET_DECAY_SECONDS`, `PEAK_DECAY_SECONDS`, `MIN_PEAK` | Lifted by onset annotations scored through `live_eval`, the live path. |
+| no truth: lead stream | 1: `CHART_HIT_MIN` | Lifted by annotations of which stream leads each passage, so that a lead decision could be scored. |
+| no truth: lock | 2: `LOCK_BEATS`, `LOCK_SMOOTH` | Lifted only by a valid per-frame lock target, which does not exist in chart mode (`raw` is true on any beat grid). |
+| diagnosed, not tuned: feel to tempo (O9) | 3: `TEMPO_FEEL_SLOW`, `TEMPO_FEEL_FAST`, `feel to tempo, 3 Hz and 7 Hz` | P5 reports only the incumbent's out-of-fold error on dev; the four parameters of the map are collinear and the `plan_eval` tempo gates block a fit. |
+| masked in production: trusted_rhythm | 26: `PULSE_CONFIDENCE`, `HISTORY_SECONDS`, `TEMPO_WINDOW_SECONDS`, `TEMPO_MIN_SECONDS`, `TEMPO_EVERY`, `MIN_BPM`, `MAX_BPM`, `PRIOR_BPM`, `MULTIPLES`, `SAME_TEMPO`, `KEEP_SHARE`, `RIVAL_ESTIMATES`, `TEMPO_FOLLOW`, `COMB_BEATS`, `COMB_DECAY`, `LOCK_GAIN`, `RATE_GAIN`, `MAX_RATE_CHANGE`, `MAX_RATE_DRIFT`, `DRIFT_LEAK_SECONDS`, `PHASE_REACH`, `RIVAL_PHASE`, `RIVAL_PHASE_SECONDS`, `CONFIDENCE_SECONDS`, `UNSURE`, `UNLOCK_SECONDS` | Lifted when production stops replacing the live rhythm by `trusted_rhythm`; until then it feeds nothing a scene sees. |
+
+Total: 64 rows.
+
+`AUDIBLE_FULL` is a display candidate that fails the trace of `#e-trace`: `audible` is the gate of the scenes' discrete moves (`heard = audible > 0.3` in `armillary.rs`, `crt_wall.rs`, `emoji_tunnel.rs` and `neon_street.rs`), so the value decides at which loudness the scenes treat the music as silent.
+
+`HISTORY_SECONDS` could not be kept as structural (`history_seconds_is_not_structural_a_period_over_125_hops_reads_a_longer_history_differently` in `rhythm.rs`: a longer history reads a slow period differently), so it is a masked row, like the tempo rows around it: it feeds only `bpm`, `beat` and `confidence`.
+
+`SILENT_POWER` could not be kept as a guard: it changes the energy of fade-ins, which the live path uses (`silent_power_decides_the_energy_at_a_fade_in`, the paragraph under `#guards`).
 
 ## Audit
 

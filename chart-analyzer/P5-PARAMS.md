@@ -48,9 +48,42 @@ and consumer test `hcdf_silence_guard_bounds` stays as a record of the two ends.
 
 ## E-trace
 
-Pending 5b (design 3.4): the code trace that shows every consumer of a value only shapes something
-already decided. Candidates: `percussive_sigma`, `bright_low_percentile`, `bright_high_percentile`,
-`bright_sound`.
+The criterion of design 3.4: every consumer of the value only shapes something already decided (an easing or decay, a display floor or range, a mapping from a measured level to a visual pace or intensity). It fails when a consumer decides whether, or when, an onset, hit, note, impact, silence, beat, lock or section is emitted, or sets the song time used for lookups.
+
+How the trace was made. For each field: every read of it in `src/` of `chart-analyzer`, `visualizer`, `database` and `hub`; the curve or number it ends in; and every reader of that curve in the analysis (`bundle.rs`, `back.rs`) and in the player (`chart.rs`, `scene/inputs.rs`, the sources of `bind/sources.rs`, the 11 shipped `scene.toml` files and `runtime.toml`). Result: 4 rows pass, none fails. The four fields feed two curves only, `curves.percussive` and `curves.brightness`:
+
+- `curves.percussive` is made by `percussive_curve` (`back.rs:568-584`), written at `back.rs:786` and `bundle.rs:393`; the player reads it as `ChartState.percussive` (`visualizer/src/chart.rs:1074`) and `MusicValues.percussive` (`scene/inputs.rs:383`). No source of `bind/sources.rs`, no bind of `runtime.toml` and no shipped scene binds `percussive`.
+- `curves.brightness` is made by `brightness_curve` (`back.rs:587-606`), written at `back.rs:785`; besides the curve itself only `section_stats` reads it (`bundle.rs:273`, `avg_brightness`), and nothing reads `avg_brightness` (`visualizer/src/chart.rs` and `scene/inputs.rs` only clear or truncate `section_stats`). The player reads the curve as `ChartState.brightness` (`visualizer/src/chart.rs:1073`) and `MusicValues.brightness` (`scene/inputs.rs:382`). No shipped scene or `runtime.toml` bind reads `brightness`.
+
+Neither curve is an input of the beat, tempo, meter, section, stream, lead or loudness code: `back.rs` builds them after those results are fixed, from `f.energy_p`, `f.energy_h`, `f.cent` and `r.loud01`.
+
+| row | value | consumers | what they decide | verdict |
+|---|---|---|---|---|
+| `Params::percussive_sigma` | 0.1 s | `percussive_curve` (`back.rs:570`), the smoothing of `energy_p` and `energy_h` before their share is taken | the shape of `curves.percussive` only (a share of the sound, 0 to 1). Not read by the analysis and not bound by a shipped scene | passes |
+| `Params::bright_low_percentile` | 5 | `brightness_curve` (`back.rs:599`), the low end of the centroid range | the scale of `curves.brightness` and the `avg_brightness` of each section (read by nothing) | passes |
+| `Params::bright_high_percentile` | 95 | `brightness_curve` (`back.rs:600`), the high end of the same range | as `bright_low_percentile` | passes |
+| `Params::bright_sound` | 0.1 | `brightness_curve` (`back.rs:592`): the frames whose loudness is above it make the range | which frames set the range of `curves.brightness`, not whether a sound or a silence is emitted: the curve has a value in every frame whether it set the range or not | passes |
+
+The invariance replay. Each field was swept to half and twice its value (`percussive_sigma` 0.05 and 0.2, `bright_low_percentile` 2.5 and 10, `bright_high_percentile` 90 and 97.5, `bright_sound` 0.05 and 0.2) on the 838 dev tracks with `eval --sweep --charts-in-run`, and every chart was compared with the chart of the default run after taking out `analysis_seconds` and the curve the field feeds (`curves.percussive`, or `curves.brightness`): **838 of 838 charts are identical in every other field (beats, tempo, meter, sections, streams, lead, the other curves), for all eight runs**. The curve itself changed in 838 charts for every run but `bright_sound` (771 at 0.05, 828 at 0.2), so the values do reach the curves and nothing else.
+
+
+## Residual
+
+Phase 5b rewrites every row that no data and no trace can move as `none (<reason>)`: its destination in `P5_MIGRATION` is `keep-none(<reason>)`, and the class cell of `PARAMS.md` says the same reason. The note of each row says which data, or which decision, would lift it, and the table below groups the rows by reason. Rows still `keep-none("pending")` are the class D candidates of 5c and 5d (and the rows of the other crate's `Dc` list), which wait for their sweeps.
+
+| reason | rows | what would lift them |
+|---|---|---|
+| no truth: beat strength | 1: `Params::strength_full` | A truth for how strong each beat is (annotated beat accents) would lift it; it also fails the display trace, because `ChartEvent::beat_is_silent` thresholds the strength at 0.02. |
+| no truth: lead stream | 12: `Params::busy_sigma`, `Params::busy_percentile`, `Params::busy_ceiling`, `Params::share_sigma`, `Params::share_power`, `Params::share_base`, `Params::lead_sound`, `Params::min_salience`, `Params::min_lead`, `Params::lead_step`, `Params::takeover_ratio`, `Params::takeover_steps` | Lifted by annotations of which stream leads each passage, so that a lead decision could be scored. |
+| no truth: silence | 5: `Params::loud_top_percentile`, `Params::loud_floor_percentile`, `Params::loud_range_db`, `Params::silence`, `HCDF silence guard` | Lifted by licensed audio with annotated silent spans and fades, so that a silence decision could be scored. |
+| no truth: drum onsets | 8: `Params::odf_sigma`, `Params::scale_percentile`, `Params::odf_ceiling`, `Params::pick_gaps`, `Params::pick_delta`, `Params::pick_average`, `Params::pick_floor`, `pick minimum average window` | Lifted by licensed drum-onset annotations (the O4 data), which would also allow a class D sweep. |
+| no truth: sections | 16: `Params::loud_weight`, `Params::compare_seconds`, `Params::min_kernel`, `Params::section_seconds`, `Params::min_section_units`, `Params::section_threshold`, `Params::seconds_per_section`, `Params::snap_confidence`, `Params::half_second`, `Params::same_section`, `Params::phrase_unit`, `Params::phrase_kernel`, `Params::phrase_radius`, `Params::phrase_threshold`, `Params::phrase_min_loudness`, `section smoothing` | Lifted by licensed structure annotations (the O4 data) for the section groups. |
+
+Total: 42 rows.
+
+`strength_full` also fails the display trace of `#e-trace`: `visualizer/src/chart.rs:493-494` (`ChartEvent::beat_is_silent`, `< 0.02`) thresholds `Beat.strength` in `Aquarium` and `Endless Subway`, so the value decides whether a beat is dropped.
+
+`HCDF silence guard` is the guard that `#guards` could not keep: its perturbation run changes charts, so it stays residual (the subsection of `#guards`).
 
 ## Front sensitivity
 
