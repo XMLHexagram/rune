@@ -19,6 +19,7 @@ mod director;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod inputs;
+mod live;
 mod lens;
 mod looks;
 mod manifest;
@@ -36,6 +37,7 @@ pub(crate) use decider::{Decider, LabRow};
 pub use director::{DirectorView, Tier};
 pub(crate) use inputs::Levels;
 pub use inputs::MusicValues;
+pub use live::{LiveFrame, LiveReplay};
 use inputs::{EventCounter, WallClock};
 pub use lens::LensView;
 pub use looks::LooksView;
