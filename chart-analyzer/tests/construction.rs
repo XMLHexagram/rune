@@ -113,13 +113,16 @@ fn the_compat_extractor_runs_no_second_coarse_stft() {
     assert_eq!(counts(), one_front(0));
 }
 
+/// An entry point of the library by name, as a closure that runs it.
+type Entry<'a> = (&'a str, Box<dyn Fn() + 'a>);
+
 /// Every PCM entry point: 0 decodes, one front end, its two STFTs and one HPSS, nothing else.
 #[test]
 fn every_pcm_entry_point_makes_one_front_and_no_decode() {
     let x = tone(3);
     let p = Params::default();
     let prior = chart_analyzer::SemanticPrior::default();
-    let entries: Vec<(&str, Box<dyn Fn() + '_>)> = vec![
+    let entries: Vec<Entry<'_>> = vec![
         ("analyze", Box::new(|| drop(analyze(&x)))),
         ("analyze_bundle", Box::new(|| drop(analyze_bundle(&x)))),
         ("analyze_diag", Box::new(|| drop(analyze_diag(&x)))),
@@ -170,7 +173,7 @@ fn every_file_entry_point_is_one_decode_and_one_front() {
     let path = wav_file("files", 3);
     let (fsio, no, p) = (FsIo::new(), AtomicBool::new(false), Params::default());
     let prior = chart_analyzer::SemanticPrior::default();
-    let entries: Vec<(&str, Box<dyn Fn() + '_>)> = vec![
+    let entries: Vec<Entry<'_>> = vec![
         (
             "analyze_file",
             Box::new(|| drop(analyze_file(&fsio, &path, &no).unwrap())),
