@@ -657,21 +657,23 @@ const P5_MIGRATION: [Migration; 122] = [
     pending("Params::takeover_ratio", "1.3"),
     pending("Params::takeover_steps", "4"),
     pending("Params::lead_sound", "0.1"),
-    pending("tempo lag window", "4 beats of the slowest tempo"),
+    pending("tempo lag window", "4 beats of the slowest tempo").at("tempo.rs:`window_acfs`"),
     pending(
         "multiple search half-width",
         "int(0.5 (m - 1)) frames for the multiple m",
-    ),
-    pending("clarity peak half-width", "+-2 frames = 20 ms"),
-    pending("beat tail", "the last 2 periods"),
-    pending("spectral flux lag", "2 frames back"),
-    pending("section smoothing", "uniform filter of 2 units"),
-    pending("novelty taper", "Gaussian, sigma 0.5 of the half-width"),
-    pending("pick minimum average window", "3 frames"),
+    )
+    .at("tempo.rs:`tempo_scores`"),
+    pending("clarity peak half-width", "+-2 frames = 20 ms").at("tempo.rs:`tempo`"),
+    pending("beat tail", "the last 2 periods").at("tempo.rs:`dp_beats`"),
+    pending("spectral flux lag", "2 frames back").at("front.rs:`push_spectral_flux`"),
+    pending("section smoothing", "uniform filter of 2 units").at("sections.rs:`smooth`"),
+    pending("novelty taper", "Gaussian, sigma 0.5 of the half-width").at("sections.rs:`novelty`"),
+    pending("pick minimum average window", "3 frames").at("streams.rs:`pick`"),
     pending(
         "HCDF silence guard",
         "ζ = 0` where the L1 norm of the chroma is below `EPS32",
-    ),
+    )
+    .at("operators.rs:`tonal_centroid`"),
 ];
 
 /// The rows of the other crate: with these, 224 stable IDs in all.

@@ -167,11 +167,19 @@ const FROZEN_NONE: &[(&str, &str)] = &[
     (r#"SILENT_POWER"#, r#"1e-7"#),
 ];
 
-/// The inline literals of class `none` at `a86fe6351` (names only; their values are not checked).
+/// The inline literals of class `none` at `a86fe6351` (names only; the values are below).
 const FROZEN_NONE_INLINE: &[&str] = &[
     "onset event strength",
     "section accent strength",
     "feel to tempo, 3 Hz and 7 Hz",
+];
+
+/// The value cells of those three rows at `a86fe6351`, in the order of [`FROZEN_NONE_INLINE`]. The
+/// migration table is held to them, so a row cannot be dropped or reworded with nothing to check.
+const FROZEN_NONE_INLINE_VALUES: &[&str] = &[
+    "clamp(0.05, 1.0)",
+    "clamp(0.5, 1.0)",
+    "(feel - 3) / 4, clamped to 0..1",
 ];
 
 fn read(path: &str) -> String {
@@ -180,7 +188,7 @@ fn read(path: &str) -> String {
 }
 
 /// Where each stable ID of the frozen `none` rows goes (Phase 5, design section 3.6): the 99 named
-/// rows and the 3 inline ones (the inline rows have no value to check). At Phase 5a every ID stays
+/// rows and the 3 inline ones (the inline rows have their frozen value and function). At Phase 5a every ID stays
 /// `none` for now (`pending`). The frozen lists above are history and are never edited.
 /// `chart-analyzer/tests/p5_ledger/mod.rs` has the checks.
 const P5_MIGRATION: [Migration; 102] = [
@@ -292,10 +300,30 @@ const P5_MIGRATION: [Migration; 102] = [
     pending("ENERGY_SHORT_SECONDS", "1.0"),
     pending("ENERGY_LONG_SECONDS", "20.0"),
     pending("SILENT_POWER", "1e-7"),
-    pending("onset event strength", ""),
-    pending("section accent strength", ""),
-    pending("feel to tempo, 3 Hz and 7 Hz", ""),
+    // The inline rows: their frozen value, and the function their literal is written in.
+    pending("onset event strength", "clamp(0.05, 1.0)").at("chart.rs:`events_in`"),
+    pending("section accent strength", "clamp(0.5, 1.0)").at("chart.rs:`events_in`"),
+    pending(
+        "feel to tempo, 3 Hz and 7 Hz",
+        "(feel - 3) / 4, clamped to 0..1",
+    )
+    .at("scene/signals.rs:`tempo_from_feel`"),
 ];
+
+#[test]
+fn the_frozen_inline_values_go_with_the_frozen_inline_names() {
+    assert_eq!(FROZEN_NONE_INLINE.len(), FROZEN_NONE_INLINE_VALUES.len());
+    assert!(FROZEN_NONE_INLINE_VALUES.iter().all(|v| !v.is_empty()));
+    // Each is the value cell of its row today (none moves at 5a).
+    let md = read("PARAMS.md");
+    for (name, value) in FROZEN_NONE_INLINE.iter().zip(FROZEN_NONE_INLINE_VALUES) {
+        let row = table_rows(&md)
+            .into_iter()
+            .find(|r| r.name == *name)
+            .expect("the row");
+        assert_eq!(row.value, *value, "{name}");
+    }
+}
 
 /// The rows of the analyzer: with these, 224 stable IDs in all.
 const ANALYZER_IDS: usize = 122;
@@ -308,7 +336,8 @@ fn frozen_pairs() -> Vec<(String, String)> {
         .chain(
             FROZEN_NONE_INLINE
                 .iter()
-                .map(|&n| (n.to_string(), String::new())),
+                .zip(FROZEN_NONE_INLINE_VALUES)
+                .map(|(&n, &v)| (n.to_string(), v.to_string())),
         )
         .collect()
 }

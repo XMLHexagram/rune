@@ -15,10 +15,15 @@
 //! 5. the evidence resolves: a named test is a real `#[test] fn` in code (not a comment) whose
 //!    body names the symbol (for an inline row: its function or underlying constant, and the
 //!    `file:line` cell holds); an anchor is a heading whose section is not empty;
-//! 6. an inline `file:line` cell holds its value ([`inline_cell_holds`]);
+//! 6. an inline `file:line` cell holds its value ([`inline_cell_holds`]): comments hold no
+//!    literal, numbers have their sign and exponent, and a cell that shows `:<digits>` it cannot
+//!    parse (`a.rs:4-5`) is an error;
 //! 7. only a row whose file cell is `compat_v1.rs` (or `compat_v1/...`) is refused, so a class
 //!    label or a test name may say `compat_v1` ([`compat_v1_file_rows`]);
-//! 8. `none (<reason>)` is a class only for an ID whose destination is `keep-none` with that
+//! 8. every entry has the value it is held to (never empty), and an inline entry has its original
+//!    function ([`Migration::at`]): while the row lives that function holds the value, and a
+//!    deleted inline row's literal must be gone from it;
+//! 9. `none (<reason>)` is a class only for an ID whose destination is `keep-none` with that
 //!    reason, and a bare `C` is refused for an ID that migrates to a `C (...)` label
 //!    ([`is_class_for`]).
 
@@ -52,6 +57,17 @@ pub struct Migration {
     pub value: &'static str,
     /// `pending`, or `;`-separated `test:NAME`, `anchor:FILE#slug`, `commit:HASH`, `doc:PATH:LINE`.
     pub evidence: &'static str,
+    /// An inline row's original function, as the `where` cell writes it: ``file.rs:`name` ``
+    /// (`""` for a named ID). It is where the value is looked for while the row lives, and where
+    /// its literal must be gone once the row is deleted.
+    pub place: &'static str,
+}
+
+impl Migration {
+    /// This entry, with the function an inline row's literal lives in.
+    pub const fn at(self, place: &'static str) -> Migration {
+        Migration { place, ..self }
+    }
 }
 
 pub const PENDING: &str = "pending";
@@ -62,6 +78,7 @@ pub const fn pending(id: &'static str, value: &'static str) -> Migration {
         dest: Dest::KeepNone(PENDING),
         value,
         evidence: PENDING,
+        place: "",
     }
 }
 
@@ -76,6 +93,7 @@ pub const fn keep_none(
         dest: Dest::KeepNone(reason),
         value,
         evidence,
+        place: "",
     }
 }
 
@@ -90,6 +108,7 @@ pub const fn class(
         dest: Dest::Class(label),
         value,
         evidence,
+        place: "",
     }
 }
 
@@ -99,6 +118,7 @@ pub const fn delete(id: &'static str, value: &'static str, evidence: &'static st
         dest: Dest::Delete,
         value,
         evidence,
+        place: "",
     }
 }
 
@@ -113,6 +133,7 @@ pub const fn relocate(
         dest: Dest::Relocate(path),
         value,
         evidence,
+        place: "",
     }
 }
 
@@ -539,9 +560,25 @@ pub fn section(md: &str, anchor: &str) -> Result<String, String> {
 
 // ---- Inline `file:line` cells (design 3.6.6) ----
 
+/// Whether the `-` just before `chars[at]` is a sign (`(-3.0)`, `= -0.5`, `, -1`) and not a
+/// subtraction (`x - 3`, `x-3`, `f(a)-3`): the minus touches the digit and what comes before it
+/// is not the end of an operand.
+fn is_sign_before(chars: &[char], at: usize) -> bool {
+    if at == 0 || chars[at - 1] != '-' {
+        return false;
+    }
+    // `+-2` is plus or minus 2, not minus 2.
+    if at >= 2 && chars[at - 2] == '+' {
+        return false;
+    }
+    let before = chars[..at - 1].iter().rev().find(|c| !c.is_whitespace());
+    !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '.'))
+}
+
 /// The numbers and the constant-like identifiers (`EPS32`: upper case, a letter first, at least
 /// three characters) that a piece of text names. Digits inside an identifier or a word are not
-/// numbers; `0..1` is the numbers 0 and 1.
+/// numbers; `0..1` is the numbers 0 and 1. A number has its sign (`-0.5` is not `0.5`) and its
+/// exponent (`1e-9` is one number).
 pub fn literals(text: &str) -> (Vec<f64>, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let (mut numbers, mut idents) = (vec![], vec![]);
@@ -573,9 +610,22 @@ pub fn literals(text: &str) -> (Vec<f64>, Vec<String>) {
                     i += 1;
                 }
             }
+            // An exponent: `1e-9`, `2E+3`, `5e4` (an `e` with no digit after it is not one).
+            if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                let mut j = i + 1;
+                if j < chars.len() && (chars[j] == '-' || chars[j] == '+') {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j].is_ascii_digit() {
+                    while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '_') {
+                        j += 1;
+                    }
+                    i = j;
+                }
+            }
             let word: String = chars[start..i].iter().filter(|c| **c != '_').collect();
             if let Ok(n) = word.parse::<f64>() {
-                numbers.push(n);
+                numbers.push(if is_sign_before(&chars, start) { -n } else { n });
             }
         } else {
             i += 1;
@@ -587,32 +637,45 @@ pub fn literals(text: &str) -> (Vec<f64>, Vec<String>) {
 /// The `(file, lines)` a `where` cell cites: `moments.rs:50/:51` is `("moments.rs", [50, 51])`.
 /// A cell with no line number (a function name, a bare file) cites none: `None`.
 pub fn cited_lines(place: &str) -> Option<(String, Vec<usize>)> {
+    try_cited_lines(place).ok().flatten()
+}
+
+/// [`cited_lines`], but a cell that shows `:<digits>` and is not exactly `file:N` or
+/// `file:N/:M/...` (`a.rs:4-5`, `a.rs:993, 1012`) is an error, not a cell that cites nothing.
+pub fn try_cited_lines(place: &str) -> Result<Option<(String, Vec<usize>)>, String> {
     let place = place.trim().trim_matches('`');
-    let colon = place
+    let Some(colon) = place
         .char_indices()
-        .find(|(i, c)| *c == ':' && place[i + 1..].starts_with(|d: char| d.is_ascii_digit()))?
-        .0;
+        .find(|(i, c)| *c == ':' && place[i + 1..].starts_with(|d: char| d.is_ascii_digit()))
+        .map(|(i, _)| i)
+    else {
+        return Ok(None);
+    };
     let lines: Vec<usize> = place[colon..]
         .split('/')
-        .map(|part| part.trim_start_matches(':').parse::<usize>())
+        .map(|part| part.trim().trim_start_matches(':').parse::<usize>())
         .collect::<Result<_, _>>()
-        .ok()?;
-    Some((place[..colon].to_string(), lines))
+        .map_err(|_| {
+            format!("{place}: the lines cited are not `file:N` or `file:N/:M` (one number each)")
+        })?;
+    Ok(Some((place[..colon].to_string(), lines)))
 }
 
 /// Whether the value cell of an inline row holds at the lines its `where` cell cites: every
-/// number and identifier of the value cell is on one of the cited lines, and every cited line
-/// holds at least one of them. `source` gives the text of a file (under `src/`). A cell that
-/// cites no line is not checked.
+/// number and identifier of the value cell is on one of the cited lines (comments do not count),
+/// and every cited line holds at least one of them. `source` gives the text of a file (under
+/// `src/`). A cell that cites no line is not checked, but one that cites lines it cannot parse
+/// is an error.
 pub fn inline_cell_holds(
     place: &str,
     value: &str,
     source: &dyn Fn(&str) -> String,
 ) -> Result<(), String> {
-    let Some((file, cited)) = cited_lines(place) else {
+    let Some((file, cited)) = try_cited_lines(place)? else {
         return Ok(());
     };
-    let text = source(&file);
+    // The comments of the file hold no literal: blank them (the lines stay where they are).
+    let text = scan(&source(&file)).0;
     let all: Vec<&str> = text.lines().collect();
     let (numbers, idents) = literals(value);
     if numbers.is_empty() && idents.is_empty() {
@@ -675,6 +738,94 @@ pub fn enclosing_fn(text: &str, line: usize) -> Option<String> {
         })
 }
 
+/// `file.rs:`name`` (the `where` cell of an inline row) as (`file.rs`, `name`): the last part of a
+/// path (`Chart::events_in`) is the function.
+pub fn fn_place(place: &str) -> Option<(String, String)> {
+    let (file, rest) = place.split_once(':')?;
+    let name = rest.trim().strip_prefix('`')?.strip_suffix('`')?;
+    let name = name.rsplit("::").next()?;
+    let file = file.trim();
+    (!file.is_empty() && !name.is_empty()).then(|| (file.to_string(), name.to_string()))
+}
+
+/// The bodies of every `fn name` of a file, with the comments blanked (strings kept).
+pub fn fn_bodies(text: &str, name: &str) -> Vec<String> {
+    let (clean, mask) = scan(text);
+    let mut out = vec![];
+    for at in ident_at(&mask, name) {
+        let before = mask[..at].trim_end();
+        if !before.ends_with("fn") || !is_ident_boundary_before(before, "fn") {
+            continue;
+        }
+        let rest = mask[at + name.len()..].trim_start();
+        if !(rest.starts_with('(') || rest.starts_with('<')) {
+            continue;
+        }
+        // The body opens at the first `{` outside the parameters and any `[T; N]`; a `;` there
+        // first means a declaration with no body.
+        let mut nest = 0i32;
+        let mut open = None;
+        for (k, ch) in mask[at..].char_indices() {
+            match ch {
+                '(' | '[' => nest += 1,
+                ')' | ']' => nest -= 1,
+                '{' if nest <= 0 => {
+                    open = Some(at + k);
+                    break;
+                }
+                ';' if nest <= 0 => break,
+                _ => {}
+            }
+        }
+        let Some(open) = open else { continue };
+        let mut depth = 0i32;
+        for (k, ch) in mask[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push(clean[open + 1..open + k].to_string());
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Whether `text` holds every number and constant of `value`.
+fn holds_literals(text: &str, value: &str) -> bool {
+    let (numbers, idents) = literals(value);
+    let (here, names) = literals(text);
+    numbers.iter().all(|n| here.contains(n)) && idents.iter().all(|i| names.contains(i))
+}
+
+/// The original function of an inline entry: where its literal is while the row lives and must
+/// not be once the row is deleted. The bodies of every function of that name.
+fn original_fn(m: &Migration, env: &Env) -> Result<Vec<String>, String> {
+    let id = m.id;
+    let (file, name) = fn_place(m.place).ok_or_else(|| {
+        format!(
+            "{id}: an inline row names its original function (file.rs:`name`), not {:?}",
+            m.place
+        )
+    })?;
+    let text = env
+        .files
+        .read(&format!("src/{file}"))
+        .ok_or_else(|| format!("{id}: the original function's file src/{file} does not exist"))?;
+    let bodies = fn_bodies(&text, &name);
+    if bodies.is_empty() {
+        return Err(format!(
+            "{id}: src/{file} has no fn {name} (if it moved, change the place of the entry)"
+        ));
+    }
+    Ok(bodies)
+}
+
 /// What an inline row's test must name: the function its cell cites (in backticks, or the one the
 /// cited line is in) and the constants its value cell names.
 fn inline_symbols(row: &Cells, files: &dyn Files) -> Vec<String> {
@@ -717,7 +868,9 @@ pub fn compat_v1_file_rows(rows: &[Cells]) -> Vec<String> {
 const WORDS: [&str; 6] = ["A", "B", "C", "D", "E", "none"];
 
 /// The labels of the new classes that stand alone, and the words that start a bracketed note.
-const FIXED_LABELS: [&str; 8] = [
+const FIXED_LABELS: [&str; 10] = [
+    "A",
+    "B",
     "C (contract: compat_v1)",
     "C (contract: scene API)",
     "C (policy-frozen: v1_frozen)",
@@ -824,6 +977,11 @@ pub fn covers_every_frozen_id_once(
     frozen: &[(String, String)],
 ) -> Result<(), String> {
     for (id, value) in frozen {
+        if value.trim().is_empty() {
+            return Err(format!(
+                "frozen ID {id:?} has no value to hold the table to"
+            ));
+        }
         let hits: Vec<_> = table.iter().filter(|m| m.id == id).collect();
         match hits.as_slice() {
             [] => return Err(format!("frozen ID {id:?} is not in P5_MIGRATION")),
@@ -850,6 +1008,9 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
     for m in table {
         let row = row_of(&env.rows, m.id)?;
         let sym = symbol(m.id);
+        if m.value.trim().is_empty() {
+            return Err(format!("{}: the table has no expected value", m.id));
+        }
         match m.dest {
             Dest::KeepNone(reason) | Dest::Class(reason) => {
                 let want = match m.dest {
@@ -866,11 +1027,15 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
                         m.id, row.class
                     ));
                 }
-                if !m.value.is_empty() && row.value != m.value {
+                if row.value != m.value {
                     return Err(format!(
                         "{}: the value cell is {:?}, the table says {:?}",
                         m.id, row.value, m.value
                     ));
+                }
+                // An inline row's original function is still there (a rename is not a deletion).
+                if is_inline(m.id) {
+                    original_fn(m, env)?;
                 }
             }
             Dest::Delete => {
@@ -880,7 +1045,24 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
                         m.id
                     ));
                 }
-                if !is_inline(m.id) {
+                if is_inline(m.id) {
+                    // The row is gone: its literal must be gone from its original function too.
+                    if literals(m.value) == (vec![], vec![]) {
+                        return Err(format!(
+                            "{}: the value {:?} names no literal",
+                            m.id, m.value
+                        ));
+                    }
+                    if original_fn(m, env)?
+                        .iter()
+                        .any(|body| holds_literals(body, m.value))
+                    {
+                        return Err(format!(
+                            "{}: deleted, but {:?} still holds {:?}",
+                            m.id, m.place, m.value
+                        ));
+                    }
+                } else {
                     for (path, text) in env.files.src() {
                         if has_ident(&text, sym) {
                             return Err(format!("{}: deleted, but {path} still names {sym}", m.id));
@@ -976,7 +1158,7 @@ fn evidence_part_ok(part: &str, m: &Migration, env: &Env) -> Result<(), String> 
                 .checked_sub(1)
                 .and_then(|i| text.lines().nth(i))
                 .ok_or_else(|| format!("{id}: {path} has no line {n}"))?;
-            if m.value.is_empty() || held.contains(m.value) {
+            if !m.value.is_empty() && held.contains(m.value) {
                 Ok(())
             } else {
                 Err(format!("{id}: {path}:{n} does not hold {:?}", m.value))
@@ -1026,8 +1208,26 @@ pub fn evidence_and_labels_hold(table: &[Migration], env: &Env) -> Result<(), St
     Ok(())
 }
 
-/// Whether the section of `file#anchor` among `ev` names the ID (`P5-PARAMS.md#guards` has a row
-/// for the constant).
+/// Whether `body` has a Markdown table row (outside a code fence) whose first cell is `id`, in
+/// backticks or not. Mentioning the ID in prose does not make a row.
+fn has_table_row(body: &str, id: &str) -> bool {
+    let mut fenced = false;
+    body.lines().any(|line| {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        let line = line.trim_start();
+        !fenced
+            && line.starts_with('|')
+            && line[1..]
+                .split('|')
+                .next()
+                .is_some_and(|cell| unwrap_ticks(cell.trim()) == id)
+    })
+}
+
+/// Whether the section of `file#anchor` among `ev` has a table row for the ID
+/// (`P5-PARAMS.md#guards` has a row whose first cell is the constant).
 fn anchored_section_names(
     ev: &[&str],
     anchor: &str,
@@ -1041,7 +1241,7 @@ fn anchored_section_names(
         {
             let md = env.files.read(file).unwrap_or_default();
             let body = section(&md, a)?;
-            return if names_id(&body, m.id) {
+            return if has_table_row(&body, m.id) {
                 Ok(())
             } else {
                 Err(format!("{}: {file}#{anchor} has no row for it", m.id))
@@ -1067,7 +1267,8 @@ fn label_holds(m: &Migration, label: &str, ev: &[&str], env: &Env) -> Result<(),
             }
             if is_inline(id) {
                 let row = row.ok_or_else(|| format!("{id}: no row"))?;
-                let (file, _) = cited_lines(&row.place)
+                let (file, _) = try_cited_lines(&row.place)
+                    .map_err(|e| format!("{id}: {e}"))?
                     .ok_or_else(|| format!("{id}: its cell cites no `file:line`"))?;
                 if !env.compat_files.iter().any(|f| *f == file) {
                     return Err(format!("{id}: {file} is not a file compat_v1 builds on"));
@@ -1075,16 +1276,20 @@ fn label_holds(m: &Migration, label: &str, ev: &[&str], env: &Env) -> Result<(),
                 let read = |f: &str| env.files.read(&format!("src/{f}")).unwrap_or_default();
                 inline_cell_holds(&row.place, &row.value, &read).map_err(|e| format!("{id}: {e}"))
             } else {
+                // A reference, not the line that declares the constant and not a comment: a file
+                // compat_v1 builds on uses it, or a test of the evidence (which names it) pins it.
                 let sym = symbol(id);
                 let read = env.compat_files.iter().any(|f| {
                     env.files
                         .read(&format!("src/{f}"))
-                        .is_some_and(|t| has_ident(&t, sym))
+                        .is_some_and(|t| references_symbol(&t, sym))
                 });
-                if read {
+                if read || ev.iter().any(|p| p.starts_with("test:")) {
                     Ok(())
                 } else {
-                    Err(format!("{id}: no file compat_v1 builds on names {sym}"))
+                    Err(format!(
+                        "{id}: no file compat_v1 builds on uses {sym} (its declaration and comments do not count), and no test: evidence names it"
+                    ))
                 }
             }
         }
@@ -1107,7 +1312,22 @@ fn label_holds(m: &Migration, label: &str, ev: &[&str], env: &Env) -> Result<(),
         "C" if note.starts_with("structural:") || note.starts_with("guard:") => {
             let test = note.split_once(':').map_or("", |(_, t)| t.trim());
             let body = find_test(env.files, test).map_err(|e| format!("{id}: {e}"))?;
-            if !names_id(&body, id) {
+            if is_inline(id) {
+                // An inline row: the test names its function or constant, and the cell holds.
+                let row = row.ok_or_else(|| format!("{id}: no row"))?;
+                let syms = inline_symbols(row, env.files);
+                if syms.is_empty() {
+                    return Err(format!(
+                        "{id}: the row names no function or constant to find"
+                    ));
+                }
+                if !syms.iter().any(|s| has_ident(&body, s)) {
+                    return Err(format!("{id}: the body of {test} names none of {syms:?}"));
+                }
+                let read = |f: &str| env.files.read(&format!("src/{f}")).unwrap_or_default();
+                inline_cell_holds(&row.place, &row.value, &read)
+                    .map_err(|e| format!("{id}: {e}"))?;
+            } else if !names_id(&body, id) {
                 return Err(format!(
                     "{id}: the body of {test} does not name {}",
                     symbol(id)
@@ -1128,6 +1348,24 @@ fn label_holds(m: &Migration, label: &str, ev: &[&str], env: &Env) -> Result<(),
             }
         }
         "C" if note.starts_with("mirror:") => mirror_holds(m, label, env),
+        "A" | "B" => {
+            // A library or paper source: the section of P5-SOURCES.md that quotes it.
+            let mut found = false;
+            for part in ev {
+                if let Some(arg) = part.strip_prefix("anchor:P5-SOURCES.md#") {
+                    let md = env.files.read("P5-SOURCES.md").unwrap_or_default();
+                    section(&md, arg).map_err(|e| format!("{id}: P5-SOURCES.md: {e}"))?;
+                    found = true;
+                }
+            }
+            if found {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: a class {word} row needs an anchor:P5-SOURCES.md#... evidence"
+                ))
+            }
+        }
         "D" => {
             if ev.iter().any(|p| p.starts_with("anchor:")) {
                 Ok(())
@@ -1138,6 +1376,22 @@ fn label_holds(m: &Migration, label: &str, ev: &[&str], env: &Env) -> Result<(),
         "E" => anchored_section_names(ev, "e-trace", m, env),
         _ => Err(format!("{id}: {label:?} has no check")),
     }
+}
+
+/// Whether the code of `text` (comments blanked) uses `sym` anywhere but in the line that declares
+/// it (`const SYM`, `static SYM`, `fn sym`).
+fn references_symbol(text: &str, sym: &str) -> bool {
+    let (clean, _) = scan(text);
+    clean.lines().any(|line| {
+        ident_at(line, sym).into_iter().any(|at| {
+            let word = line[..at]
+                .trim_end()
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            !matches!(word, "const" | "static" | "fn")
+        })
+    })
 }
 
 /// `C (mirror: PATH)`: the value cell is the path, and the code defines the constant as
@@ -1213,7 +1467,11 @@ fn audit_line_holds(id: &str, inline_value: &str, line: &str) -> bool {
     if is_inline(id) {
         let (numbers, idents) = literals(inline_value);
         let (here, names) = literals(line);
-        numbers.iter().any(|n| here.contains(n)) || idents.iter().any(|i| names.contains(i))
+        // The audit finds the number where it is used, whatever its sign (`-0.5 * x` for 0.5).
+        numbers
+            .iter()
+            .any(|n| here.iter().any(|h| h.abs() == n.abs()))
+            || idents.iter().any(|i| names.contains(i))
     } else if id.contains('.') && !id.contains("::") {
         has_ident(line, id.rsplit('.').next().unwrap_or(id))
     } else {
@@ -1370,17 +1628,24 @@ fn pins_hop() { assert_eq!(HOP, 220); }
 fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
 ";
 
-    fn mem() -> Mem {
+    const PARAMS_MD: &str = "# P5\n\n## Guards\n\n| CLS | 1 | 0 |\n| `the clamp` | 2 | 0 |\n\n## E-trace\n\n## Audit\n\nfine\n\n## G1\n\nbody\n";
+
+    fn mem_md(md: &str, f_rs: &str) -> Mem {
         Mem::new(&[
             ("src/a.rs", A_RS),
-            ("src/f.rs", "pub const HOP: usize = 220;\n"),
+            ("src/f.rs", f_rs),
             ("tests/t.rs", TESTS_RS),
+            ("P5-PARAMS.md", md),
             (
-                "P5-PARAMS.md",
-                "# P5\n\n## Guards\n\n| CLS | 1 | 0 |\n\n## E-trace\n\n## Audit\n\nfine\n\n## G1\n\nbody\n",
+                "P5-SOURCES.md",
+                "# S\n\n## Rows\n\n### `HOP`\n\nthe paper says 220\n\n### `Empty`\n\n## Last\n\nx\n",
             ),
             ("docs/scenes.md", "a\nthe width is 256\n"),
         ])
+    }
+
+    fn mem() -> Mem {
+        mem_md(PARAMS_MD, "pub const HOP: usize = 220;\n")
     }
 
     fn env_of<'a>(files: &'a Mem, declared: &[(&str, &str)]) -> Env<'a> {
@@ -1460,8 +1725,19 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
                 .unwrap_err()
                 .contains("no row")
         );
-        let inline_no_value = [pending("the lag", "")];
-        assert_eq!(destinations_hold(&inline_no_value, &env), Ok(()));
+        // An inline row has its expected value and its original function: an empty value, or no
+        // function, is a hole, not a row with nothing to check.
+        let inline = [pending("the lag", "2 frames back").at("a.rs:`pick`")];
+        assert_eq!(destinations_hold(&inline, &env), Ok(()));
+        let e = destinations_hold(&[pending("the lag", "").at("a.rs:`pick`")], &env).unwrap_err();
+        assert!(e.contains("no expected value"), "{e}");
+        let e = destinations_hold(&[pending("KEEP", "")], &env).unwrap_err();
+        assert!(e.contains("no expected value"), "{e}");
+        let e = destinations_hold(&[pending("the lag", "2 frames back")], &env).unwrap_err();
+        assert!(e.contains("original function"), "{e}");
+        let e =
+            covers_every_frozen_id_once(&[pending("A", "")], &frozen(&[("A", "")])).unwrap_err();
+        assert!(e.contains("no value"), "{e}");
     }
 
     #[test]
@@ -1487,14 +1763,91 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
         env3.rows.clear();
         assert_eq!(destinations_hold(&still_declared, &env3), Ok(()));
         // An inline row may not stay when its ID is deleted.
-        let inline = [delete("the lag", "", "x")];
+        let inline = [delete("the lag", "2 frames back", "x").at("a.rs:`pick`")];
         let e = destinations_hold(&inline, &env_of(&files, &[])).unwrap_err();
         assert!(e.contains("row is still"), "{e}");
-        assert_eq!(
-            destinations_hold(&inline, &env3),
-            Ok(()),
-            "gone with its row"
-        );
+        // Gone with its row, and its literal gone from the original function.
+        let moved_on = Mem::new(&[("src/a.rs", "fn pick() { let lag = 3; }\n")]);
+        let env_gone = Env {
+            rows: vec![],
+            ..env_of(&moved_on, &[])
+        };
+        assert_eq!(destinations_hold(&inline, &env_gone), Ok(()), "gone");
+    }
+
+    #[test]
+    fn rule_3_a_deleted_inline_row_leaves_no_literal_in_its_function() {
+        let inline = [delete("the lag", "2 frames back", "x").at("a.rs:`pick`")];
+        let gone = |a_rs: &str| {
+            let files = Mem::new(&[("src/a.rs", a_rs)]);
+            let env = Env {
+                rows: vec![],
+                ..env_of(&files, &[])
+            };
+            destinations_hold(&inline, &env)
+        };
+        // Row deleted, value left in the function: refused.
+        let e = gone("fn pick() { let lag = 2; }\n").unwrap_err();
+        assert!(e.contains("still holds"), "{e}");
+        // ... also when the only trace is in a long function with other numbers.
+        let e = gone("fn pick() {\n    let a = 7;\n    let lag = 2;\n}\n").unwrap_err();
+        assert!(e.contains("still holds"), "{e}");
+        // A mention in a comment is not the literal.
+        assert_eq!(gone("fn pick() { let lag = 3; } // was 2\n"), Ok(()));
+        // A signature with `[T; N]` still has its body; a declaration with none is not a function.
+        let e = gone("fn pick(x: &[f64]) -> [f64; 2] { let lag = 2; [0.0; 2] }\n").unwrap_err();
+        assert!(e.contains("still holds"), "{e}");
+        let e = gone("trait T { fn pick(&self); }\n").unwrap_err();
+        assert!(e.contains("has no fn pick"), "{e}");
+        // The function renamed, or the file gone: the place must be updated, not skipped.
+        let e = gone("fn pick_it() { let lag = 2; }\n").unwrap_err();
+        assert!(e.contains("has no fn pick"), "{e}");
+        let files = Mem::new(&[]);
+        let env = Env {
+            rows: vec![],
+            ..env_of(&files, &[])
+        };
+        let e = destinations_hold(&inline, &env).unwrap_err();
+        assert!(e.contains("does not exist"), "{e}");
+        // No original function named: refused.
+        let files = Mem::new(&[("src/a.rs", "fn pick() { let lag = 3; }\n")]);
+        let env = Env {
+            rows: vec![],
+            ..env_of(&files, &[])
+        };
+        let no_place = [delete("the lag", "2 frames back", "x")];
+        let e = destinations_hold(&no_place, &env).unwrap_err();
+        assert!(e.contains("original function"), "{e}");
+    }
+
+    #[test]
+    fn rule_2_source_and_docs_changed_together_are_still_refused() {
+        // The table holds the frozen value and the function; changing the code and the row of
+        // PARAMS.md to agree with each other does not agree with the table, and neither does
+        // a row dropped after the code changed.
+        let table = [pending("the clamp", "clamp(0.05, 1.0)").at("a.rs:`other`")];
+        let files = mem();
+        let env = env_of(&files, &[]);
+        assert_eq!(destinations_hold(&table, &env), Ok(()));
+        // Both changed: the code to 0.07 and the cell to say so.
+        let changed = Mem::new(&[("src/a.rs", &A_RS.replace("0.05", "0.07"))]);
+        let mut env2 = env_of(&changed, &[]);
+        env2.rows.iter_mut().for_each(|r| {
+            if r.name == "the clamp" {
+                r.value = "clamp(0.07, 1.0)".to_string();
+            }
+        });
+        let e = destinations_hold(&table, &env2).unwrap_err();
+        assert!(e.contains("the table says"), "{e}");
+        // The code changed and the row was dropped from PARAMS.md, the entry still pending.
+        let mut env3 = env_of(&changed, &[]);
+        env3.rows.retain(|r| r.name != "the clamp");
+        let e = destinations_hold(&table, &env3).unwrap_err();
+        assert!(e.contains("no row"), "{e}");
+        // The code changed and the entry was turned into a deletion while the row stayed.
+        let gone = [delete("the clamp", "clamp(0.05, 1.0)", "x").at("a.rs:`other`")];
+        let e = destinations_hold(&gone, &env_of(&changed, &[])).unwrap_err();
+        assert!(e.contains("row is still"), "{e}");
     }
 
     #[test]
@@ -1637,6 +1990,61 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
         // A cell that cites a function, not a line, is not checked.
         assert!(inline_cell_holds("a.rs:`pick`", "anything", &src).is_ok());
         assert_eq!(enclosing_fn(file, 4).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn rule_6_a_cell_that_shows_a_line_number_it_cannot_parse_is_an_error() {
+        let file = "fn a() {\n    x.clamp(0.0, 1.0);\n    y(0.4);\n    z(0.15);\n}\n";
+        let src = |_: &str| file.to_string();
+        for bad in [
+            "a.rs:3-4",
+            "a.rs:3, 4",
+            "a.rs:3/:x",
+            "a.rs:3 (the clamp)",
+            "a.rs:3/",
+        ] {
+            let e = inline_cell_holds(bad, "0.4", &src).unwrap_err();
+            assert!(e.contains("not `file:N`"), "{bad}: {e}");
+            assert!(try_cited_lines(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            try_cited_lines("a.rs:3/:4"),
+            Ok(Some(("a.rs".to_string(), vec![3, 4])))
+        );
+        assert_eq!(try_cited_lines("a.rs:`pick`"), Ok(None));
+        assert_eq!(try_cited_lines("chart.rs (`f`)"), Ok(None));
+    }
+
+    #[test]
+    fn rule_6_comments_signs_and_exponents_are_read_as_the_code_means_them() {
+        let src = |t: &'static str| move |_: &str| t.to_string();
+        // A number in a comment is not on the line.
+        let commented = "fn a() {\n    y(0.4); // was 0.15\n}\n";
+        assert!(inline_cell_holds("a.rs:2", "0.4", &src(commented)).is_ok());
+        assert!(inline_cell_holds("a.rs:2", "0.15", &src(commented)).is_err());
+        assert!(inline_cell_holds("a.rs:2", "0.4, 0.15", &src(commented)).is_err());
+        let block = "fn a() {\n    y(/* 0.15 */ 0.4);\n}\n";
+        assert!(inline_cell_holds("a.rs:2", "0.15", &src(block)).is_err());
+        // Scientific notation is one number, with its sign.
+        assert_eq!(literals("1e-9").0, [1e-9]);
+        assert_eq!(literals("2E+3, 5e4, 1.5e2").0, [2000.0, 50000.0, 150.0]);
+        assert_eq!(literals("1e").0, [1.0]);
+        let sci = "fn a() {\n    let floor = 1e-9;\n}\n";
+        assert!(inline_cell_holds("a.rs:2", "1e-9", &src(sci)).is_ok());
+        assert!(inline_cell_holds("a.rs:2", "9", &src(sci)).is_err());
+        assert!(inline_cell_holds("a.rs:2", "1", &src(sci)).is_err());
+        assert!(inline_cell_holds("a.rs:2", "1e-8", &src(sci)).is_err());
+        // A sign is part of the number; a subtraction is not.
+        assert_eq!(literals("x.max(-0.5)").0, [-0.5]);
+        assert_eq!(literals("a = -3.0, b = 4").0, [-3.0, 4.0]);
+        assert_eq!(literals("(feel - 3) / 4").0, [3.0, 4.0]);
+        assert_eq!(literals("x-3 + f(y)-4 + [z]-5").0, [3.0, 4.0, 5.0]);
+        assert_eq!(literals("+-2 frames").0, [2.0], "plus or minus");
+        let signed = "fn a() {\n    let k = x * 0.5;\n    let m = x.max(-0.5);\n}\n";
+        assert!(inline_cell_holds("a.rs:2", "-0.5", &src(signed)).is_err());
+        assert!(inline_cell_holds("a.rs:2", "0.5", &src(signed)).is_ok());
+        assert!(inline_cell_holds("a.rs:3", "-0.5", &src(signed)).is_ok());
+        assert!(inline_cell_holds("a.rs:3", "0.5", &src(signed)).is_err());
     }
 
     #[test]
@@ -1833,6 +2241,180 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
             class("CLS", "C (contract: other)", "2", "commit:abcdef0"),
             "not a label",
         );
+    }
+
+    #[test]
+    fn class_a_and_b_name_a_section_of_p5_sources_that_is_not_empty() {
+        let files = mem();
+        let env = env_of(&files, &[]);
+        for word in ["A", "B"] {
+            assert!(new_label_ok(word).is_ok(), "{word}");
+            assert!(is_class_for(word, Some(Dest::Class(word))), "{word}");
+            let t = |ev: &'static str| [class("CLS", word, "2", ev)];
+            assert_eq!(
+                evidence_and_labels_hold(&t("anchor:P5-SOURCES.md#hop"), &env),
+                Ok(()),
+                "{word}"
+            );
+            let e = evidence_and_labels_hold(&t("commit:abcdef0"), &env).unwrap_err();
+            assert!(e.contains("anchor:P5-SOURCES.md"), "{e}");
+            // The anchor is in another file: not a source.
+            let e = evidence_and_labels_hold(&t("anchor:P5-PARAMS.md#g1"), &env).unwrap_err();
+            assert!(e.contains("anchor:P5-SOURCES.md"), "{e}");
+            let e = evidence_and_labels_hold(&t("anchor:P5-SOURCES.md#empty"), &env).unwrap_err();
+            assert!(e.contains("is empty"), "{e}");
+            let e = evidence_and_labels_hold(&t("anchor:P5-SOURCES.md#nothing"), &env).unwrap_err();
+            assert!(e.contains("no heading"), "{e}");
+        }
+        // Not a label of the new classes with a note.
+        assert!(new_label_ok("A (library)").is_err());
+    }
+
+    #[test]
+    fn an_inline_row_can_be_a_structural_or_guard_row() {
+        let files = mem();
+        let env = env_of(&files, &[]);
+        let ok = |t: Migration| assert_eq!(evidence_and_labels_hold(&[t], &env), Ok(()), "{t:?}");
+        let bad = |t: Migration, needle: &str| {
+            let e = evidence_and_labels_hold(&[t], &env).unwrap_err();
+            assert!(e.contains(needle), "{e}");
+        };
+        let guards = "anchor:P5-PARAMS.md#guards";
+        // `the clamp` cites a line of `other`, which `pins_nothing` calls.
+        ok(class(
+            "the clamp",
+            "C (guard: pins_nothing)",
+            "clamp(0.05, 1.0)",
+            guards,
+        ));
+        ok(class(
+            "the clamp",
+            "C (structural: pins_nothing)",
+            "clamp(0.05, 1.0)",
+            "commit:abcdef0",
+        ));
+        // `the lag` cites the function `pick`.
+        ok(class(
+            "the lag",
+            "C (structural: pins_lag)",
+            "2 frames back",
+            "commit:abcdef0",
+        ));
+        bad(
+            class(
+                "the clamp",
+                "C (structural: pins_cls)",
+                "clamp(0.05, 1.0)",
+                "commit:abcdef0",
+            ),
+            "names none of",
+        );
+        // A guard with no row of its own in the section.
+        bad(
+            class("the lag", "C (guard: pins_lag)", "2 frames back", guards),
+            "has no row for it",
+        );
+        // The cell must hold at the cited line.
+        let mut moved = env_of(&files, &[]);
+        moved.rows.iter_mut().for_each(|r| {
+            if r.name == "the clamp" {
+                r.place = "a.rs:6".to_string();
+            }
+        });
+        let t = class(
+            "the clamp",
+            "C (structural: pins_nothing)",
+            "clamp(0.05, 1.0)",
+            "commit:abcdef0",
+        );
+        let e = evidence_and_labels_hold(&[t], &moved).unwrap_err();
+        assert!(e.contains("holds none of the value"), "{e}");
+    }
+
+    #[test]
+    fn a_guard_or_e_trace_needs_a_table_row_not_a_mention_in_prose() {
+        let run = |md: &str, id: &'static str, label: &'static str, ev: &'static str| {
+            let files = mem_md(md, "pub const HOP: usize = 220;\n");
+            let env = env_of(&files, &[]);
+            evidence_and_labels_hold(&[class(id, label, "2", ev)], &env)
+        };
+        let g = "anchor:P5-PARAMS.md#guards";
+        let e = "anchor:P5-PARAMS.md#e-trace";
+        // The row is a table row of the section.
+        assert_eq!(
+            run(
+                "## Guards\n\n| `CLS` | 1 |\n",
+                "CLS",
+                "C (guard: pins_cls)",
+                g
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            run(
+                "## E-trace\n\n| CLS | x |\n",
+                "CLS",
+                "E (pending hand test)",
+                e
+            ),
+            Ok(())
+        );
+        // The ID in the skeleton's prose: no row.
+        for md in [
+            "## Guards\n\nRows to come: `CLS`.\n",
+            "## Guards\n\nPending: CLS is a guard.\n",
+            "## Guards\n\n| name | note |\n|---|---|\n| other | CLS |\n",
+            "## Guards\n\n- | CLS | in a list\n",
+            "## Guards\n\n```\n| CLS | 1 |\n```\n",
+            "## Guards\n\n| CLS_MORE | 1 |\n",
+        ] {
+            let err = run(md, "CLS", "C (guard: pins_cls)", g).unwrap_err();
+            assert!(err.contains("has no row for it"), "{md:?}: {err}");
+        }
+        let err = run(
+            "## E-trace\n\nCLS is traced below.\n",
+            "CLS",
+            "E (pending hand test)",
+            e,
+        )
+        .unwrap_err();
+        assert!(err.contains("has no row for it"), "{err}");
+    }
+
+    #[test]
+    fn a_compat_v1_contract_needs_a_real_reference_not_its_own_declaration() {
+        let run = |f_rs: &str, ev: &'static str| {
+            let files = mem_md(PARAMS_MD, f_rs);
+            let env = env_of(&files, &[]);
+            evidence_and_labels_hold(&[class("HOP", "C (contract: compat_v1)", "220", ev)], &env)
+        };
+        let commit = "commit:abcdef0";
+        // The constant's own declaration, and a comment, are not a reference.
+        for f_rs in [
+            "pub const HOP: usize = 220;\n",
+            "pub const HOP: usize = 220;\n// HOP is read by the extractor\n",
+            "pub const HOP: usize = 220; /* HOP */\n",
+            "pub(crate) static HOP: usize = 220;\n",
+            "fn HOP() {}\n",
+        ] {
+            let e = run(f_rs, commit).unwrap_err();
+            assert!(e.contains("uses HOP"), "{f_rs:?}: {e}");
+        }
+        // A use in code is one.
+        assert_eq!(
+            run(
+                "pub const HOP: usize = 220;\nfn f() -> usize { HOP * 2 }\n",
+                commit
+            ),
+            Ok(())
+        );
+        // So is a test that names it.
+        assert_eq!(
+            run("pub const HOP: usize = 220;\n", "test:pins_hop"),
+            Ok(())
+        );
+        // The declaration may be elsewhere, the file only reads it.
+        assert_eq!(run("let h = HOP;\n", commit), Ok(()));
     }
 
     #[test]

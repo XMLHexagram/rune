@@ -276,7 +276,7 @@ One row per number key of each `when` and per `fallback`. A bind is named by its
 
 ## Inline literals
 
-Numbers written inside functions, not named constants. Not checked by the ledger test.
+Numbers written inside functions, not named constants. A row whose `where` cell cites `file:line` has its value checked against those lines by the ledger test (comments do not count, a cell that shows a line number it cannot parse is an error). The three `none` rows are also held by name, value and function in the Phase 5 migration table. The other cells are not checked.
 
 | name | where | value | in s or Hz | class | source | note |
 |---|---|---|---|---|---|---|
