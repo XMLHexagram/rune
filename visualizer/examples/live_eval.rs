@@ -3,7 +3,7 @@
 //! empty-frame pattern, and what that path gave, frame by frame, as digests.
 //!
 //! ```text
-//! live_eval run     --split dev --split-file F --manifest M --tracks LIST [--count N] --out rows.json
+//! live_eval run     --split dev --split-file F --manifest M --tracks LIST [--count N] [--events] --out rows.json
 //! live_eval compare BASE.json NEW.json
 //! ```
 //!
@@ -13,7 +13,12 @@
 //! - `masked`: the rhythm the scene is given (`trusted_rhythm`, here with no chart);
 //! - `music`: the `hits` and `notes` counts, their envelopes and the energy of every frame;
 //!
-//! and the totals of hits and notes. It also checks, frame by frame, that `raw` is what a
+//! and the totals of hits and notes. With `--events` each row also has `events` (the totals of
+//! `impacts` and `cues`, and `decisions`, the SHA-256 of the five event counts of every frame, so of
+//! the frame of every hit, note, impact, cue and beat) and `shape` (the SHA-256 of the envelopes and
+//! levels of every frame: `level`, `intensity`, `drive`, the three smoothed bands, `flow`, `note`,
+//! `hit`, `impact`, `cue`): the replay of an invariance check, where the decisions must stay and
+//! the shape may move. Without it the rows are those of Phase 5a. It also checks, frame by frame, that `raw` is what a
 //! `BeatTracker` fed the same frames gives (the equivalence of design §5.4: the harness adds
 //! nothing to the tracker); a difference is an error of the run.
 //!
@@ -55,11 +60,13 @@ fn hex(h: Sha256) -> String {
 }
 
 /// The row of one track at one setting.
-fn replay_track(x: &[f32], setting: Setting) -> Result<Value> {
+fn replay_track(x: &[f32], setting: Setting, events: bool) -> Result<Value> {
     let mut live = LiveReplay::new(setting.rate, 1);
     let mut tracker = BeatTracker::new(setting.rate);
     let (mut raw, mut masked, mut music) = (Sha256::new(), Sha256::new(), Sha256::new());
     let (mut hits, mut notes, mut n) = (0u64, 0u64, 0usize);
+    let (mut decisions, mut shape) = (Sha256::new(), Sha256::new());
+    let (mut impacts, mut cues) = (0u64, 0u64);
     let dt = 1.0 / f64::from(setting.fps);
     for (i, r) in frames(x.len(), setting).into_iter().enumerate() {
         tracker.push(&x[r.clone()], 1);
@@ -77,18 +84,45 @@ fn replay_track(x: &[f32], setting: Setting) -> Result<Value> {
         music.update(m.hits.to_le_bytes());
         music.update(m.notes.to_le_bytes());
         music.update(m.energy.to_bits().to_le_bytes());
+        if events {
+            for c in [m.hits, m.notes, m.impacts, m.cues, m.beats] {
+                decisions.update(c.to_le_bytes());
+            }
+            for v in [
+                m.level,
+                m.intensity,
+                m.drive,
+                m.band_low,
+                m.band_mid,
+                m.band_high,
+                m.flow,
+                m.note,
+                m.hit,
+                m.impact,
+                m.cue,
+            ] {
+                shape.update(v.to_bits().to_le_bytes());
+            }
+            impacts += u64::from(m.impacts);
+            cues += u64::from(m.cues);
+        }
         hits += u64::from(m.hits);
         notes += u64::from(m.notes);
         n += 1;
     }
-    Ok(json!({
+    let mut row = json!({
         "frames": n,
         "raw": hex(raw),
         "masked": hex(masked),
         "music": hex(music),
         "hits": hits,
         "notes": notes,
-    }))
+    });
+    if events {
+        row["events"] = json!({"impacts": impacts, "cues": cues, "decisions": hex(decisions)});
+        row["shape"] = json!(hex(shape));
+    }
+    Ok(row)
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -107,6 +141,7 @@ fn run(args: &[String]) -> Result<()> {
     let list = fs::read_to_string(flag(args, "--tracks").context("--tracks LIST")?)?;
     let count: usize = flag(args, "--count").map_or(Ok(usize::MAX), str::parse)?;
     let out = flag(args, "--out").context("--out FILE")?;
+    let events = args.iter().any(|a| a == "--events");
     let paths: Vec<&str> = list
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -118,7 +153,7 @@ fn run(args: &[String]) -> Result<()> {
         let x = decode_track(&PathBuf::from(p))?;
         for setting in settings() {
             let at_rate = resample(&x, setting.rate);
-            let row = replay_track(&at_rate, setting)
+            let row = replay_track(&at_rate, setting, events)
                 .with_context(|| format!("{p} {}", setting.key()))?;
             rows.insert(format!("{p}|{}", setting.key()), row);
         }
@@ -223,10 +258,13 @@ mod tests {
                 pattern,
             };
             let x = clicks(44_100, 6.0);
-            let a = replay_track(&x, s).unwrap();
-            let b = replay_track(&x, s).unwrap();
+            let a = replay_track(&x, s, true).unwrap();
+            let b = replay_track(&x, s, true).unwrap();
             assert_eq!(a, b);
             assert!(a["frames"].as_u64().unwrap() > 100);
+            // The events digest is there with `--events`, and not without.
+            assert!(a["events"]["decisions"].is_string() && a["shape"].is_string());
+            assert!(replay_track(&x, s, false).unwrap().get("events").is_none());
         }
         let s = Setting {
             rate: 44_100,
@@ -236,8 +274,8 @@ mod tests {
         let other = Setting { fps: 30, ..s };
         let x = clicks(44_100, 4.0);
         assert_ne!(
-            replay_track(&x, s).unwrap()["raw"],
-            replay_track(&x, other).unwrap()["raw"]
+            replay_track(&x, s, false).unwrap()["raw"],
+            replay_track(&x, other, false).unwrap()["raw"]
         );
     }
 
