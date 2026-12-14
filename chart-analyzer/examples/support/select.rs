@@ -4373,6 +4373,36 @@ mod tests {
     }
 
     #[test]
+    fn the_committed_folds_file_is_the_pinned_one_and_balanced() {
+        use sha2::{Digest, Sha256};
+        let bytes = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/P5-FOLDS.json")).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), FOLDS_SHA256);
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        let folds: Vec<Vec<String>> = serde_json::from_value(doc["folds"].clone()).unwrap();
+        assert_eq!(doc["hash"].as_str(), Some(folds_hash(&folds).as_str()));
+        assert_eq!(doc["seed"].as_u64(), Some(DEFAULT_FOLDS_SEED));
+        // The sizes, and the cells and drum labels: no fold is more than one track off in the folds'
+        // sizes, in a drum label, or in a cell of single-track groups (the big-group cells are
+        // bounded by their biggest group: P5-PARAMS.md, section Folds).
+        let spread = |v: &Value| -> usize {
+            let a: Vec<u64> = serde_json::from_value(v.clone()).unwrap();
+            (a.iter().max().unwrap() - a.iter().min().unwrap()) as usize
+        };
+        assert!(spread(&doc["counts"]["fold"]) <= 1);
+        for (label, v) in doc["counts"]["by_drum"].as_object().unwrap() {
+            assert!(spread(v) <= 1, "drum {label}");
+        }
+        for cell in [
+            "gtzan/blues",
+            "gtzan/rock",
+            "ballroom/Rumba-Misc",
+            "smd/piano-onsets",
+        ] {
+            assert!(spread(&doc["counts"]["by_cell"][cell]) <= 1, "{cell}");
+        }
+    }
+
+    #[test]
     fn the_folds_document_reads_back_through_the_checks() {
         let tracks = fold_tracks();
         let doc = folds_document(&tracks, DEFAULT_FOLDS_SEED);

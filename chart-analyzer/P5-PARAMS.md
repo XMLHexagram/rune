@@ -21,6 +21,46 @@ Pending 5b (design 3.4): the code trace that shows every consumer of a value onl
 already decided. Candidates: `percussive_sigma`, `bright_low_percentile`, `bright_high_percentile`,
 `bright_sound`.
 
+## Folds
+
+The outer folds of the nested selection (design 5.1.2), `P5-FOLDS.json`, made by `eval make-folds --split-file split.json --manifest manifest.json --corpus tools/chart --out chart-analyzer/P5-FOLDS.json` (default seed `0x5EED_0005` = 1592590341; it reads the 864 dev tracks, the 26 `corpus` tracks are left out and listed, so 838 tracks in 703 groups). A group is never split. The groups are dealt biggest first, each to the fold where the weighted sum of squared counts per category grows least (categories: every cell, each drum label, the whole; weight 1 / total squared, the whole counted four times), and then single groups are moved and pairs swapped while that sum falls. `select --folds` refuses a file that does not hash to the pinned constant:
+
+- `FOLDS_SHA256` (`examples/support/select.rs`, sha256 of the bytes of `P5-FOLDS.json`): `b94da0c41b8ed810235ff8ec746848dc8c09d5e3ca1a0723ef4e62d3955e1dd7`.
+- `hash` inside the file (SHA-256 over the sorted paths of each fold, a blank line between folds): `99fbdb0e2446e38cda905e8f43ddcdb6b540e10a777a915e74c4c5b96f1b5e52`.
+
+Balance: a cell or label differs between folds by at most its biggest group (Tango has a group of 15 tracks, Rumba-American groups of 3 and 2); the folds differ by at most one track.
+
+| fold | 0 | 1 | 2 | 3 | 4 | spread |
+|---|---|---|---|---|---|---|
+| tracks | 168 | 167 | 168 | 167 | 168 | 1 |
+| asap/piano-classical | 4 | 4 | 3 | 4 | 4 | 1 |
+| ballroom/ChaChaCha | 11 | 11 | 10 | 11 | 10 | 1 |
+| ballroom/Jive | 6 | 6 | 6 | 6 | 7 | 1 |
+| ballroom/Quickstep | 8 | 8 | 8 | 8 | 9 | 1 |
+| ballroom/Rumba-American | 0 | 0 | 3 | 0 | 2 | 3 |
+| ballroom/Rumba-International | 5 | 4 | 4 | 5 | 6 | 2 |
+| ballroom/Rumba-Misc | 4 | 4 | 4 | 4 | 4 | 0 |
+| ballroom/Samba | 8 | 8 | 8 | 9 | 8 | 1 |
+| ballroom/Tango | 9 | 9 | 15 | 9 | 8 | 7 |
+| ballroom/VienneseWaltz | 7 | 7 | 6 | 6 | 7 | 1 |
+| ballroom/Waltz | 11 | 10 | 11 | 11 | 11 | 1 |
+| gtzan/blues | 9 | 9 | 9 | 10 | 9 | 1 |
+| gtzan/classical | 10 | 10 | 9 | 10 | 9 | 1 |
+| gtzan/country | 9 | 9 | 9 | 9 | 9 | 0 |
+| gtzan/disco | 8 | 9 | 8 | 8 | 9 | 1 |
+| gtzan/hiphop | 10 | 10 | 9 | 9 | 9 | 1 |
+| gtzan/jazz | 8 | 9 | 9 | 8 | 8 | 1 |
+| gtzan/metal | 9 | 9 | 8 | 9 | 9 | 1 |
+| gtzan/pop | 9 | 8 | 8 | 8 | 8 | 1 |
+| gtzan/reggae | 9 | 9 | 8 | 9 | 8 | 1 |
+| gtzan/rock | 9 | 9 | 8 | 9 | 9 | 1 |
+| smd/piano-onsets | 5 | 5 | 5 | 5 | 5 | 0 |
+| drum yes | 105 | 104 | 105 | 104 | 104 | 1 |
+| drum no | 19 | 19 | 19 | 19 | 20 | 1 |
+| drum unknown | 44 | 44 | 44 | 44 | 44 | 0 |
+
+The file it replaces had `Rumba-Misc [6,0,6,3,5]`, `Tango [9,7,6,21,7]` and drum yes `[98,100,106,118,100]`.
+
 ## Audit
 
 The usage audit of all 224 IDs of class `none` of Phase 5 (design 5a step 8): 122 of this crate
