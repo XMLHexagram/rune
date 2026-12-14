@@ -3948,5 +3948,19 @@ mod tests {
         for octave in [MOTION_OCTAVE_MAX + 1, -(MOTION_OCTAVE_MAX + 1)] {
             assert!(decoded(octave).is_err(), "MOTION_OCTAVE_MAX {octave}");
         }
+        // The ends of the note's domain [1, 126], through the same consumer: 1 and -1 lie below
+        // the guard and are decoded; 126 and -126, the last exponents at which `2^octave` is
+        // still a normal `f32`, lie above it and are refused (so is the first one past them).
+        for octave in [1, -1] {
+            assert!(decoded(octave).is_ok(), "domain end {octave}");
+        }
+        for octave in [126, -126, 127, -127] {
+            assert!(decoded(octave).is_err(), "domain end {octave}");
+        }
+        // Why 126: `2^-126` is the smallest normal `f32` and `2^-127` is subnormal. The consumer
+        // (`signals.rs:549`, `grid * 2f64.powi(octave)`) computes in `f64`, which stays normal far
+        // beyond this; the bound is the `f32` the tempo is stored in afterwards.
+        assert!(2f32.powi(-126).is_normal() && !2f32.powi(-127).is_normal());
+        assert!(2f64.powi(-126).is_normal() && 2f64.powi(-127).is_normal());
     }
 }

@@ -255,8 +255,8 @@ pub const CUE_BARS: u32 = 8;
 pub const CUE_IDLE: f64 = 16.0;
 pub(crate) const CUE_BAR_STRENGTH: f64 = 0.3;
 pub(crate) const CUE_IDLE_STRENGTH: f64 = 0.2;
-/// The strength of the cue of a section start that lifts the energy, and of one that does not
-/// (the two other members of the set of cue strengths, with the two above).
+/// The strength of the cue of a section start that lifts the energy, and of one that does not (the two other members of the set of cue strengths).
+#[inline]
 pub(crate) fn section_cue_strengths() -> [f64; 2] {
     [1.0, 0.5]
 }

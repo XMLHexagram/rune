@@ -494,4 +494,5 @@ All runs of this phase, in order:
 
 The three injection wrappers of R1 (`Resampler::with_sizes`, `Stft::push_step`, `BeatTracker::with_history`) no longer exist in a normal build: `with_sizes` and `with_history` are `#[cfg(test)]` functions that set a `#[cfg(test)]` thread-local read by `new`, and `Stft::push_step` is a `#[cfg(test)]` field read in `push_flat`. The strict zero-diff and the 285-D byte check of the R2 gates (`p5b-r2-gates/summary.txt`) are the data for "no change of any output".
 
+Waiver (Phase 5b, `ad8df1136`): the Lead approved a static-equivalence performance waiver for Phase 5b only (the production diff of 5b is the table above: constants into locals, re-exports, `#[inline]` and visibility, with no change of values or of control flow). The waiver does not extend to 5c: the full `perf_gate` is measured at the end of 5c.
 

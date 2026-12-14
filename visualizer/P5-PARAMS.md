@@ -30,8 +30,8 @@ A `#[cfg(test)]` probe (`src/probe.rs`) sits before each comparison and counts h
 
 | constant | value | domain interval | unit and consumer tests | dev executions | dev triggers |
 |---|---|---|---|---|---|
-| `MOTION_OCTAVE_MAX` | 3 | [1, 126] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`), so 1 is the largest a chart can say; `follow_tempo` uses `2f64.powi(octave)` as a tempo factor, which stays a normal `f32` up to 126. All 864 dev charts have a value of 0. A corrupt file can say any `i32` | `motion_octave_guard_bounds` (3 and -3 decoded, 4 and -4 refused), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
-| `MAX_OPTIONS` | 64 | [5, 2^24]: the largest `pick` of a built-in scene has 5 options (the peak of the replay, over the 4 `pick` binds of the built-in scenes); an index is a `u32` read from an `f32`, exact below 2^24 | `max_options_guard_bounds` (64 accepted; 65, 0, 1.5 and -3 refused), through `Evaluator::new` | 4 `pick` binds | 0 |
+| `MOTION_OCTAVE_MAX` | 3 | [1, 126] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`), so 1 is the largest a chart can say; `follow_tempo` uses `2f64.powi(octave)` as a tempo factor, which stays a normal `f32` up to 126. All 864 dev charts have a value of 0. A corrupt file can say any `i32` | `motion_octave_guard_bounds` (1, -1, 3 and -3 decoded; 4, -4, 126, -126, 127 and -127 refused; `2^-126` is the last normal `f32` and the consumer `signals.rs:549` computes in `f64`), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
+| `MAX_OPTIONS` | 64 | [5, 2^24]: the largest `pick` of a built-in scene has 5 options (the peak of the replay, over the 4 `pick` binds of the built-in scenes); an index is a `u32` read from an `f32`, exact below 2^24 | `max_options_guard_bounds` (5 and 64 accepted; 65, 0, 1.5, -3, 16777216 = 2^24 and 16777217 refused), through `Evaluator::new` | 4 `pick` binds | 0 |
 
 `SILENT_POWER` (`rhythm.rs`) is not a guard, by the rule of design 4.4: it gates `energy`, which the
 live path uses. `silent_power_decides_the_energy_at_a_fade_in` shows that the series steps from exactly 0
@@ -460,6 +460,7 @@ a single loaded run. The gate as pre-registered is not met in these two cells, a
 
 The item-by-item list of the differences of `git diff 377e8dfa1..HEAD -- chart-analyzer/src visualizer/src database/src` under `cfg(not(test))` is in `chart-analyzer/P5-PARAMS.md#perf` (section "The production code of 5b against `377e8dfa1`"). For the live path: `rhythm.rs` has `let history = HISTORY_SECONDS;` in `BeatTracker::new` (a local with the value of the constant); `scene/signals.rs` has `METER_MIN`, `METER_MAX` and `CUE_LOCKED` as compile-time mirrors, the named cue strengths and no other change; `scene/audio.rs` is unchanged. `live_eval compare` of the R2 head against `f57974b46` (`p5b-r2-gates/live/compare.txt`) is the check that no row of the live digest differs.
 
+Waiver (Phase 5b, `ad8df1136`): the Lead approved a static-equivalence performance waiver for Phase 5b only (the production diff of 5b is the table in `chart-analyzer/P5-PARAMS.md#perf`: constants into locals, re-exports, `#[inline]` and visibility, with no change of values or of control flow). The waiver does not extend to 5c: the full `perf_gate` is measured at the end of 5c.
 
 ## V3
 

@@ -2786,8 +2786,12 @@ mod tests {
             .map(|_| ())
         };
         assert!(pick("1").is_ok());
+        // The lower end of the note's domain [5, 2^24] (the largest built-in `pick`) is accepted.
+        assert!(pick("5").is_ok(), "domain end 5");
         assert!(pick("64").is_ok(), "MAX_OPTIONS 64");
-        for refused in ["65", "0", "1.5", "-3"] {
+        // The upper end 2^24 (the last whole `f32` index) and the first `u32` past it are
+        // outside the guard and refused; 2^24 + 1 is not an `f32`, it parses to 2^24.
+        for refused in ["16777216", "16777217", "65", "0", "1.5", "-3"] {
             let error = format!("{:#}", pick(refused).unwrap_err());
             assert!(
                 error.contains("`when.options`"),
