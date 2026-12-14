@@ -5,23 +5,23 @@
 //! ```text
 //! rhythm_bench run     --split dev --split-file F --manifest M --tracks LIST [--count 10]
 //!                      [--reps 3] --out bench.json
-//! rhythm_bench min     RUN.json RUN.json ... --out min.json
-//! rhythm_bench verdict --base A.json --new B.json
+//! rhythm_bench verdict --base A1.json A2.json A3.json --new B1.json B2.json B3.json
 //! ```
 //!
 //! `run` takes the first `--count` tracks of LIST (each must be a dev track of the pinned split)
 //! and, for each setting, feeds all of them frame by frame, timing each frame (wall time and
 //! thread CPU time). It reports, per setting, the CPU seconds per second of audio (mean) and the
 //! 50th, 99th percentile and the maximum of a frame's wall time, each the best (lowest) of
-//! `--reps` repetitions, so that load from other processes moves it less.
+//! `--reps` repetitions of that one run.
 //!
-//! `min` keeps, per setting and statistic, the lowest over several runs. A single run of a tree moves
-//! by a factor of two under the load of other processes, so each tree is run several times, the
-//! runs of the trees taking turns, and `verdict` is read on the lowest of each.
+//! A single run of a tree moves by a factor of two under the load of other processes, so the trees
+//! are run in pairs, one run of each, the order inside the pairs going ABBA (`A B`, `B A`, `A B`),
+//! and the run of a pair is never taken apart: `verdict` takes the ratio NEW / BASE of each
+//! statistic inside each pair, and the median over the pairs (at least 3) of that ratio.
 //!
-//! `verdict` fails (exit 1) unless for every setting of BASE that NEW also has: mean <= 1.02x,
-//! p99 <= 1.05x, worst frame <= 1.10x, and at 60 fps the p99 is at most 0.25 ms (when BASE is
-//! above that already, at most BASE + 5 %).
+//! `verdict` fails (exit 1) unless for every setting of NEW: the median mean ratio <= 1.02, the
+//! median p99 ratio <= 1.05, the median worst-frame ratio <= 1.10, and at 60 fps the median p99 of
+//! NEW is at most 0.25 ms (when the median p99 of BASE is above that already, at most BASE + 5 %).
 
 #[path = "../../chart-analyzer/examples/support/guard.rs"]
 #[allow(dead_code)]
@@ -169,22 +169,47 @@ fn load(path: &str) -> Result<BTreeMap<String, Value>> {
         .collect())
 }
 
-/// The failures of NEW against BASE (empty: it passes), and a table of both.
-fn judge(base: &BTreeMap<String, Value>, new: &BTreeMap<String, Value>) -> (String, Vec<String>) {
+/// One run's settings.
+type Settings = BTreeMap<String, Value>;
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// The failures of NEW against BASE over the pairs of runs (empty: it passes), and a table.
+fn judge(pairs: &[(Settings, Settings)]) -> Result<(String, Vec<String>)> {
+    if pairs.len() < 3 {
+        bail!("at least 3 pairs of runs are needed, {} given", pairs.len());
+    }
     let mut table = String::from(
         "| setting | mean x | p99 x | max x | p99 ms (base, new) |\n|---|---|---|---|---|\n",
     );
     let mut fails = vec![];
-    for (key, n) in new {
-        let Some(b) = base.get(key) else { continue };
-        let f = |v: &Value, k: &str| v[k].as_f64().unwrap_or(0.0);
-        let ratio = |k: &str| f(n, k) / f(b, k).max(1e-12);
-        let (mean, p99, max) = (ratio("mean"), ratio("p99_ms"), ratio("max_ms"));
-        table += &format!(
-            "| {key} | {mean:.3} | {p99:.3} | {max:.3} | {:.4}, {:.4} |\n",
-            f(b, "p99_ms"),
-            f(n, "p99_ms")
-        );
+    for key in pairs[0].1.keys() {
+        let f = |v: &Settings, k: &str| -> Result<f64> {
+            v.get(key)
+                .and_then(|c| c[k].as_f64())
+                .with_context(|| format!("a run has no {k} for {key}"))
+        };
+        let ratios = |k: &str| -> Result<f64> {
+            let r: Result<Vec<f64>> = pairs
+                .iter()
+                .map(|(b, n)| Ok(f(n, k)? / f(b, k)?.max(1e-12)))
+                .collect();
+            Ok(median(r?))
+        };
+        let (mean, p99, max) = (ratios("mean")?, ratios("p99_ms")?, ratios("max_ms")?);
+        let p99s = |side: usize| -> Result<f64> {
+            let v: Result<Vec<f64>> = pairs
+                .iter()
+                .map(|(b, n)| f(if side == 0 { b } else { n }, "p99_ms"))
+                .collect();
+            Ok(median(v?))
+        };
+        let (base_p99, new_p99) = (p99s(0)?, p99s(1)?);
+        table +=
+            &format!("| {key} | {mean:.3} | {p99:.3} | {max:.3} | {base_p99:.4}, {new_p99:.4} |\n");
         if mean > 1.02 {
             fails.push(format!("{key}: mean {mean:.3}x"));
         }
@@ -194,23 +219,33 @@ fn judge(base: &BTreeMap<String, Value>, new: &BTreeMap<String, Value>) -> (Stri
         if max > 1.10 {
             fails.push(format!("{key}: worst frame {max:.3}x"));
         }
-        if n["fps"] == 60 {
-            let budget = 0.25f64.max(f(b, "p99_ms") * 1.05);
-            if f(n, "p99_ms") > budget {
+        if f(&pairs[0].1, "fps")? == 60.0 {
+            let budget = 0.25f64.max(base_p99 * 1.05);
+            if new_p99 > budget {
                 fails.push(format!(
-                    "{key}: p99 {:.4} ms over the {budget:.4} ms budget",
-                    f(n, "p99_ms")
+                    "{key}: p99 {new_p99:.4} ms over the {budget:.4} ms budget"
                 ));
             }
         }
     }
-    (table, fails)
+    Ok((table, fails))
 }
 
 fn verdict(args: &[String]) -> Result<bool> {
-    let base = load(flag(args, "--base").context("--base FILE")?)?;
-    let new = load(flag(args, "--new").context("--new FILE")?)?;
-    let (table, fails) = judge(&base, &new);
+    let (base, new) = (values(args, "--base"), values(args, "--new"));
+    if base.len() != new.len() {
+        bail!(
+            "{} base runs and {} new runs: they go in pairs",
+            base.len(),
+            new.len()
+        );
+    }
+    let pairs: Vec<_> = base
+        .iter()
+        .zip(&new)
+        .map(|(b, n)| Ok((load(b)?, load(n)?)))
+        .collect::<Result<_>>()?;
+    let (table, fails) = judge(&pairs)?;
     print!("{table}");
     for f in &fails {
         println!("FAIL {f}");
@@ -222,46 +257,27 @@ fn verdict(args: &[String]) -> Result<bool> {
     Ok(fails.is_empty())
 }
 
-/// The lowest of each statistic over the settings of several runs.
-fn lowest(runs: &[BTreeMap<String, Value>]) -> Value {
-    let mut out = serde_json::Map::new();
-    for key in runs[0].keys() {
-        let mut cell = runs[0][key].clone();
-        for stat in ["mean", "p50_ms", "p99_ms", "max_ms"] {
-            let low = runs
-                .iter()
-                .filter_map(|r| r.get(key)?[stat].as_f64())
-                .fold(f64::INFINITY, f64::min);
-            cell[stat] = json!(low);
-        }
-        out.insert(key.clone(), cell);
-    }
-    json!({"runs": runs.len(), "settings": out})
-}
-
-fn min_command(args: &[String]) -> Result<()> {
-    let out = flag(args, "--out").context("--out FILE")?;
-    let files: Vec<&String> = args.iter().take_while(|a| !a.starts_with("--")).collect();
-    if files.is_empty() {
-        bail!("rhythm_bench min RUN.json ... --out FILE");
-    }
-    let runs: Vec<_> = files.iter().map(|f| load(f)).collect::<Result<_>>()?;
-    fs::write(out, serde_json::to_string_pretty(&lowest(&runs))? + "\n")?;
-    Ok(())
+/// The values after `name` up to the next flag.
+fn values<'a>(args: &'a [String], name: &str) -> Vec<&'a str> {
+    args.iter()
+        .skip_while(|a| *a != name)
+        .skip(1)
+        .take_while(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .collect()
 }
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => run(&args[1..]),
-        Some("min") => min_command(&args[1..]),
         Some("verdict") => {
             if !verdict(&args[1..])? {
                 std::process::exit(1);
             }
             Ok(())
         }
-        _ => bail!("rhythm_bench run|min|verdict (see the head of the file)"),
+        _ => bail!("rhythm_bench run|verdict (see the head of the file)"),
     }
 }
 
@@ -269,47 +285,80 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn cell(fps: u32, mean: f64, p99: f64, max: f64) -> BTreeMap<String, Value> {
+    type Run = BTreeMap<String, Value>;
+
+    fn cell(fps: u32, mean: f64, p99: f64, max: f64) -> Run {
         BTreeMap::from([(
             "44100hz_60fps_steady".to_string(),
             json!({"fps": fps, "mean": mean, "p99_ms": p99, "max_ms": max}),
         )])
     }
 
+    /// Three pairs where each NEW run is the BASE run of the pair scaled by the same factors.
+    fn pairs_of(base: [(f64, f64, f64); 3], scale: (f64, f64, f64), fps: u32) -> Vec<(Run, Run)> {
+        base.iter()
+            .map(|&(m, p, x)| {
+                (
+                    cell(fps, m, p, x),
+                    cell(fps, m * scale.0, p * scale.1, x * scale.2),
+                )
+            })
+            .collect()
+    }
+
+    const BASE: [(f64, f64, f64); 3] = [(0.01, 0.2, 1.0), (0.02, 0.22, 2.0), (0.015, 0.21, 1.5)];
+
     #[test]
-    fn the_lowest_of_several_runs_is_taken_per_statistic() {
-        let a = cell(60, 0.02, 0.3, 1.0);
-        let b = cell(60, 0.01, 0.4, 0.5);
-        let low = lowest(&[a, b]);
-        let c = &low["settings"]["44100hz_60fps_steady"];
+    fn the_verdict_holds_the_three_ratios_inside_the_pairs() {
+        let fails = |scale| judge(&pairs_of(BASE, scale, 60)).unwrap().1;
+        assert!(fails((1.02, 1.05, 1.10)).is_empty());
+        assert_eq!(fails((1.03, 1.0, 1.0)).len(), 1);
+        assert_eq!(fails((1.0, 1.06, 1.0)).len(), 1);
+        assert_eq!(fails((1.0, 1.0, 1.11)).len(), 1);
+    }
+
+    #[test]
+    fn a_slow_run_of_one_pair_does_not_decide_and_the_pairs_are_never_taken_apart() {
+        // One pair where the machine was loaded for NEW (x2) and two even ones: the median holds.
+        let mut pairs = pairs_of(BASE, (1.0, 1.0, 1.0), 20);
+        pairs[1].1 = cell(20, 0.04, 0.44, 4.0);
+        assert!(judge(&pairs).unwrap().1.is_empty());
+        // Two loaded pairs of three: the median is the loaded one.
+        pairs[2].1 = cell(20, 0.03, 0.42, 3.0);
+        assert!(!judge(&pairs).unwrap().1.is_empty());
+        // Fewer than 3 pairs are refused.
+        assert!(judge(&pairs[..2]).is_err());
+    }
+
+    #[test]
+    fn the_budget_at_60_fps_is_025_ms_or_the_baseline_plus_5_percent() {
+        // Ratios are 1 but the p99 of NEW is 0.26 ms over a 0.2 ms baseline: over the budget.
+        let slow = [(0.01, 0.2, 1.0); 3];
         assert_eq!(
-            (
-                c["mean"].as_f64(),
-                c["p99_ms"].as_f64(),
-                c["max_ms"].as_f64()
-            ),
-            (Some(0.01), Some(0.3), Some(0.5))
+            judge(&pairs_of(slow, (1.0, 1.3, 1.0), 60)).unwrap().1.len(),
+            2
+        );
+        // A baseline already over: baseline + 5 %.
+        let over = [(0.01, 0.30, 1.0); 3];
+        assert!(
+            judge(&pairs_of(over, (1.0, 1.04, 1.0), 60))
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        // The budget is for 60 fps only.
+        assert!(
+            judge(&pairs_of(over, (1.0, 1.0, 1.0), 20))
+                .unwrap()
+                .1
+                .is_empty()
         );
     }
 
     #[test]
-    fn the_verdict_holds_the_three_ratios_and_the_budget_at_60_fps() {
-        let base = cell(60, 0.01, 0.2, 1.0);
-        assert!(judge(&base, &cell(60, 0.0102, 0.21, 1.1)).1.is_empty());
-        assert_eq!(judge(&base, &cell(60, 0.0103, 0.2, 1.0)).1.len(), 1);
-        assert_eq!(judge(&base, &cell(60, 0.01, 0.211, 1.0)).1.len(), 1);
-        assert_eq!(judge(&base, &cell(60, 0.01, 0.2, 1.11)).1.len(), 1);
-        // Under the ratios and over 0.25 ms at 60 fps: the budget fails.
-        let slow = cell(60, 0.01, 0.2, 1.0);
-        assert_eq!(judge(&slow, &cell(60, 0.01, 0.26, 1.0)).1.len(), 2);
-        // A baseline already over the budget gets baseline + 5 %.
-        let over = cell(60, 0.01, 0.30, 1.0);
-        assert!(judge(&over, &cell(60, 0.01, 0.31, 1.0)).1.is_empty());
-        // The budget is for 60 fps only.
-        assert!(
-            judge(&cell(20, 0.01, 0.3, 1.0), &cell(20, 0.01, 0.3, 1.0))
-                .1
-                .is_empty()
-        );
+    fn values_stop_at_the_next_flag() {
+        let a: Vec<String> = ["--base", "x", "y", "--new", "z"].map(String::from).into();
+        assert_eq!(values(&a, "--base"), ["x", "y"]);
+        assert_eq!(values(&a, "--new"), ["z"]);
     }
 }

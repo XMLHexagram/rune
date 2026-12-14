@@ -37,3 +37,8 @@ workspace = true
 [[example]]
 name = "eval"
 test = true
+
+# Its tests run the verdicts on synthetic matrices and refuse an unvetted track list.
+[[example]]
+name = "perf_gate"
+test = true

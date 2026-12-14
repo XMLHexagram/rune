@@ -2,18 +2,20 @@
 //! the same driver built over each tree.
 //!
 //! ```text
-//! perf_gate tracks  --split dev --split-file F --manifest M --list bench-tracks.txt --longest 3 --out tracks.txt
-//! perf_gate time    --tracks tracks.txt [--first 16] --reps 5 --out matrix.json
-//! perf_gate rss     --track PATH --cell NAME            (one run, for `/usr/bin/time -l`)
+//! perf_gate tracks  GUARD --list bench-tracks.txt --longest 3 --out tracks.txt
+//! perf_gate time    GUARD --tracks tracks.txt [--first 16] --reps 5 --out matrix.json
+//! perf_gate rss     GUARD --tracks tracks.txt --track PATH --cell NAME   (one run, for `/usr/bin/time -l`)
 //! perf_gate verdict --base m1.json m2.json m3.json --new n1.json n2.json n3.json [--limit 1.02]
-//! perf_gate rss-verdict --base rss-base.json --new rss-new.json   (the summed peak RSS may be 2 % over)
+//! perf_gate rss-verdict --tracks tracks.txt --base rss-base.json --new rss-new.json [--reference]
 //! ```
 //!
-//! `tracks` is the one command that reads the split: it keeps the listed tracks that are dev
-//! tracks of the pinned split (any other is an error) and adds the longest dev tracks by file
-//! size (for the memory runs). `time`, `rss` and `verdict` read that list only (so the same
-//! driver builds over `ae587d38e`, which has neither the guard nor its dependencies, with
-//! `RUSTFLAGS="--cfg perf_legacy"`: that tree has the chart path only, no bundle and no prior).
+//! `GUARD` is `--split dev --split-file F --manifest M` (design §2.1): `tracks`, `time` and `rss` all
+//! open the pinned split and refuse a track that is not a dev track of it, or that is listed twice.
+//! `tracks` keeps the listed tracks and adds the longest dev tracks by audio duration (for the
+//! memory runs), and writes the pinned hashes in a header line. The legacy build (`ae587d38e`: no
+//! guard and no `sha2`, built with `RUSTFLAGS="--cfg perf_legacy"`, chart path only, no bundle and
+//! no prior) cannot open the split: it takes the list `tracks` of the current tree made and checks
+//! its header against the two pinned hashes, which it carries as literals.
 //!
 //! (`--first N` times only the first N: the list is the bench tracks, then the longest dev tracks, which
 //! are for the memory runs.) `time` decodes each track once, outside the timing, and times each cell `reps` times, in
@@ -21,9 +23,16 @@
 //! The cells are `{chart, bundle} x {compute, decode} x {none, some}`: compute is the analysis
 //! of decoded samples, decode is `analyze_file*` (decode included); `some` is a fixed prior.
 //!
-//! `verdict` reads 3 matrices of each tree (made interleaved, each the best of 5 per track),
-//! takes per cell the median of the 3 sums, and fails (exit 1) when a cell of NEW is more than
-//! `--limit` times BASE in CPU or in wall time. Cells BASE lacks are not compared.
+//! `verdict` reads exactly 3 matrices of each tree (made interleaved, each the best of 5 per track),
+//! refuses a matrix whose rows are not the same (track, cell) set as the others' or that lacks a
+//! cell (NEW must have all 8, BASE the 8 or the 2 chart cells of the legacy tree), takes per cell
+//! the median of the 3 sums, and fails (exit 1) when a cell of NEW is more than `--limit` times
+//! BASE in CPU or in wall time.
+//!
+//! `rss-verdict` (design §2.3 and §6.2, as revised): the rows are the median of 5 fresh-process runs
+//! of each (track, cell); all `tracks x {chart_decode_none, bundle_decode_none}` must be there. It
+//! passes when the sum over all of them is at most 1.02x BASE's and every one is at most BASE's
+//! + max(4 MB, 10 %). With `--reference` (the Phase 0 tree) it only prints, and passes.
 #![allow(unexpected_cfgs)]
 
 use std::collections::BTreeMap;
@@ -60,6 +69,25 @@ fn thread_cpu() -> f64 {
     unsafe { clock_gettime(16, &mut ts) };
     ts.sec as f64 + ts.nsec as f64 * 1e-9
 }
+
+/// The cells a modern tree has.
+const MODERN_CELLS: [&str; 8] = [
+    "chart_compute_none",
+    "chart_decode_none",
+    "chart_compute_some",
+    "chart_decode_some",
+    "bundle_compute_none",
+    "bundle_decode_none",
+    "bundle_compute_some",
+    "bundle_decode_some",
+];
+/// The cells of the memory runs.
+const RSS_CELLS: [&str; 2] = ["chart_decode_none", "bundle_decode_none"];
+
+#[cfg(perf_legacy)]
+const PINNED_SPLIT: &str = "14651092d208e872b95aed48911eadfebdaa00ae2f88fd32c520e8f0e4f1f97e";
+#[cfg(perf_legacy)]
+const PINNED_MANIFEST: &str = "03b1cb1a72722dfc91d59dbbf707ddbce3a31d48e680353720eb50469016dc7c";
 
 #[cfg(perf_legacy)]
 const CELLS: [&str; 2] = ["chart_compute_none", "chart_decode_none"];
@@ -166,6 +194,56 @@ fn read_list(path: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The header `tracks` writes: the pinned hashes the list was made under.
+fn header(split: &str, manifest: &str) -> String {
+    format!("# perf_gate tracks: split dev, split_sha256={split} manifest_sha256={manifest}")
+}
+
+/// Refuses a list that is not of dev tracks of the pinned split, or has a track twice. The legacy
+/// build cannot open the split and checks the header of the list the current tree made.
+#[cfg(not(perf_legacy))]
+fn vet(args: &[String], list: &[String]) -> Result<()> {
+    let pinned = guard::open(
+        flag(args, "--split"),
+        flag(args, "--split-file").map(Path::new),
+        flag(args, "--manifest").map(Path::new),
+    )?;
+    pinned.check_rows(list.iter().map(String::as_str), false)
+}
+
+#[cfg(perf_legacy)]
+fn vet(args: &[String], list: &[String]) -> Result<()> {
+    let text = fs::read_to_string(flag(args, "--tracks").context("--tracks FILE")?)?;
+    let first = text.lines().next().unwrap_or("");
+    if first != header(PINNED_SPLIT, PINNED_MANIFEST) {
+        bail!(
+            "the track list has no header of the pinned split and manifest: make it with `perf_gate tracks` of the current tree"
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(t) = list.iter().find(|t| !seen.insert(t.as_str())) {
+        bail!("{t} is listed twice");
+    }
+    Ok(())
+}
+
+/// The seconds of audio of `path`, by decoding it (the sink only counts).
+#[cfg(not(perf_legacy))]
+fn duration(path: &str) -> f64 {
+    let mut n = 0usize;
+    let ok = decode::decode_with(
+        &FsIo::new(),
+        Path::new(path),
+        &AtomicBool::new(false),
+        &mut |s| n += s.len(),
+    );
+    if ok.is_err() {
+        0.0
+    } else {
+        n as f64 / 22_050.0
+    }
+}
+
 #[cfg(not(perf_legacy))]
 fn tracks(args: &[String]) -> Result<()> {
     let pinned = guard::open(
@@ -174,21 +252,37 @@ fn tracks(args: &[String]) -> Result<()> {
         flag(args, "--manifest").map(Path::new),
     )?;
     let mut list = read_list(flag(args, "--list").context("--list FILE")?)?;
-    for t in &list {
-        if !pinned.is_dev(t) {
-            bail!("{t} is not a dev track of the pinned split");
-        }
-    }
+    pinned.check_rows(list.iter().map(String::as_str), false)?;
     let longest: usize = flag(args, "--longest").map_or(Ok(0), str::parse)?;
-    let mut by_size: Vec<(u64, String)> = pinned
+    let candidates: Vec<&str> = pinned
         .dev()
         .filter(|a| !list.iter().any(|l| l == a))
-        .filter_map(|a| fs::metadata(a).ok().map(|m| (m.len(), a.to_string())))
         .collect();
-    by_size.sort_by(|a, b| b.cmp(a));
-    list.extend(by_size.into_iter().take(longest).map(|(_, a)| a));
+    // The duration of every other dev track, on a few threads.
+    let mut timed: Vec<(f64, String)> = vec![];
+    if longest > 0 {
+        let chunk = candidates.len().div_ceil(8).max(1);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = candidates
+                .chunks(chunk)
+                .map(|c| {
+                    scope.spawn(move || {
+                        c.iter()
+                            .map(|a| (duration(a), a.to_string()))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for p in parts {
+                timed.extend(p.join().unwrap_or_default());
+            }
+        });
+    }
+    timed.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    list.extend(timed.into_iter().take(longest).map(|(_, a)| a));
     let out = flag(args, "--out").context("--out FILE")?;
-    fs::write(out, list.join("\n") + "\n")?;
+    let head = header(guard::SPLIT_SHA256, guard::MANIFEST_SHA256);
+    fs::write(out, format!("{head}\n{}\n", list.join("\n")))?;
     eprintln!("{} tracks in {out}", list.len());
     Ok(())
 }
@@ -200,6 +294,7 @@ fn tracks(_: &[String]) -> Result<()> {
 
 fn time(args: &[String]) -> Result<()> {
     let mut tracks = read_list(flag(args, "--tracks").context("--tracks FILE")?)?;
+    vet(args, &tracks)?;
     if let Some(n) = flag(args, "--first") {
         tracks.truncate(n.parse()?);
     }
@@ -239,6 +334,11 @@ fn time(args: &[String]) -> Result<()> {
 fn rss(args: &[String]) -> Result<()> {
     let track = flag(args, "--track").context("--track PATH")?;
     let cell = flag(args, "--cell").context("--cell NAME")?;
+    let list = read_list(flag(args, "--tracks").context("--tracks FILE")?)?;
+    vet(args, &list)?;
+    if !list.iter().any(|t| t == track) {
+        bail!("{track} is not in the vetted track list");
+    }
     let path = PathBuf::from(track);
     let fsio = FsIo::new();
     let mut pcm = Vec::new();
@@ -252,18 +352,60 @@ fn rss(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Per cell, the sum over the tracks of the best times of one matrix.
-fn sums(path: &str) -> Result<BTreeMap<String, (f64, f64)>> {
+/// One matrix: its rows as `(audio, cell) -> (wall, cpu)`.
+type Matrix = BTreeMap<(String, String), (f64, f64)>;
+
+fn matrix(path: &str) -> Result<Matrix> {
     let doc: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
-    let mut sums: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let mut m = Matrix::new();
     for r in doc["rows"].as_array().context("no rows")? {
-        let s = sums
-            .entry(r["cell"].as_str().unwrap().to_string())
-            .or_default();
-        s.0 += r["wall"].as_f64().unwrap();
-        s.1 += r["cpu"].as_f64().unwrap();
+        let key = (
+            r["audio"]
+                .as_str()
+                .context("row without audio")?
+                .to_string(),
+            r["cell"].as_str().context("row without cell")?.to_string(),
+        );
+        let t = (
+            r["wall"].as_f64().context("row without wall")?,
+            r["cpu"].as_f64().context("row without cpu")?,
+        );
+        if m.insert(key.clone(), t).is_some() {
+            bail!("{path}: {} {} is there twice", key.1, key.0);
+        }
     }
-    Ok(sums)
+    Ok(m)
+}
+
+/// Exactly 3 matrices of one tree, all the same (track, cell) set, none empty.
+fn three(files: &[&str], what: &str) -> Result<Vec<Matrix>> {
+    if files.len() != 3 {
+        bail!("{what}: 3 matrices are needed, {} given", files.len());
+    }
+    let all: Vec<Matrix> = files.iter().map(|f| matrix(f)).collect::<Result<_>>()?;
+    if all[0].is_empty() {
+        bail!("{what}: an empty matrix");
+    }
+    for (i, m) in all.iter().enumerate().skip(1) {
+        if !m.keys().eq(all[0].keys()) {
+            bail!(
+                "{what}: matrix {} does not have the rows of matrix 1",
+                i + 1
+            );
+        }
+    }
+    Ok(all)
+}
+
+/// Per cell, the sum over the tracks of the best times of one matrix.
+fn sums(m: &Matrix) -> BTreeMap<String, (f64, f64)> {
+    let mut sums: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for ((_, cell), t) in m {
+        let s = sums.entry(cell.clone()).or_default();
+        s.0 += t.0;
+        s.1 += t.1;
+    }
+    sums
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -272,31 +414,60 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// The median over matrices of a cell's sums: `(wall, cpu)`.
-fn medians(files: &[&str]) -> Result<BTreeMap<String, (f64, f64)>> {
-    let all: Vec<_> = files.iter().map(|f| sums(f)).collect::<Result<_>>()?;
+fn medians(all: &[Matrix]) -> BTreeMap<String, (f64, f64)> {
+    let sums: Vec<_> = all.iter().map(sums).collect();
     let mut out = BTreeMap::new();
-    for cell in all[0].keys() {
-        let w: Vec<f64> = all
+    for cell in sums[0].keys() {
+        let w: Vec<f64> = sums
             .iter()
             .filter_map(|m| m.get(cell))
             .map(|s| s.0)
             .collect();
-        let c: Vec<f64> = all
+        let c: Vec<f64> = sums
             .iter()
             .filter_map(|m| m.get(cell))
             .map(|s| s.1)
             .collect();
         out.insert(cell.clone(), (median(w), median(c)));
     }
-    Ok(out)
+    out
+}
+
+/// NEW has all 8 cells; BASE has the 8, or the 2 chart cells of the legacy tree; each cell of BASE
+/// is over the same tracks as NEW's.
+fn check_cells(base: &Matrix, new: &Matrix) -> Result<()> {
+    let cells = |m: &Matrix| -> std::collections::BTreeSet<String> {
+        m.keys().map(|k| k.1.clone()).collect()
+    };
+    let (cn, cb) = (cells(new), cells(base));
+    if !MODERN_CELLS.iter().all(|c| cn.contains(*c)) || cn.len() != MODERN_CELLS.len() {
+        bail!("NEW does not have exactly the 8 cells: {cn:?}");
+    }
+    let legacy: std::collections::BTreeSet<String> = ["chart_compute_none", "chart_decode_none"]
+        .map(String::from)
+        .into();
+    if cb != cn && cb != legacy {
+        bail!("BASE has the cells {cb:?}: the 8 cells or the 2 chart cells of the legacy tree");
+    }
+    for (audio, cell) in base.keys() {
+        if !new.contains_key(&(audio.clone(), cell.clone())) {
+            bail!("BASE has {cell} on {audio}, NEW has not");
+        }
+    }
+    if cb == cn && base.len() != new.len() {
+        bail!("BASE and NEW are over different tracks");
+    }
+    Ok(())
 }
 
 fn verdict(args: &[String]) -> Result<bool> {
     let limit: f64 = flag(args, "--limit").map_or(Ok(1.02), str::parse)?;
-    let (base, new) = (
-        medians(&values(args, "--base"))?,
-        medians(&values(args, "--new"))?,
+    let (base_m, new_m) = (
+        three(&values(args, "--base"), "BASE")?,
+        three(&values(args, "--new"), "NEW")?,
     );
+    check_cells(&base_m[0], &new_m[0])?;
+    let (base, new) = (medians(&base_m), medians(&new_m));
     println!("| cell | base wall s | new wall s | wall x | base cpu s | new cpu s | cpu x |");
     println!("|---|---|---|---|---|---|---|");
     let mut ok = true;
@@ -319,43 +490,69 @@ fn verdict(args: &[String]) -> Result<bool> {
     Ok(ok)
 }
 
-/// The memory verdict. One process's peak RSS of the same binary on the same track varies by 2 to 4
-/// MB from run to run (allocator and load: measured, Phase 5a), so no single track can show the
-/// design's +max(1 MB, 2 %) per track. The gate is on the whole: over the tracks and cells both
-/// have, the summed lowest peak of NEW may be at most 2 % over BASE's; the tracks that pass the
-/// per-track rule's size are listed, not gating.
+type Rss = BTreeMap<(String, String), f64>;
+
+/// The memory verdict (design §2.3 and §6.2 as revised in Phase 5a R2). One process's peak RSS of the
+/// same binary on the same track varies by 2 to 4 MB from run to run (measured), so each row is the
+/// median of 5 fresh-process runs and the rule is: the sum over all rows of NEW is at most 1.02x
+/// BASE's, and every row is at most BASE's + max(4 MB, 10 %). `expected` is the full set of rows both
+/// must have: a missing row is an error, never skipped. With `reference` the numbers are printed
+/// and the verdict is a pass whatever they are.
 fn judge_rss(
-    base: &BTreeMap<(String, String), f64>,
-    new: &BTreeMap<(String, String), f64>,
-) -> (bool, String) {
-    let (mut sb, mut sn, mut n, mut over) = (0.0, 0.0, 0usize, 0usize);
-    let mut worst = (0.0f64, String::new());
-    for (key, &x) in new {
-        let Some(&b) = base.get(key) else { continue };
+    base: &Rss,
+    new: &Rss,
+    expected: &[(String, String)],
+    reference: bool,
+) -> Result<(bool, String)> {
+    for (name, rows) in [("BASE", base), ("NEW", new)] {
+        let missing: Vec<_> = expected.iter().filter(|k| !rows.contains_key(*k)).collect();
+        if !missing.is_empty() {
+            bail!(
+                "{name} has no memory row for {} of {} (track, cell): first {:?}",
+                missing.len(),
+                expected.len(),
+                missing[0]
+            );
+        }
+    }
+    let (mut sb, mut sn, mut over) = (0.0, 0.0, vec![]);
+    let mut worst = (f64::MIN, String::new());
+    for key in expected {
+        let (b, x) = (base[key], new[key]);
         sb += b;
         sn += x;
-        n += 1;
-        if x > b + (1024.0f64).max(b * 0.02) {
-            over += 1;
+        if x > b + (4096.0f64).max(b * 0.10) {
+            over.push(format!("{} {}: {x:.0} kB over {b:.0} kB", key.1, key.0));
         }
         if x - b > worst.0 {
             worst = (x - b, format!("{} {}", key.1, key.0));
         }
     }
-    let ratio = if sb > 0.0 { sn / sb } else { f64::NAN };
-    let ok = n > 0 && ratio <= 1.02;
-    let text = format!(
-        "{n} tracks and cells: summed peak RSS {sn:.0} kB against {sb:.0} kB = {ratio:.4}x; {over} over the per-track +max(1 MB, 2 %) (noise, not gating); worst +{:.0} kB ({})\nRESULT: {} (limit 1.02x over the whole)",
+    let ratio = sn / sb;
+    let ok = reference || (ratio <= 1.02 && over.is_empty());
+    let mut text = format!(
+        "{} rows: summed median peak RSS {sn:.0} kB against {sb:.0} kB = {ratio:.4}x; worst +{:.0} kB ({})\n",
+        expected.len(),
         worst.0,
-        worst.1,
-        if ok { "PASS" } else { "FAIL" }
+        worst.1
     );
-    (ok, text)
+    for o in &over {
+        text += &format!("FAIL {o} (more than +max(4 MB, 10 %))\n");
+    }
+    if reference {
+        text += "RESULT: reference only (not gating)";
+    } else {
+        text += &format!(
+            "RESULT: {} (sum limit 1.02x, each row at most +max(4 MB, 10 %))",
+            if ok { "PASS" } else { "FAIL" }
+        );
+    }
+    Ok((ok, text))
 }
 
-/// `{"rows": [{"audio","cell","kb"}]}` of both (see [`judge_rss`]).
+/// `{"rows": [{"audio","cell","kb"}]}` of both and the track list (see [`judge_rss`]).
 fn rss_verdict(args: &[String]) -> Result<bool> {
-    let load = |name: &str| -> Result<BTreeMap<(String, String), f64>> {
+    let load = |name: &str| -> Result<Rss> {
         let doc: Value = serde_json::from_str(&fs::read_to_string(
             flag(args, name).with_context(|| name.to_string())?,
         )?)?;
@@ -366,15 +563,27 @@ fn rss_verdict(args: &[String]) -> Result<bool> {
             .map(|r| {
                 (
                     (
-                        r["audio"].as_str().unwrap().to_string(),
-                        r["cell"].as_str().unwrap().to_string(),
+                        r["audio"].as_str().unwrap_or("").to_string(),
+                        r["cell"].as_str().unwrap_or("").to_string(),
                     ),
-                    r["kb"].as_f64().unwrap(),
+                    r["kb"].as_f64().unwrap_or(f64::NAN),
                 )
             })
             .collect())
     };
-    let (ok, text) = judge_rss(&load("--base")?, &load("--new")?);
+    let list = read_list(flag(args, "--tracks").context("--tracks FILE")?)?;
+    let reference = args.iter().any(|a| a == "--reference");
+    // The Phase 0 tree has the chart cell only.
+    let cells: Vec<&str> = if reference {
+        vec![RSS_CELLS[0]]
+    } else {
+        RSS_CELLS.to_vec()
+    };
+    let expected: Vec<(String, String)> = list
+        .iter()
+        .flat_map(|t| cells.iter().map(move |c| (t.clone(), (*c).to_string())))
+        .collect();
+    let (ok, text) = judge_rss(&load("--base")?, &load("--new")?, &expected, reference)?;
     println!("{text}");
     Ok(ok)
 }
@@ -405,51 +614,142 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn matrix(name: &str, wall: f64) -> String {
+    /// A matrix file with the 8 cells (or only the legacy 2) on the tracks `a` and `b`, each cell
+    /// taking `wall` seconds.
+    fn matrix_file(name: &str, wall: f64, cells: &[&str]) -> String {
         let path = env::temp_dir().join(format!("perf_gate_{name}_{}.json", std::process::id()));
-        let rows = json!([
-            {"audio": "a", "cell": "chart_compute_none", "wall": wall, "cpu": wall},
-            {"audio": "b", "cell": "chart_compute_none", "wall": wall, "cpu": wall},
-        ]);
+        let rows: Vec<Value> = ["a", "b"]
+            .iter()
+            .flat_map(|t| {
+                cells
+                    .iter()
+                    .map(move |c| json!({"audio": t, "cell": c, "wall": wall, "cpu": wall}))
+            })
+            .collect();
         fs::write(&path, json!({"rows": rows}).to_string()).unwrap();
         path.display().to_string()
     }
 
-    #[test]
-    fn the_verdict_takes_the_median_of_three_sums_and_the_limit_is_two_percent() {
-        let base = ["b1", "b2", "b3"].map(|n| matrix(n, 1.0));
-        let args = |new: &[String], limit: &str| -> Vec<String> {
-            let mut a: Vec<String> = vec!["--base".into()];
-            a.extend(base.iter().cloned());
-            a.push("--new".into());
-            a.extend(new.iter().cloned());
-            a.extend(["--limit".into(), limit.into()]);
-            a
-        };
-        // One slow matrix of three does not decide: the median does.
-        let noisy = [matrix("n1", 1.0), matrix("n2", 1.5), matrix("n3", 1.01)];
-        assert!(verdict(&args(&noisy, "1.02")).unwrap());
-        let slow = [matrix("s1", 1.03), matrix("s2", 1.04), matrix("s3", 1.5)];
-        assert!(!verdict(&args(&slow, "1.02")).unwrap());
-        let edge = [matrix("e1", 1.02), matrix("e2", 1.02), matrix("e3", 1.02)];
-        assert!(verdict(&args(&edge, "1.0200001")).unwrap());
+    fn args(base: &[String], new: &[String], limit: &str) -> Vec<String> {
+        let mut a: Vec<String> = vec!["--base".into()];
+        a.extend(base.iter().cloned());
+        a.push("--new".into());
+        a.extend(new.iter().cloned());
+        a.extend(["--limit".into(), limit.into()]);
+        a
+    }
+
+    fn three_of(name: &str, walls: [f64; 3], cells: &[&str]) -> Vec<String> {
+        (0..3)
+            .map(|i| matrix_file(&format!("{name}{i}"), walls[i], cells))
+            .collect()
     }
 
     #[test]
-    fn the_memory_gate_is_on_the_sum_and_one_noisy_track_does_not_fail_it() {
-        let m = |v: &[f64]| -> BTreeMap<(String, String), f64> {
-            v.iter()
-                .enumerate()
-                .map(|(i, &x)| ((format!("t{i}"), "c".to_string()), x))
-                .collect()
+    fn the_verdict_takes_the_median_of_three_sums_and_the_limit_is_two_percent() {
+        let base = three_of("b", [1.0; 3], &MODERN_CELLS);
+        // One slow matrix of three does not decide: the median does.
+        let noisy = three_of("n", [1.0, 1.5, 1.01], &MODERN_CELLS);
+        assert!(verdict(&args(&base, &noisy, "1.02")).unwrap());
+        let slow = three_of("s", [1.03, 1.04, 1.5], &MODERN_CELLS);
+        assert!(!verdict(&args(&base, &slow, "1.02")).unwrap());
+        let edge = three_of("e", [1.02; 3], &MODERN_CELLS);
+        assert!(verdict(&args(&base, &edge, "1.0200001")).unwrap());
+    }
+
+    #[test]
+    fn a_legacy_base_is_compared_on_its_two_chart_cells() {
+        let legacy = three_of("l", [1.0; 3], &["chart_compute_none", "chart_decode_none"]);
+        let new = three_of("ln", [0.9; 3], &MODERN_CELLS);
+        assert!(verdict(&args(&legacy, &new, "1.02")).unwrap());
+    }
+
+    #[test]
+    fn the_verdict_refuses_missing_matrices_cells_and_rows() {
+        let base = three_of("m", [1.0; 3], &MODERN_CELLS);
+        let new = three_of("mn", [1.0; 3], &MODERN_CELLS);
+        // Two matrices, not three.
+        assert!(verdict(&args(&base, &new[..2], "1.02")).is_err());
+        // NEW lacks a cell.
+        let fewer = three_of("mf", [1.0; 3], &MODERN_CELLS[..7]);
+        assert!(verdict(&args(&base, &fewer, "1.02")).is_err());
+        // A BASE with a cell set that is neither the 8 nor the legacy 2.
+        let odd = three_of("mo", [1.0; 3], &MODERN_CELLS[..3]);
+        assert!(verdict(&args(&odd, &new, "1.02")).is_err());
+        // Matrices of one tree that do not have the same rows.
+        let mut uneven = three_of("mu", [1.0; 3], &MODERN_CELLS);
+        uneven[1] = matrix_file("mu-short", 1.0, &MODERN_CELLS[..7]);
+        assert!(verdict(&args(&base, &uneven, "1.02")).is_err());
+    }
+
+    fn rss(rows: &[(&str, f64)]) -> Rss {
+        rows.iter()
+            .map(|(t, kb)| ((t.to_string(), "chart_decode_none".to_string()), *kb))
+            .collect()
+    }
+
+    fn keys(tracks: &[&str]) -> Vec<(String, String)> {
+        tracks
+            .iter()
+            .map(|t| (t.to_string(), "chart_decode_none".to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_memory_gate_needs_the_sum_and_every_row() {
+        let want = keys(&["a", "b", "c", "d"]);
+        let base = rss(&[
+            ("a", 20_000.0),
+            ("b", 20_000.0),
+            ("c", 20_000.0),
+            ("d", 20_000.0),
+        ]);
+        let judge = |new: &Rss| judge_rss(&base, new, &want, false).unwrap().0;
+        // One row 3 MB up and one 3 MB down: the sum holds and every row is inside 4 MB.
+        assert!(judge(&rss(&[
+            ("a", 23_000.0),
+            ("b", 17_000.0),
+            ("c", 20_000.0),
+            ("d", 20_000.0)
+        ])));
+        // One row 5 MB up: over max(4 MB, 10 %) = 4 MB, though the sum is 1.0125x.
+        assert!(!judge(&rss(&[
+            ("a", 25_000.0),
+            ("b", 20_000.0),
+            ("c", 20_000.0),
+            ("d", 20_000.0)
+        ])));
+        // Every row 3 % up: each inside its bound, the sum over 1.02x.
+        assert!(!judge(&rss(&[
+            ("a", 20_600.0),
+            ("b", 20_600.0),
+            ("c", 20_600.0),
+            ("d", 20_600.0)
+        ])));
+        // A single big track: 40 MB may grow to 40.8 MB (the sum), not to 41 MB, though 41 MB is inside
+        // the +10 % row bound.
+        let big = rss(&[("a", 40_000.0)]);
+        let one = |kb: f64| {
+            judge_rss(&big, &rss(&[("a", kb)]), &keys(&["a"]), false)
+                .unwrap()
+                .0
         };
-        let base = m(&[20_000.0, 20_000.0, 20_000.0, 20_000.0]);
-        // One track 4 MB up and another 3 MB down: the sum holds.
-        assert!(judge_rss(&base, &m(&[24_000.0, 17_000.0, 20_000.0, 20_000.0])).0);
-        // Every track 3 % up: it fails.
-        assert!(!judge_rss(&base, &m(&[20_600.0; 4])).0);
-        // Nothing in common is no pass.
-        assert!(!judge_rss(&base, &BTreeMap::new()).0);
+        assert!(one(40_800.0));
+        assert!(!one(41_000.0));
+    }
+
+    #[test]
+    fn the_memory_gate_refuses_a_missing_row_and_a_reference_never_fails() {
+        let want = keys(&["a", "b"]);
+        let base = rss(&[("a", 20_000.0), ("b", 20_000.0)]);
+        // NEW lacks a row: an error, not a skipped track.
+        assert!(judge_rss(&base, &rss(&[("a", 20_000.0)]), &want, false).is_err());
+        // So does BASE.
+        assert!(judge_rss(&rss(&[("a", 20_000.0)]), &base, &want, false).is_err());
+        // A reference run prints the growth and passes.
+        let grown = rss(&[("a", 40_000.0), ("b", 40_000.0)]);
+        assert!(judge_rss(&base, &grown, &want, true).unwrap().0);
+        assert!(!judge_rss(&base, &grown, &want, false).unwrap().0);
     }
 
     #[test]
@@ -458,5 +758,13 @@ mod tests {
         assert_eq!(values(&a, "--base"), ["x", "y"]);
         assert_eq!(values(&a, "--new"), ["z"]);
         assert_eq!(median(vec![3.0, 1.0, 2.0]), 2.0);
+    }
+
+    #[test]
+    fn a_runner_without_the_guard_flags_or_with_a_track_twice_is_refused() {
+        let list = vec!["a".to_string(), "a".to_string()];
+        assert!(vet(&[], &list).is_err());
+        let one = vec!["a".to_string()];
+        assert!(vet(&["--split".into(), "test".into()], &one).is_err());
     }
 }
