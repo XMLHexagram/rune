@@ -253,8 +253,11 @@ pub const CUE_LIFT: f64 = 0.1;
 /// (strength [`CUE_IDLE_STRENGTH`]).
 pub const CUE_BARS: u32 = 8;
 pub const CUE_IDLE: f64 = 16.0;
-const CUE_BAR_STRENGTH: f64 = 0.3;
-const CUE_IDLE_STRENGTH: f64 = 0.2;
+pub(crate) const CUE_BAR_STRENGTH: f64 = 0.3;
+pub(crate) const CUE_IDLE_STRENGTH: f64 = 0.2;
+/// The strength of the cue of a section start that lifts the energy, and of one that does not.
+pub(crate) const CUE_SECTION_LIFT_STRENGTH: f64 = 1.0;
+pub(crate) const CUE_SECTION_STRENGTH: f64 = 0.5;
 /// The `locked` from which the beat counts as steady enough to count bars for cues.
 const CUE_LOCKED: f64 = crate::switching::FOLLOWED as f64;
 /// The least time (seconds) between two cues: a later one is dropped.
@@ -678,7 +681,7 @@ impl Signals {
         self.cue *= (-dt / CUE_DECAY).exp();
         let section = (input.chart.is_some() && m.sections > 0).then(|| {
             let lift = f64::from(m.section_energy) > self.section_energy + CUE_LIFT;
-            if lift { 1.0 } else { 0.5 }
+            if lift { CUE_SECTION_LIFT_STRENGTH } else { CUE_SECTION_STRENGTH }
         });
         let section_soon =
             input.chart.is_some() && m.section_left > 0.0 && f64::from(m.section_left) < CUE_GAP;

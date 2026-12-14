@@ -24,7 +24,7 @@ mod live;
 mod looks;
 mod manifest;
 pub mod rv;
-mod signals;
+pub(crate) mod signals;
 mod stepper;
 
 use crate::bind::{Bindings, Frame};

@@ -1390,14 +1390,25 @@ pub(crate) mod tests {
         );
     }
 
-    /// The discrete cue strengths the scene signals emit are {1.0, 0.5, 0.3, 0.2}
-    /// (`scene/signals.rs`, `cues`). Each threshold of `runtime.toml` that reads them is a
+    /// The discrete cue strengths the scene signals emit are the four constants of
+    /// `scene/signals.rs` (`CUE_SECTION_LIFT_STRENGTH`, `CUE_SECTION_STRENGTH`, `CUE_BAR_STRENGTH`,
+    /// `CUE_IDLE_STRENGTH`), read here so the test follows them. Each threshold of `runtime.toml` that reads them is a
     /// routing: it picks a subset of that set, and any value in the stated interval picks the
     /// same one (`C (routing: ...)`).
     #[test]
     fn the_cue_thresholds_route_the_discrete_cue_set() {
         let binds = RuntimeBindings::embedded();
-        let set = [1.0f32, 0.5, 0.3, 0.2];
+        use crate::scene::signals::{
+            CUE_BAR_STRENGTH, CUE_IDLE_STRENGTH, CUE_SECTION_LIFT_STRENGTH, CUE_SECTION_STRENGTH,
+        };
+        let set = [
+            CUE_SECTION_LIFT_STRENGTH as f32,
+            CUE_SECTION_STRENGTH as f32,
+            CUE_BAR_STRENGTH as f32,
+            CUE_IDLE_STRENGTH as f32,
+        ];
+        let [top, sec, bar, idle] = set;
+        assert!(top > sec && sec > bar && bar > idle && idle > 0.0, "the cue set is ordered");
         let above = |x: f32| f32::from_bits(x.to_bits() + 1);
         let cue = |value: f32| MusicValues {
             has_chart: 1,
@@ -1419,26 +1430,26 @@ pub(crate) mod tests {
         let strong = &binds.moments.strong[0];
         assert_eq!(strong.strength, 0.8, "moments.strong.strength");
         let only_one = vec![true, false, false, false];
-        for s in [above(0.5), 0.8, 1.0] {
+        for s in [above(sec), 0.8, top] {
             assert_eq!(routed(strong, s), only_one, "moments.strong.strength {s}");
         }
-        assert_ne!(routed(strong, 0.5), only_one);
-        assert_ne!(routed(strong, above(1.0)), only_one);
+        assert_ne!(routed(strong, sec), only_one);
+        assert_ne!(routed(strong, above(top)), only_one);
 
         // moments.medium@cues.strength: 0.5 selects {1.0, 0.5}; the interval is (0.3, 0.5].
         let medium = &binds.moments.medium[0];
         assert_eq!(medium.pick.source.name, "cues");
         assert_eq!(medium.strength, 0.5, "moments.medium@cues.strength");
         let two = vec![true, true, false, false];
-        for s in [above(0.3), 0.5] {
+        for s in [above(bar), sec] {
             assert_eq!(routed(medium, s), two, "moments.medium@cues.strength {s}");
         }
-        assert_ne!(routed(medium, 0.3), two);
-        assert_ne!(routed(medium, above(0.5)), two);
+        assert_ne!(routed(medium, bar), two);
+        assert_ne!(routed(medium, above(sec)), two);
 
         // look.change.strength (a chart): the same set and interval as the medium moment.
         // look.change.strength_unlabelled (no chart): 0.0 selects every cue; the interval is
-        // [0.0, 0.2].
+        // [0.0, idle].
         let looks = &binds.looks;
         assert_eq!(looks.strength, 0.5, "look.change.strength");
         assert_eq!(
@@ -1452,11 +1463,11 @@ pub(crate) mod tests {
             };
             set.iter().map(|&v| l.cue(&cue(v)).is_some()).collect()
         };
-        for s in [above(0.3), 0.5] {
+        for s in [above(bar), sec] {
             assert_eq!(section(s), two, "look.change.strength {s}");
         }
-        assert_ne!(section(0.3), two);
-        assert_ne!(section(above(0.5)), two);
+        assert_ne!(section(bar), two);
+        assert_ne!(section(above(sec)), two);
         let unlabelled = |strength_unlabelled: f32| -> Vec<bool> {
             let l = LookBinds {
                 strength_unlabelled,
@@ -1474,10 +1485,10 @@ pub(crate) mod tests {
                 .collect()
         };
         let all = vec![true; 4];
-        for s in [0.0, 0.2] {
+        for s in [0.0, idle] {
             assert_eq!(unlabelled(s), all, "look.change.strength_unlabelled {s}");
         }
-        assert_ne!(unlabelled(above(0.2)), all);
+        assert_ne!(unlabelled(above(idle)), all);
 
         // moments.medium@impacts.strength: 0.0 is the lower bound of an impact's non-negative
         // strength, so the comparison is true for every impact that came; it does not read the
