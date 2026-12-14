@@ -8,7 +8,11 @@
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
 //!                       [--out FILE] [--no-charts] [--pool]
-//! eval select BASE CUR RUN... --objective NAME [...]    # the stage P decision rule, see support/select.rs
+//! eval select BASE CUR RUN... --objective NAME [...] [--folds P5-FOLDS.json --split-file FILE]
+//!                       # the stage P decision rule, and with --folds the nested selection of
+//!                       # Phase 5 on the committed outer folds, see support/select.rs
+//! eval make-folds --split-file S --manifest M --corpus DIR --out P5-FOLDS.json [--seed N]
+//!                       # the generator of the committed outer folds (dev only, corpus left out)
 //! ```
 //!
 //! Sweeps (stage P): `--sweep name=v1,v2` runs one value at a time, `--grid a=v1,v2 --grid b=w1,w2`
@@ -1247,6 +1251,52 @@ fn run_once(
     Ok(())
 }
 
+/// `eval make-folds --split-file S --manifest M --corpus DIR --out FILE [--seed N]`: writes the outer
+/// folds of Phase 5 (`select::folds_document`) for the 864 dev tracks of the pinned split. The tracks
+/// are made by the code's rule and must be the pinned split's dev tracks, group for group.
+fn make_folds_command(argv: &[String]) -> Result<()> {
+    let mut a = Args::default();
+    let (mut out, mut seed) = (None::<PathBuf>, select::DEFAULT_FOLDS_SEED);
+    let mut it = argv.iter().cloned();
+    while let Some(k) = it.next() {
+        let mut val = |what: &str| it.next().with_context(|| format!("{k} needs {what}"));
+        match k.as_str() {
+            "--split-file" => a.split_file = Some(val("a file")?.into()),
+            "--manifest" => a.manifest = Some(val("a file")?.into()),
+            "--corpus" => a.corpus = Some(val("a directory")?.into()),
+            "--gtzan-filtered" => a.gtzan_lists = Some(val("a directory")?.into()),
+            "--out" => out = Some(val("a file")?.into()),
+            "--seed" => seed = val("a number")?.parse()?,
+            other => bail!(
+                "unknown argument {other}; eval make-folds --split-file S --manifest M --corpus DIR --out FILE [--seed N]"
+            ),
+        }
+    }
+    let pinned = guard::open(Some("dev"), a.split_file.as_deref(), a.manifest.as_deref())?;
+    let out = out.context("--out FILE is needed")?;
+    if a.corpus.is_none() {
+        bail!("--corpus DIR is needed: the corpus cell is left out of the folds and listed");
+    }
+    let (tracks, _) = load_tracks(&a)?;
+    let dev: Vec<Track> = tracks.into_iter().filter(|t| t.split == "dev").collect();
+    pinned.check_rows(dev.iter().filter_map(|t| t.audio.to_str()), true)?;
+    for t in &dev {
+        let audio = t.audio.display().to_string();
+        if pinned.group_of(&audio) != Some(t.group.as_str()) {
+            bail!("{audio}: the group of the code's rule differs from the split file's");
+        }
+    }
+    let doc = select::folds_document(&dev, seed);
+    fs::write(&out, serde_json::to_vec_pretty(&doc)?)?;
+    println!(
+        "{}: hash {}, folds {}",
+        out.display(),
+        doc["hash"].as_str().unwrap_or(""),
+        doc["counts"]["fold"]
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
@@ -1258,6 +1308,7 @@ fn main() -> Result<()> {
         }
         Some("one") => return runtime::one(&argv[1..]),
         Some("ab") => return runtime::ab(&argv[1..]),
+        Some("make-folds") => return make_folds_command(&argv[1..]),
         Some("select") => {
             if !select::run(&argv[1..])? {
                 std::process::exit(1);

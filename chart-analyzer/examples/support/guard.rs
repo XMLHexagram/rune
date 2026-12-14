@@ -43,6 +43,8 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 pub struct Pinned {
     dev: BTreeSet<String>,
     all: BTreeMap<String, String>,
+    /// The group of each track (`groups` of the split file; the key is `dataset:name`).
+    groups: BTreeMap<String, String>,
 }
 
 /// Opens the pinned split. `split` is the value of `--split` (it must be `dev`), `split_file` and
@@ -95,7 +97,16 @@ fn open_checked(
         .filter(|(_, s)| s.as_str() == "dev")
         .map(|(k, _)| k.clone())
         .collect();
-    Ok(Pinned { dev, all })
+    let groups: BTreeMap<String, String> = doc
+        .get("groups")
+        .and_then(Value::as_object)
+        .map(|g| {
+            g.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Pinned { dev, all, groups })
 }
 
 impl Pinned {
@@ -108,7 +119,25 @@ impl Pinned {
                 .iter()
                 .map(|s| (s.to_string(), "dev".to_string()))
                 .collect(),
+            groups: BTreeMap::new(),
         }
+    }
+
+    /// [`Pinned::of_dev_tracks`] with a group (`dataset:name`) for each track, as `(audio, group)`.
+    #[cfg(test)]
+    pub fn of_dev_tracks_in_groups(dev: &[(&str, &str)]) -> Pinned {
+        let names: Vec<&str> = dev.iter().map(|(a, _)| *a).collect();
+        let mut p = Pinned::of_dev_tracks(&names);
+        p.groups = dev
+            .iter()
+            .map(|(a, g)| (a.to_string(), g.to_string()))
+            .collect();
+        p
+    }
+
+    /// The group of a track of the split file (`dataset:name`), if the file lists one.
+    pub fn group_of(&self, audio: &str) -> Option<&str> {
+        self.groups.get(audio).map(String::as_str)
     }
 
     /// The dev tracks, sorted.

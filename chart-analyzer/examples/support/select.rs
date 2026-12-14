@@ -5,7 +5,7 @@
 //! eval select BASE CUR RUN... --objective NAME [--rung 1|3] [--min-gain 0.002]
 //!             [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR]
 //!             [--waive TEXT]... [--plan-eval BIN [--manifest FILE] [--plan-when beats|always]]
-//!             [--subset dev] [--out FILE]
+//!             [--subset dev] [--out FILE] [--folds P5-FOLDS.json --split-file FILE]
 //! ```
 //!
 //! BASE is the frozen dev run (the stage P base), CUR the current accepted run, each RUN a candidate:
@@ -50,9 +50,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::compare::{self, Options, gating_cell};
+use super::guard;
 use super::metrics::{self, Bin, ECE_BINS};
 use super::{BOOTSTRAP_REPS, data, field, hash_of, read_rows, row_bins, str_field};
 
@@ -82,6 +83,10 @@ pub enum Kind {
     MeterAcc,
     /// The ECE of the beat confidence, scored out of fold.
     EceOof5,
+    /// The ECE of `meter.confidence` read as P(meter correct), from the bins `meter_ece_bins`.
+    MeterEce,
+    /// The Youden J of `pulse` against the fixed label `usable_grid`, on the beat-annotated tracks.
+    Youden,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -92,7 +97,7 @@ pub struct Objective {
     pub what: &'static str,
 }
 
-pub const OBJECTIVES: [Objective; 7] = [
+pub const OBJECTIVES: [Objective; 10] = [
     Objective {
         name: "beat_f",
         kind: Kind::Field("beat_f"),
@@ -135,6 +140,24 @@ pub const OBJECTIVES: [Objective; 7] = [
         dir: Dir::Higher,
         what: "meter accuracy (Ballroom style gives the meter)",
     },
+    Objective {
+        name: "youden_usable_grid",
+        kind: Kind::Youden,
+        dir: Dir::Higher,
+        what: "Youden J of the pulse against the fixed usable-grid label (threshold from the training folds)",
+    },
+    Objective {
+        name: "meter_ece",
+        kind: Kind::MeterEce,
+        dir: Dir::Lower,
+        what: "ECE of the meter confidence read as P(meter correct)",
+    },
+    Objective {
+        name: "chart_note_f",
+        kind: Kind::Field("chart_note_f"),
+        dir: Dir::Higher,
+        what: "chart note F (SMD)",
+    },
 ];
 
 pub fn objective_named(name: &str) -> Result<Objective> {
@@ -168,17 +191,52 @@ pub fn expected_meter(cell: &str) -> Option<u32> {
 enum Side {
     V(f64),
     B([Bin; ECE_BINS]),
+    /// A track of the Youden objective before a threshold is applied: its fixed label and score.
+    Y {
+        label: bool,
+        score: f64,
+    },
+    /// The same with the threshold applied: the label and the prediction.
+    Yp {
+        label: bool,
+        pred: bool,
+    },
 }
 
 /// The statistic of one cell over its tracks: the mean of the numbers, or the ECE of the summed bins.
 fn cell_stat(sides: &[Side]) -> Option<f64> {
     match sides.first()? {
+        Side::Y { .. } => {
+            let pairs: Vec<(bool, f64)> = sides
+                .iter()
+                .filter_map(|s| match s {
+                    Side::Y { label, score } => Some((*label, *score)),
+                    _ => None,
+                })
+                .collect();
+            youden_max(&pairs).map(|(j, _)| j)
+        }
+        Side::Yp { .. } => {
+            let (mut p, mut n, mut tp, mut fp) = (0.0, 0.0, 0.0, 0.0);
+            for s in sides {
+                if let Side::Yp { label, pred } = s {
+                    if *label {
+                        p += 1.0;
+                        tp += f64::from(*pred);
+                    } else {
+                        n += 1.0;
+                        fp += f64::from(*pred);
+                    }
+                }
+            }
+            (p > 0.0 && n > 0.0).then(|| tp / p - fp / n)
+        }
         Side::V(_) => {
             let v: Vec<f64> = sides
                 .iter()
                 .filter_map(|s| match s {
                     Side::V(x) => Some(*x),
-                    Side::B(_) => None,
+                    _ => None,
                 })
                 .collect();
             metrics::mean(&v)
@@ -227,7 +285,69 @@ fn side_of(o: &Objective, row: &Value) -> Option<Side> {
             Some(Side::V(f64::from(got == want as f64)))
         }
         Kind::EceOof5 => row_bins(row).map(Side::B),
+        Kind::MeterEce => bins_field(row, "meter_ece_bins").map(Side::B),
+        Kind::Youden => {
+            // Only beat-annotated tracks (a `beat_f` in the row) are scored.
+            field(row, "beat_f")?;
+            let label = field(row, "usable_grid")? > 0.5;
+            Some(Side::Y {
+                label,
+                score: field(row, "pulse")?,
+            })
+        }
     }
+}
+
+/// The reliability bins in the row's field `key` (the layout of `ece_bins`).
+fn bins_field(row: &Value, key: &str) -> Option<[Bin; ECE_BINS]> {
+    let a = row.get(key)?.as_array()?;
+    let mut bins = [Bin::default(); ECE_BINS];
+    for (b, v) in bins.iter_mut().zip(a) {
+        let v: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
+        *b = Bin {
+            n: *v.first()?,
+            conf: *v.get(1)?,
+            hit: *v.get(2)?,
+        };
+    }
+    Some(bins)
+}
+
+/// Whether a row is of the `corpus` cell: left out of every selection and every score.
+pub fn is_corpus_row(row: &Value) -> bool {
+    str_field(row, "dataset") == "corpus" || str_field(row, "cell").starts_with("corpus/")
+}
+
+/// The Youden J (the largest TPR − FPR over thresholds, a track is predicted positive when its
+/// score is at least the threshold) of `(label, score)` pairs, with the threshold that gives it
+/// (the highest one on a tie); `None` without both classes.
+pub fn youden_max(pairs: &[(bool, f64)]) -> Option<(f64, f64)> {
+    let p = pairs.iter().filter(|x| x.0).count() as f64;
+    let n = pairs.len() as f64 - p;
+    if p == 0.0 || n == 0.0 {
+        return None;
+    }
+    let mut v: Vec<(bool, f64)> = pairs.to_vec();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let (mut tp, mut fp) = (0.0, 0.0);
+    let mut best: Option<(f64, f64)> = None;
+    let mut i = 0;
+    while i < v.len() {
+        let t = v[i].1;
+        while i < v.len() && v[i].1 == t {
+            if v[i].0 {
+                tp += 1.0;
+            } else {
+                fp += 1.0;
+            }
+            i += 1;
+        }
+        let j = tp / p - fp / n;
+        if best.is_none_or(|b| j > b.0) {
+            best = Some((j, t));
+        }
+    }
+    best
 }
 
 /// The paired tracks of the subset that both rows have the objective on (a failed track pairs
@@ -241,6 +361,7 @@ fn pair_items(o: &Objective, cur: &[Value], run: &[Value], subset: &str) -> Vec<
         };
         if c.get("error").is_some()
             || r.get("error").is_some()
+            || is_corpus_row(r)
             || (subset != "all" && str_field(r, "split") != subset)
         {
             continue;
@@ -368,7 +489,10 @@ pub fn oof_procedure(rows: &[&[Value]], subset: &str, key: &str, reps: usize) ->
     for rs in rows {
         let mut m = BTreeMap::new();
         for r in *rs {
-            if r.get("error").is_some() || (subset != "all" && str_field(r, "split") != subset) {
+            if r.get("error").is_some()
+                || is_corpus_row(r)
+                || (subset != "all" && str_field(r, "split") != subset)
+            {
                 continue;
             }
             if let (Some(Side::B(b)), cell) = (side_of(&o, r), str_field(r, "cell")) {
@@ -438,6 +562,786 @@ pub fn oof_procedure(rows: &[&[Value]], subset: &str, key: &str, reps: usize) ->
         best_in_sample,
         interval: gain_interval(&items, o.dir, key, reps),
     }
+}
+
+// ---- Phase 5: nested selection on the pinned outer folds ---------------------------------------
+//
+// `--folds P5-FOLDS.json` (design §5.1): the dev tracks are in 5 fixed outer folds (groups never
+// split, the `corpus` cell left out). For each outer fold k, the choice among CUR and the RUNs is made
+// on the other four folds only, and fold k is scored once with that choice; the estimate is the five
+// scored folds put together, and its interval is a paired bootstrap over GROUPS within each cell,
+// with the seed of the folds file.
+
+/// Draws of the group bootstrap (design §5.1.1).
+pub const P5_BOOTSTRAP_REPS: usize = 2000;
+/// The share of the scored tracks that must change for a factor to have a response (design §5.1.3a).
+pub const MIN_RESPONSE_SHARE: f64 = 0.05;
+/// The level of the TOST (design §5.1.5).
+pub const TOST_ALPHA: f64 = 0.05;
+/// Outer folds.
+pub const OUTER_FOLDS: usize = 5;
+/// The default seed of `eval make-folds`.
+pub const DEFAULT_FOLDS_SEED: u64 = 0x5EED_0005;
+
+/// The hash of the folds: SHA-256 over the sorted audio paths of each fold, one per line, folds in
+/// order with a blank line between them.
+pub fn folds_hash(folds: &[Vec<String>]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut text = String::new();
+    for (i, f) in folds.iter().enumerate() {
+        if i > 0 {
+            text.push('\n');
+        }
+        let mut v: Vec<&str> = f.iter().map(String::as_str).collect();
+        v.sort_unstable();
+        for a in v {
+            text.push_str(a);
+            text.push('\n');
+        }
+    }
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// The outer folds of `P5-FOLDS.json`, checked against the pinned split.
+#[derive(Clone, Debug)]
+pub struct Folds {
+    pub seed: u64,
+    pub hash: String,
+    pub folds: Vec<Vec<String>>,
+    pub excluded_corpus: Vec<String>,
+    fold_of: BTreeMap<String, usize>,
+    group_of: BTreeMap<String, String>,
+}
+
+impl Folds {
+    /// The outer fold of a track.
+    pub fn fold_of(&self, audio: &str) -> Option<usize> {
+        self.fold_of.get(audio).copied()
+    }
+
+    /// The group of a track (that of the split file).
+    pub fn group_of(&self, audio: &str) -> Option<&str> {
+        self.group_of.get(audio).map(String::as_str)
+    }
+}
+
+/// Reads and checks the folds file against the pinned split (see [`parse_folds`]).
+pub fn load_folds(path: &Path, pinned: &guard::Pinned) -> Result<Folds> {
+    let bytes = fs::read(path).with_context(|| format!("--folds {}", path.display()))?;
+    let doc: Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} is not JSON", path.display()))?;
+    parse_folds(&doc, pinned, guard::SPLIT_SHA256, guard::MANIFEST_SHA256)
+        .with_context(|| format!("{}", path.display()))
+}
+
+/// The folds of a document `{seed, split_sha256, manifest_sha256, folds, excluded_corpus, hash}`.
+/// Refused: other hashes than the given ones; not 5 folds; a track in two folds, in no fold (every
+/// dev track that is not `corpus`), that is not a dev track of the split, or of the `corpus`; a group
+/// in two folds; `excluded_corpus` that is not the dev `corpus` tracks; a wrong `hash`.
+pub fn parse_folds(
+    doc: &Value,
+    pinned: &guard::Pinned,
+    split_sha: &str,
+    manifest_sha: &str,
+) -> Result<Folds> {
+    for (key, want) in [
+        ("split_sha256", split_sha),
+        ("manifest_sha256", manifest_sha),
+    ] {
+        match doc.get(key).and_then(Value::as_str) {
+            Some(got) if got == want => {}
+            Some(got) => bail!("the folds were made with another {key}: {got}, not {want}"),
+            None => bail!("the folds file has no {key}"),
+        }
+    }
+    let seed = doc
+        .get("seed")
+        .and_then(Value::as_u64)
+        .context("the folds file has no seed (a number)")?;
+    let strings = |v: &Value, what: &str| -> Result<Vec<String>> {
+        v.as_array()
+            .with_context(|| format!("{what} is not a list"))?
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_string)
+                    .with_context(|| format!("{what} has a track that is not a text"))
+            })
+            .collect()
+    };
+    let folds: Vec<Vec<String>> = doc
+        .get("folds")
+        .and_then(Value::as_array)
+        .context("the folds file has no folds")?
+        .iter()
+        .map(|f| strings(f, "a fold"))
+        .collect::<Result<_>>()?;
+    if folds.len() != OUTER_FOLDS {
+        bail!("{} folds, not {OUTER_FOLDS}", folds.len());
+    }
+    let is_corpus = |a: &str| pinned.group_of(a).is_some_and(|g| g.starts_with("corpus:"));
+    let (mut fold_of, mut group_of) = (BTreeMap::new(), BTreeMap::new());
+    let mut group_fold: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, f) in folds.iter().enumerate() {
+        for a in f {
+            if !pinned.is_dev(a) {
+                bail!("{a} is not a dev track of the pinned split");
+            }
+            if is_corpus(a) {
+                bail!("{a} is a corpus track: the corpus cell is in no fold");
+            }
+            if let Some(j) = fold_of.insert(a.clone(), k) {
+                bail!("{a} is in two folds ({j} and {k})");
+            }
+            let g = pinned.group_of(a).unwrap_or(a.as_str()).to_string();
+            if let Some(j) = group_fold.insert(g.clone(), k)
+                && j != k
+            {
+                bail!("the group {g} is split between folds {j} and {k}");
+            }
+            group_of.insert(a.clone(), g);
+        }
+    }
+    let missing: Vec<&str> = pinned
+        .dev()
+        .filter(|a| !is_corpus(a) && !fold_of.contains_key(*a))
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "{} dev tracks are in no fold, for example {}",
+            missing.len(),
+            missing[0]
+        );
+    }
+    let excluded = strings(
+        doc.get("excluded_corpus")
+            .context("the folds file has no excluded_corpus")?,
+        "excluded_corpus",
+    )?;
+    let want: BTreeSet<&str> = pinned.dev().filter(|a| is_corpus(a)).collect();
+    let got: BTreeSet<&str> = excluded.iter().map(String::as_str).collect();
+    if want != got || got.len() != excluded.len() {
+        bail!(
+            "excluded_corpus has {} tracks, the dev corpus cell {}: they must be the same",
+            excluded.len(),
+            want.len()
+        );
+    }
+    let hash = folds_hash(&folds);
+    match doc.get("hash").and_then(Value::as_str) {
+        Some(h) if h == hash => {}
+        Some(h) => bail!("the hash of the folds file is {h}, the folds give {hash}"),
+        None => bail!("the folds file has no hash"),
+    }
+    Ok(Folds {
+        seed,
+        hash,
+        folds,
+        excluded_corpus: excluded,
+        fold_of,
+        group_of,
+    })
+}
+
+/// One track of a nested selection: its pooled cell, group and outer fold, and what each candidate
+/// (0 is CUR) gives for the objective.
+#[derive(Clone, Debug)]
+pub struct Rec {
+    cell: String,
+    group: String,
+    fold: usize,
+    sides: Vec<Side>,
+}
+
+/// What a nested selection counted and left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coverage {
+    /// Tracks scored.
+    pub scored: usize,
+    /// `corpus` rows: left out of every score, reported only.
+    pub corpus: usize,
+    /// Rows that failed, or are in some candidate and not in another.
+    pub errors: usize,
+    /// Rows that lack the objective's fields.
+    pub not_scored: usize,
+    /// For `youden_usable_grid`: rows without a beat truth (no `beat_f`), counted apart.
+    pub no_beat_truth: usize,
+}
+
+/// The tracks that every candidate (`cands[0]` is CUR) has the objective for, with their folds.
+pub fn build_recs(
+    o: &Objective,
+    cands: &[&[Value]],
+    folds: &Folds,
+    subset: &str,
+) -> Result<(Vec<Rec>, Coverage)> {
+    let by_audio: Vec<BTreeMap<&str, &Value>> = cands
+        .iter()
+        .map(|rs| rs.iter().map(|r| (str_field(r, "audio"), r)).collect())
+        .collect();
+    let (mut recs, mut cov) = (vec![], Coverage::default());
+    for c in cands[0] {
+        let audio = str_field(c, "audio");
+        if is_corpus_row(c) {
+            cov.corpus += 1;
+            continue;
+        }
+        if subset != "all" && str_field(c, "split") != subset {
+            continue;
+        }
+        let rows: Option<Vec<&Value>> = by_audio.iter().map(|m| m.get(audio).copied()).collect();
+        let Some(rows) = rows.filter(|rs| rs.iter().all(|r| r.get("error").is_none())) else {
+            cov.errors += 1;
+            continue;
+        };
+        let Some(fold) = folds.fold_of(audio) else {
+            bail!("{audio} is a dev row that is in no fold of the folds file");
+        };
+        let sides: Option<Vec<Side>> = rows.iter().map(|r| side_of(o, r)).collect();
+        let Some(sides) = sides else {
+            if o.kind == Kind::Youden && field(c, "beat_f").is_none() {
+                cov.no_beat_truth += 1;
+            } else {
+                cov.not_scored += 1;
+            }
+            continue;
+        };
+        recs.push(Rec {
+            cell: gating_cell(str_field(c, "cell")).to_string(),
+            group: folds.group_of(audio).unwrap_or(audio).to_string(),
+            fold,
+            sides,
+        });
+    }
+    cov.scored = recs.len();
+    Ok((recs, cov))
+}
+
+fn balanced(pairs: &[(&str, Side)]) -> Option<f64> {
+    let mut cells: BTreeMap<&str, Vec<Side>> = BTreeMap::new();
+    for (c, s) in pairs {
+        cells.entry(c).or_default().push(*s);
+    }
+    let stats: Vec<f64> = cells.values().filter_map(|s| cell_stat(s)).collect();
+    metrics::mean(&stats)
+}
+
+/// The Youden threshold of candidate `c` fitted on the tracks of the `train` folds only.
+fn fit_threshold(recs: &[Rec], train: &[usize], c: usize) -> Option<f64> {
+    let pairs: Vec<(bool, f64)> = recs
+        .iter()
+        .filter(|r| train.contains(&r.fold))
+        .filter_map(|r| match r.sides[c] {
+            Side::Y { label, score } => Some((label, score)),
+            _ => None,
+        })
+        .collect();
+    youden_max(&pairs).map(|(_, t)| t)
+}
+
+/// The sides of the tracks of fold `test` (by index into `recs`) for candidate `c`, as scored with
+/// what is fitted on the `train` folds (the Youden threshold): `None` where it cannot be scored.
+fn heldout(
+    o: &Objective,
+    recs: &[Rec],
+    train: &[usize],
+    test: usize,
+    c: usize,
+) -> Vec<(usize, Option<Side>)> {
+    let thr = (o.kind == Kind::Youden)
+        .then(|| fit_threshold(recs, train, c))
+        .flatten();
+    recs.iter()
+        .enumerate()
+        .filter(|(_, r)| r.fold == test)
+        .map(|(i, r)| {
+            let side = match r.sides[c] {
+                Side::Y { label, score } => thr.map(|t| Side::Yp {
+                    label,
+                    pred: score >= t,
+                }),
+                s => Some(s),
+            };
+            (i, side)
+        })
+        .collect()
+}
+
+fn better(dir: Dir, a: f64, b: f64) -> bool {
+    match dir {
+        Dir::Higher => a > b,
+        Dir::Lower => a < b,
+    }
+}
+
+/// The value of candidate `c` on the tracks of `folds`, by what the choice may read: the
+/// cell-balanced statistic, and for the Youden objective an inner cross-validation by those folds
+/// (the threshold of each inner fold is fitted on the others).
+fn inner_value(o: &Objective, recs: &[Rec], folds: &[usize], c: usize) -> Option<f64> {
+    let mut pairs: Vec<(&str, Side)> = vec![];
+    if o.kind == Kind::Youden {
+        for &j in folds {
+            let train: Vec<usize> = folds.iter().copied().filter(|&f| f != j).collect();
+            for (i, s) in heldout(o, recs, &train, j, c) {
+                pairs.extend(s.map(|s| (recs[i].cell.as_str(), s)));
+            }
+        }
+    } else {
+        pairs.extend(
+            recs.iter()
+                .filter(|r| folds.contains(&r.fold))
+                .map(|r| (r.cell.as_str(), r.sides[c])),
+        );
+    }
+    balanced(&pairs)
+}
+
+/// The candidate with the best value on `folds`; CUR (0) unless another is strictly better.
+fn pick(o: &Objective, recs: &[Rec], ncand: usize, folds: &[usize]) -> usize {
+    let mut best: (usize, Option<f64>) = (0, inner_value(o, recs, folds, 0));
+    for c in 1..ncand {
+        let v = inner_value(o, recs, folds, c);
+        if let Some(v) = v
+            && best.1.is_none_or(|b| better(o.dir, v, b))
+        {
+            best = (c, Some(v));
+        }
+    }
+    best.0
+}
+
+/// One paired track of a group bootstrap.
+#[derive(Clone, Copy, Debug)]
+struct GItem<'a> {
+    cell: &'a str,
+    group: &'a str,
+    cur: Side,
+    run: Side,
+}
+
+/// A paired difference with its group-bootstrap distribution.
+#[derive(Clone, Debug)]
+pub struct Boot {
+    pub run: f64,
+    pub cur: f64,
+    pub point: f64,
+    /// The 95 % interval (2.5 % and 97.5 % points).
+    pub lo: f64,
+    pub hi: f64,
+    /// The 90 % interval (5 % and 95 % points), for the power check.
+    pub lo90: f64,
+    pub hi90: f64,
+    /// The gain of every draw, sorted (the distribution the TOST reads).
+    pub diffs: Vec<f64>,
+    pub cells: usize,
+    pub groups: usize,
+    pub tracks: usize,
+}
+
+impl Boot {
+    /// The shape `decide` reads.
+    pub fn interval(&self) -> Interval {
+        Interval {
+            run: self.run,
+            cur: self.cur,
+            point: self.point,
+            lo: self.lo,
+            hi: self.hi,
+            cells: self.cells,
+            tracks: self.tracks,
+        }
+    }
+}
+
+/// The gain of `items` with its paired GROUP bootstrap: within each cell the groups are resampled
+/// with replacement (a group brings all its tracks, the same ones on both sides), `reps` times, the
+/// generator seeded by `seed` and `key`.
+fn group_bootstrap(items: &[GItem], dir: Dir, seed: u64, key: &str, reps: usize) -> Option<Boot> {
+    let all = |pick: fn(&GItem) -> Side| {
+        let pairs: Vec<(&str, Side)> = items.iter().map(|i| (i.cell, pick(i))).collect();
+        balanced(&pairs)
+    };
+    let (cur, run) = (all(|i| i.cur)?, all(|i| i.run)?);
+    let mut cells: BTreeMap<&str, BTreeMap<&str, Vec<&GItem>>> = BTreeMap::new();
+    for it in items {
+        cells
+            .entry(it.cell)
+            .or_default()
+            .entry(it.group)
+            .or_default()
+            .push(it);
+    }
+    let cells: Vec<Vec<&Vec<&GItem>>> = cells.values().map(|g| g.values().collect()).collect();
+    let n_groups: usize = cells.iter().map(Vec::len).sum();
+    let mut rng = metrics::SplitMix(seed ^ metrics::fnv1a(key.as_bytes()));
+    let mut gains = Vec::with_capacity(reps);
+    for _ in 0..reps {
+        let (mut a, mut b) = (vec![], vec![]);
+        for groups in &cells {
+            let (mut sa, mut sb) = (vec![], vec![]);
+            for _ in 0..groups.len() {
+                for m in groups[rng.below(groups.len())] {
+                    sa.push(m.cur);
+                    sb.push(m.run);
+                }
+            }
+            if let (Some(x), Some(y)) = (cell_stat(&sa), cell_stat(&sb)) {
+                a.push(x);
+                b.push(y);
+            }
+        }
+        if let (Some(x), Some(y)) = (metrics::mean(&a), metrics::mean(&b)) {
+            gains.push(sign(dir) * (y - x));
+        }
+    }
+    if gains.is_empty() {
+        return None;
+    }
+    gains.sort_by(f64::total_cmp);
+    let pick =
+        |q: f64| gains[((q * (gains.len() - 1) as f64).round() as usize).min(gains.len() - 1)];
+    Some(Boot {
+        run,
+        cur,
+        point: sign(dir) * (run - cur),
+        lo: pick(0.025),
+        hi: pick(0.975),
+        lo90: pick(0.05),
+        hi90: pick(0.95),
+        cells: cells.len(),
+        groups: n_groups,
+        tracks: items.len(),
+        diffs: gains,
+    })
+}
+
+/// How much a track's side changes between CUR and a candidate: 0 when it does not.
+fn side_delta(a: &Side, b: &Side) -> f64 {
+    match (a, b) {
+        (Side::V(x), Side::V(y)) => y - x,
+        (Side::B(x), Side::B(y)) => x
+            .iter()
+            .zip(y)
+            .map(|(p, q)| (p.n - q.n).abs() + (p.conf - q.conf).abs() + (p.hit - q.hit).abs())
+            .sum(),
+        (Side::Y { score: x, .. }, Side::Y { score: y, .. }) => y - x,
+        (Side::Yp { pred: x, .. }, Side::Yp { pred: y, .. }) => f64::from(x != y),
+        _ => 0.0,
+    }
+}
+
+/// The result of the nested selection of one objective.
+#[derive(Clone, Debug)]
+pub struct Nested {
+    /// The candidate each outer fold chose on the other four (0 is CUR).
+    pub chosen: Vec<usize>,
+    /// The same procedure on all eligible dev tracks.
+    pub final_choice: usize,
+    /// The out-of-fold gain of the choices over CUR (the five scored folds put together).
+    pub oof: Option<Boot>,
+    /// Per tracks of the five scored folds: how much the chosen candidate's side differs from CUR's.
+    pub deltas: Vec<f64>,
+    /// The outer folds in which CUR scores strictly best of all candidates (the fold's own score).
+    pub cur_best_folds: usize,
+}
+
+/// The nested selection (design §5.1.2) of `recs` (candidate 0 is CUR) with `ncand` candidates.
+pub fn nested_select(
+    o: &Objective,
+    recs: &[Rec],
+    ncand: usize,
+    seed: u64,
+    key: &str,
+    reps: usize,
+) -> Nested {
+    let all: Vec<usize> = (0..OUTER_FOLDS).collect();
+    let mut chosen = vec![];
+    let (mut items, mut deltas, mut cur_best_folds) = (vec![], vec![], 0usize);
+    for k in 0..OUTER_FOLDS {
+        let train: Vec<usize> = all.iter().copied().filter(|&f| f != k).collect();
+        // The choice reads the four training folds and nothing of fold k.
+        let c = pick(o, recs, ncand, &train);
+        chosen.push(c);
+        let cur_side = heldout(o, recs, &train, k, 0);
+        let run_side = heldout(o, recs, &train, k, c);
+        for ((i, a), (_, b)) in cur_side.iter().zip(&run_side) {
+            if let (Some(a), Some(b)) = (a, b) {
+                deltas.push(side_delta(a, b));
+                items.push((*i, *a, *b));
+            }
+        }
+        // Held-out score of every candidate, for "the incumbent is strictly best in k of 5 folds".
+        let value = |c: usize| {
+            let pairs: Vec<(&str, Side)> = heldout(o, recs, &train, k, c)
+                .into_iter()
+                .filter_map(|(i, s)| s.map(|s| (recs[i].cell.as_str(), s)))
+                .collect();
+            balanced(&pairs)
+        };
+        if let Some(v0) = value(0)
+            && ncand > 1
+            && (1..ncand).all(|c| value(c).is_some_and(|v| better(o.dir, v0, v)))
+        {
+            cur_best_folds += 1;
+        }
+    }
+    let g_items: Vec<GItem> = items
+        .iter()
+        .map(|(i, a, b)| GItem {
+            cell: &recs[*i].cell,
+            group: &recs[*i].group,
+            cur: *a,
+            run: *b,
+        })
+        .collect();
+    Nested {
+        final_choice: pick(o, recs, ncand, &all),
+        oof: group_bootstrap(&g_items, o.dir, seed, key, reps),
+        chosen,
+        deltas,
+        cur_best_folds,
+    }
+}
+
+/// The paired group bootstrap of candidate `c` against CUR over all of `recs`, as the candidates
+/// stand (no threshold fitted out of fold: the in-sample gain, used for the screening and the TOST).
+pub fn in_sample_boot(
+    o: &Objective,
+    recs: &[Rec],
+    c: usize,
+    seed: u64,
+    key: &str,
+    reps: usize,
+) -> Option<Boot> {
+    let items: Vec<GItem> = recs
+        .iter()
+        .map(|r| GItem {
+            cell: &r.cell,
+            group: &r.group,
+            cur: r.sides[0],
+            run: r.sides[c],
+        })
+        .collect();
+    group_bootstrap(&items, o.dir, seed, key, reps)
+}
+
+/// The per-track change of candidate `c` against CUR over all of `recs`.
+pub fn in_sample_deltas(recs: &[Rec], c: usize) -> Vec<f64> {
+    recs.iter()
+        .map(|r| side_delta(&r.sides[0], &r.sides[c]))
+        .collect()
+}
+
+// ---- Phase 5: preconditions, TOST and the outcome of a D group ------------------------------------
+
+/// Precondition (a) of design §5.1.3, the response: at least `min_share` (0.05) of the scored tracks
+/// change their objective (`deltas`, one per scored track). No tracks is no response.
+pub fn response(deltas: &[f64], min_share: f64) -> bool {
+    if deltas.is_empty() {
+        return false;
+    }
+    let changed = deltas.iter().filter(|d| d.abs() > 1e-12).count();
+    changed as f64 >= min_share * deltas.len() as f64 - 1e-12
+}
+
+/// Precondition (b), the power: the half-width of the 90 % interval `(lo, hi)` is at most `delta`.
+pub fn power(interval: (f64, f64), delta: f64) -> bool {
+    (interval.1 - interval.0) / 2.0 <= delta
+}
+
+/// The equivalence margin δ of an objective (design §5.1.5): 0.005 for the F and accuracy
+/// metrics and for the ECEs, 0.01 for the live note F (`chart_note_f`). An unknown name gives NaN,
+/// for which no test passes.
+pub fn delta_for(objective: &str) -> f64 {
+    match objective {
+        "beat_f" | "acc1" | "acc2" | "down_f" | "onset_f_harmonic" | "meter_acc"
+        | "youden_usable_grid" | "ece_oof5" | "meter_ece" => 0.005,
+        "chart_note_f" => 0.01,
+        _ => f64::NAN,
+    }
+}
+
+/// TOST: the paired differences `diffs` (the group bootstrap distribution) are equivalent to zero
+/// within ±`delta` at level `alpha`: both one-sided bounds are inside, the `alpha` point above
+/// −`delta` and the `1 − alpha` point below `delta`.
+pub fn tost_equivalent(diffs: &[f64], delta: f64, alpha: f64) -> bool {
+    if diffs.is_empty() {
+        return false;
+    }
+    let mut d = diffs.to_vec();
+    d.sort_by(f64::total_cmp);
+    let q = |p: f64| d[((p * (d.len() - 1) as f64).round() as usize).min(d.len() - 1)];
+    q(alpha) > -delta && q(1.0 - alpha) < delta
+}
+
+/// What a group of class D comes to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// `D (fit)`.
+    Fit,
+    /// `D (fit: incumbent confirmed)`.
+    IncumbentConfirmed,
+    /// `D (plateau)`.
+    Plateau,
+    /// `none (no response: ...)`.
+    NoResponse(String),
+    /// `none (underpowered: ...)`.
+    Underpowered(String),
+    /// `none (swept, unstable: ...)`.
+    SweptUnstable(String),
+}
+
+impl Outcome {
+    pub fn label(&self) -> String {
+        match self {
+            Outcome::Fit => "D (fit)".into(),
+            Outcome::IncumbentConfirmed => "D (fit: incumbent confirmed)".into(),
+            Outcome::Plateau => "D (plateau)".into(),
+            Outcome::NoResponse(d) => format!("none (no response: {d})"),
+            Outcome::Underpowered(d) => format!("none (underpowered: {d})"),
+            Outcome::SweptUnstable(d) => format!("none (swept, unstable: {d})"),
+        }
+    }
+}
+
+/// The facts of a group that its outcome is read from.
+#[derive(Clone, Debug)]
+pub struct DInputs {
+    /// Precondition (a) holds.
+    pub response: bool,
+    /// Precondition (b) holds.
+    pub power: bool,
+    /// All five of design §5.1.7 (i) to (v) hold for a changed value.
+    pub fit_accepted: bool,
+    /// The outer folds in which the incumbent is strictly best of the screened candidates.
+    pub incumbent_best_folds: usize,
+    /// The outer folds there are.
+    pub folds: usize,
+    /// The lower bound of the OOF gain of the incumbent over each screened neighbour.
+    pub incumbent_lower_bounds: Vec<f64>,
+    /// Every screened point passes the TOST within ±δ.
+    pub tost_all: bool,
+}
+
+/// The outcome of a D group, in the strict precedence of design §5.1.7, after the preconditions
+/// of §5.1.3 (no response, then underpowered): fit; incumbent confirmed (best in every fold and the
+/// lower bound over every neighbour above 0, ahead of the plateau); plateau (TOST); else swept,
+/// unstable. `detail` is the text after the colon of a `none (...)` label.
+pub fn d_outcome(i: &DInputs, detail: &str) -> Outcome {
+    if !i.response {
+        return Outcome::NoResponse(detail.into());
+    }
+    if !i.power {
+        return Outcome::Underpowered(detail.into());
+    }
+    if i.fit_accepted {
+        return Outcome::Fit;
+    }
+    if i.folds > 0
+        && i.incumbent_best_folds == i.folds
+        && !i.incumbent_lower_bounds.is_empty()
+        && i.incumbent_lower_bounds.iter().all(|&b| b > 0.0)
+    {
+        return Outcome::IncumbentConfirmed;
+    }
+    if i.tost_all {
+        return Outcome::Plateau;
+    }
+    Outcome::SweptUnstable(detail.into())
+}
+
+// ---- Phase 5: the generator of the folds file ----------------------------------------------------
+
+/// The folds of the dev tracks of `tracks` (the `corpus` dataset left out): a group is never split;
+/// the groups of each (cell, drum tag) stratum are sorted by name, shuffled with `seed` and dealt
+/// round-robin to the folds, the counter running on across strata, skipping a fold that is ahead of
+/// the least loaded one (so the sizes differ by at most the largest group). A group that has tracks in two
+/// strata goes with its first track (by path). Each fold's tracks are sorted.
+pub fn make_folds(tracks: &[data::Track], seed: u64) -> Vec<Vec<String>> {
+    // group -> (stratum of its first track, its tracks)
+    let mut groups: BTreeMap<&str, (String, Vec<String>)> = BTreeMap::new();
+    let mut dev: Vec<&data::Track> = tracks
+        .iter()
+        .filter(|t| t.split == "dev" && t.dataset != "corpus")
+        .collect();
+    dev.sort_by(|a, b| a.audio.cmp(&b.audio));
+    for t in dev {
+        let audio = t.audio.display().to_string();
+        let drums = data::recorded_drums(&audio, t.drums.name()).to_string();
+        let g = groups
+            .entry(t.group.as_str())
+            .or_insert_with(|| (format!("{}|{drums}", t.cell), vec![]));
+        g.1.push(audio);
+    }
+    let mut strata: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, (stratum, _)) in &groups {
+        strata.entry(stratum.as_str()).or_default().push(name);
+    }
+    let mut rng = metrics::SplitMix(seed);
+    let mut folds: Vec<Vec<String>> = vec![vec![]; OUTER_FOLDS];
+    let mut counter = 0usize;
+    for names in strata.values_mut() {
+        // Already sorted by name (a BTreeMap's order); Fisher-Yates with the fixed seed.
+        for i in (1..names.len()).rev() {
+            names.swap(i, rng.below(i + 1));
+        }
+        for name in names.iter() {
+            // Round-robin, except that a fold already ahead of the least loaded one is skipped:
+            // the folds then differ by at most the largest group.
+            let least = folds.iter().map(Vec::len).min().unwrap_or(0);
+            let k = (0..OUTER_FOLDS)
+                .map(|j| (counter + j) % OUTER_FOLDS)
+                .find(|&k| folds[k].len() == least)
+                .unwrap_or(counter % OUTER_FOLDS);
+            folds[k].extend(groups[name].1.iter().cloned());
+            counter += 1;
+        }
+    }
+    for f in &mut folds {
+        f.sort();
+    }
+    folds
+}
+
+/// The document of the committed folds file for `tracks`, with the counts for people.
+pub fn folds_document(tracks: &[data::Track], seed: u64) -> Value {
+    let folds = make_folds(tracks, seed);
+    let meta: BTreeMap<String, (&str, String)> = tracks
+        .iter()
+        .map(|t| {
+            let audio = t.audio.display().to_string();
+            let drums = data::recorded_drums(&audio, t.drums.name()).to_string();
+            (audio, (t.cell.as_str(), drums))
+        })
+        .collect();
+    let mut by_cell: BTreeMap<&str, [usize; OUTER_FOLDS]> = BTreeMap::new();
+    let mut by_drum: BTreeMap<&str, [usize; OUTER_FOLDS]> = BTreeMap::new();
+    for (k, f) in folds.iter().enumerate() {
+        for a in f {
+            let (cell, drums) = &meta[a];
+            by_cell.entry(cell).or_default()[k] += 1;
+            by_drum.entry(drums.as_str()).or_default()[k] += 1;
+        }
+    }
+    let mut excluded: Vec<String> = tracks
+        .iter()
+        .filter(|t| t.split == "dev" && t.dataset == "corpus")
+        .map(|t| t.audio.display().to_string())
+        .collect();
+    excluded.sort();
+    json!({
+        "seed": seed,
+        "split_sha256": guard::SPLIT_SHA256,
+        "manifest_sha256": guard::MANIFEST_SHA256,
+        "folds": folds,
+        "excluded_corpus": excluded,
+        "hash": folds_hash(&folds),
+        "counts": {
+            "fold": folds.iter().map(Vec::len).collect::<Vec<_>>(),
+            "by_cell": by_cell,
+            "by_drum": by_drum,
+        },
+    })
 }
 
 // ---- constraints -------------------------------------------------------------------------------
@@ -1192,6 +2096,106 @@ pub fn table_markdown(
     out
 }
 
+/// The nested-selection block of the table: coverage, the fold choices and their stability, the
+/// preconditions, the TOST of each screened point and the outcome of the group (the part of it that
+/// this command can know: the perf, plan, P3b and drum-cell gates are other commands').
+fn nested_report(
+    o: &Objective,
+    folds: &Folds,
+    recs: &[Rec],
+    cov: &Coverage,
+    n: &Nested,
+    labels: &[String],
+    accepted: Option<usize>,
+) -> String {
+    let name = |c: usize| {
+        if c == 0 {
+            "current".to_string()
+        } else {
+            labels[c - 1].clone()
+        }
+    };
+    let mut t = format!(
+        "\nNested selection ({}, folds {} of sizes {:?}, seed {:#x}, {} group-bootstrap draws): {} tracks scored; left out and reported only: {} corpus rows ({} in the folds file); not scored (missing fields): {}; failed or unpaired: {}",
+        o.name,
+        &folds.hash[..12],
+        folds.folds.iter().map(Vec::len).collect::<Vec<_>>(),
+        folds.seed,
+        P5_BOOTSTRAP_REPS,
+        cov.scored,
+        cov.corpus,
+        folds.excluded_corpus.len(),
+        cov.not_scored,
+        cov.errors
+    );
+    if o.kind == Kind::Youden {
+        t.push_str(&format!("; no beat truth: {}", cov.no_beat_truth));
+    }
+    t.push_str(&format!(
+        ".\nFold choices (0 is the current run): {}; final choice: {}; folds that chose it: {}/{OUTER_FOLDS}.\n",
+        n.chosen
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        n.final_choice,
+        n.chosen.iter().filter(|&&c| c == n.final_choice).count(),
+    ));
+    let delta = delta_for(o.name);
+    let responds =
+        (1..labels.len() + 1).any(|c| response(&in_sample_deltas(recs, c), MIN_RESPONSE_SHARE));
+    let powered = n
+        .oof
+        .as_ref()
+        .is_some_and(|b| power((b.lo90, b.hi90), delta));
+    t.push_str(&format!(
+        "Response (>= {:.0} % of the tracks change, any run): {responds} ({:.1} % of the out-of-fold tracks change with the chosen runs); power (90 % half-width <= {delta}): {powered}{}.\n",
+        MIN_RESPONSE_SHARE * 100.0,
+        100.0 * n.deltas.iter().filter(|d| d.abs() > 1e-12).count() as f64
+            / n.deltas.len().max(1) as f64,
+        n.oof.as_ref().map_or(String::new(), |b| format!(
+            " ({} groups in {} cells)",
+            b.groups, b.cells
+        )),
+    ));
+    let (mut tost_all, mut lower_bounds) = (true, vec![]);
+    for c in 1..=labels.len() {
+        let key = format!("select/{}/screen/{}", o.name, labels[c - 1]);
+        let b = in_sample_boot(o, recs, c, folds.seed, &key, P5_BOOTSTRAP_REPS);
+        let eq = b
+            .as_ref()
+            .is_some_and(|b| tost_equivalent(&b.diffs, delta, TOST_ALPHA));
+        tost_all &= eq;
+        if let Some(b) = &b {
+            lower_bounds.push(-b.hi);
+        }
+        t.push_str(&format!(
+            "TOST {} vs current within +-{delta}: {eq}{}\n",
+            name(c),
+            b.map_or(String::new(), |b| format!(" (gain {})", signed(b.point)))
+        ));
+    }
+    let outcome = d_outcome(
+        &DInputs {
+            response: responds,
+            power: powered,
+            fit_accepted: accepted.is_some()
+                && accepted.map(|i| i + 1) == Some(n.final_choice)
+                && n.chosen.iter().filter(|&&c| c == n.final_choice).count() >= 4,
+            incumbent_best_folds: n.cur_best_folds,
+            folds: OUTER_FOLDS,
+            incumbent_lower_bounds: lower_bounds,
+            tost_all,
+        },
+        &format!("{}, {} candidates", o.name, labels.len()),
+    );
+    t.push_str(&format!(
+        "Outcome by the nested protocol: {}\n",
+        outcome.label()
+    ));
+    t
+}
+
 // ---- the command ---------------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -1209,6 +2213,10 @@ struct Args {
     plan_always: bool,
     subset: String,
     out: Option<PathBuf>,
+    /// `--folds P5-FOLDS.json`: the nested selection on the committed outer folds.
+    folds: Option<PathBuf>,
+    /// `--split-file FILE`: the pinned split (needed with `--folds`).
+    split_file: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
@@ -1226,6 +2234,8 @@ fn parse(args: &[String]) -> Result<Args> {
         plan_always: false,
         subset: "dev".into(),
         out: None,
+        folds: None,
+        split_file: None,
     };
     let mut it = args.iter();
     while let Some(k) = it.next() {
@@ -1263,6 +2273,8 @@ fn parse(args: &[String]) -> Result<Args> {
             }
             "--subset" => a.subset = val("dev, test or all")?,
             "--out" => a.out = Some(val("a file")?.into()),
+            "--folds" => a.folds = Some(val("a file")?.into()),
+            "--split-file" => a.split_file = Some(val("a file")?.into()),
             other => bail!("unknown argument {other}"),
         }
     }
@@ -1270,8 +2282,16 @@ fn parse(args: &[String]) -> Result<Args> {
         bail!(
             "usage: eval select BASE CUR RUN... --objective NAME [--rung 1|3] [--min-gain X] \
              [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR] [--waive TEXT]... \
-             [--plan-eval BIN [--manifest FILE] [--plan-when beats|always]] [--subset dev] [--out FILE]"
+             [--plan-eval BIN [--manifest FILE] [--plan-when beats|always]] [--subset dev] [--out FILE] \
+             [--folds P5-FOLDS.json --split-file FILE]"
         );
+    }
+    // The guard (design §2.1): select reads dev and nothing else.
+    if a.subset != "dev" {
+        bail!("--subset {} is refused: select reads dev only", a.subset);
+    }
+    if a.folds.is_some() && a.split_file.is_none() {
+        bail!("--folds needs --split-file (the pinned split.json) and the frozen --manifest");
     }
     if a.objective.is_empty() {
         bail!(
@@ -1353,7 +2373,31 @@ pub fn run(args: &[String]) -> Result<bool> {
         bin: bin.clone(),
         manifest: a.manifest.clone(),
     });
-    let oof = (objective.kind == Kind::EceOof5).then(|| {
+    // The nested selection on the committed outer folds (design §5.1.2), for every objective.
+    let nested = match &a.folds {
+        None => None,
+        Some(path) => {
+            let pinned = guard::open(Some("dev"), a.split_file.as_deref(), Some(&a.manifest))?;
+            let folds = load_folds(path, &pinned)?;
+            for rows in std::iter::once(&cur_rows).chain(&run_rows) {
+                pinned.check_rows(rows.iter().map(|r| str_field(r, "audio")), false)?;
+            }
+            let mut all: Vec<&[Value]> = vec![&cur_rows];
+            all.extend(run_rows.iter().map(Vec::as_slice));
+            let (recs, cov) = build_recs(&objective, &all, &folds, &a.subset)?;
+            let key = format!("select/{}/nested", objective.name);
+            let n = nested_select(
+                &objective,
+                &recs,
+                all.len(),
+                folds.seed,
+                &key,
+                P5_BOOTSTRAP_REPS,
+            );
+            Some((folds, recs, cov, n))
+        }
+    };
+    let oof = (objective.kind == Kind::EceOof5 && nested.is_none()).then(|| {
         let mut all: Vec<&[Value]> = vec![&cur_rows];
         all.extend(run_rows.iter().map(Vec::as_slice));
         oof_procedure(&all, &a.subset, "select/oof", BOOTSTRAP_REPS)
@@ -1367,6 +2411,26 @@ pub fn run(args: &[String]) -> Result<bool> {
         let key = format!("select/{}/{label}", objective.name);
         let mut objective_interval = gain_interval(&items, objective.dir, &key, BOOTSTRAP_REPS);
         let (mut eligible, mut why_not) = (true, String::new());
+        if let Some((folds, recs, _, n)) = &nested {
+            // Candidate 0 is CUR; RUN k is candidate k + 1. The in-sample gain (group bootstrap) is
+            // shown for every RUN; only the final choice is scored out of fold and can be accepted.
+            objective_interval =
+                in_sample_boot(&objective, recs, k + 1, folds.seed, &key, P5_BOOTSTRAP_REPS)
+                    .map(|b| b.interval());
+            if n.final_choice == k + 1 {
+                objective_interval = n.oof.as_ref().map(Boot::interval).or(objective_interval);
+            } else {
+                eligible = false;
+                why_not = format!(
+                    "the final choice of the nested selection is {}; only it is scored out of fold and can be accepted (the gain shown is in sample)",
+                    if n.final_choice == 0 {
+                        "the current run".to_string()
+                    } else {
+                        label_of(cur, &runs[n.final_choice - 1]).1
+                    }
+                );
+            }
+        }
         if let Some(oof) = &oof {
             // Candidate 0 is CUR; RUN k is candidate k + 1.
             if oof.best_in_sample == k + 1 {
@@ -1459,6 +2523,18 @@ pub fn run(args: &[String]) -> Result<bool> {
                 .collect::<Vec<_>>()
                 .join(", "),
             oof.best_in_sample
+        ));
+    }
+    if let Some((folds, recs, cov, n)) = &nested {
+        let labels: Vec<String> = runs.iter().map(|d| label_of(cur, d).1).collect();
+        text.push_str(&nested_report(
+            &objective,
+            folds,
+            recs,
+            cov,
+            n,
+            &labels,
+            decision.accepted,
         ));
     }
     for c in &cands {
@@ -2025,7 +3101,7 @@ mod tests {
     }
 
     #[test]
-    fn the_objective_names_are_the_seven_of_the_brief() {
+    fn the_objective_names_are_the_ten_of_the_design() {
         let names: Vec<&str> = OBJECTIVES.iter().map(|o| o.name).collect();
         assert_eq!(
             names,
@@ -2036,7 +3112,10 @@ mod tests {
                 "down_f",
                 "onset_f_harmonic",
                 "ece_oof5",
-                "meter_acc"
+                "meter_acc",
+                "youden_usable_grid",
+                "meter_ece",
+                "chart_note_f"
             ]
         );
         assert!(objective_named("nope").is_err());
@@ -2144,5 +3223,731 @@ mod tests {
         fs::write(dir.join("synth-tests.status"), "0\n").unwrap();
         assert!(stage3_synthetic(&dir).ok);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- Phase 5 ------------------------------------------------------------------------------
+
+    /// 50 dev tracks of one cell, each its own group, and 2 corpus tracks.
+    fn p5_pinned() -> guard::Pinned {
+        let mut v: Vec<(String, String)> = (0..50)
+            .map(|i| (format!("/d/t{i}.wav"), format!("gtzan:t{i}")))
+            .collect();
+        v.push(("/c/c0.wav".into(), "corpus:c0".into()));
+        v.push(("/c/c1.wav".into(), "corpus:c1".into()));
+        let refs: Vec<(&str, &str)> = v.iter().map(|(a, g)| (a.as_str(), g.as_str())).collect();
+        guard::Pinned::of_dev_tracks_in_groups(&refs)
+    }
+
+    fn p5_doc() -> Value {
+        let mut folds = vec![vec![]; OUTER_FOLDS];
+        for i in 0..50 {
+            folds[i % OUTER_FOLDS].push(format!("/d/t{i}.wav"));
+        }
+        json!({
+            "seed": 7,
+            "split_sha256": "S",
+            "manifest_sha256": "M",
+            "folds": folds,
+            "excluded_corpus": ["/c/c0.wav", "/c/c1.wav"],
+            "hash": folds_hash(&folds),
+        })
+    }
+
+    fn p5_folds() -> Folds {
+        parse_folds(&p5_doc(), &p5_pinned(), "S", "M").unwrap()
+    }
+
+    fn refuses(doc: &Value, what: &str) {
+        let e = parse_folds(doc, &p5_pinned(), "S", "M")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(what), "{what}: {e}");
+    }
+
+    /// Re-hashes a document after a change to its folds.
+    fn rehashed(mut doc: Value) -> Value {
+        let folds: Vec<Vec<String>> = serde_json::from_value(doc["folds"].clone()).unwrap();
+        doc["hash"] = json!(folds_hash(&folds));
+        doc
+    }
+
+    #[test]
+    fn the_folds_file_is_read_and_checked() {
+        let f = p5_folds();
+        assert_eq!((f.seed, f.folds.len(), f.excluded_corpus.len()), (7, 5, 2));
+        assert_eq!(f.fold_of("/d/t7.wav"), Some(2));
+        assert_eq!(f.group_of("/d/t7.wav"), Some("gtzan:t7"));
+        assert_eq!(f.fold_of("/c/c0.wav"), None);
+        // A missing file.
+        let e = load_folds(Path::new("/nonexistent/P5-FOLDS.json"), &p5_pinned());
+        assert!(e.is_err());
+        // Other hashes than the pinned ones.
+        let mut d = p5_doc();
+        d["split_sha256"] = json!("X");
+        refuses(&d, "split_sha256");
+        let mut d = p5_doc();
+        d["manifest_sha256"] = json!("X");
+        refuses(&d, "manifest_sha256");
+        let mut d = p5_doc();
+        d.as_object_mut().unwrap().remove("manifest_sha256");
+        refuses(&d, "manifest_sha256");
+        // A track in two folds.
+        let mut d = p5_doc();
+        d["folds"][1]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("/d/t0.wav"));
+        refuses(&rehashed(d), "two folds");
+        // A track in no fold.
+        let mut d = p5_doc();
+        d["folds"][0].as_array_mut().unwrap().pop();
+        refuses(&rehashed(d), "no fold");
+        // A track that is not a dev track of the split.
+        let mut d = p5_doc();
+        d["folds"][0]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("/d/test.wav"));
+        refuses(&rehashed(d), "not a dev track");
+        // A corpus track in a fold.
+        let mut d = p5_doc();
+        d["folds"][0]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("/c/c0.wav"));
+        refuses(&rehashed(d), "corpus");
+        // The corpus list must be the dev corpus cell.
+        let mut d = p5_doc();
+        d["excluded_corpus"] = json!(["/c/c0.wav"]);
+        refuses(&d, "excluded_corpus");
+        // A wrong hash, and the number of folds.
+        let mut d = p5_doc();
+        d["hash"] = json!("0");
+        refuses(&d, "hash");
+        let mut d = p5_doc();
+        d["folds"].as_array_mut().unwrap().pop();
+        refuses(&d, "folds");
+    }
+
+    #[test]
+    fn a_group_in_two_folds_is_refused() {
+        let pinned = guard::Pinned::of_dev_tracks_in_groups(&[
+            ("/a.wav", "asap:p"),
+            ("/b.wav", "asap:p"),
+            ("/c.wav", "asap:q"),
+            ("/d.wav", "asap:r"),
+            ("/e.wav", "asap:s"),
+            ("/f.wav", "asap:t"),
+        ]);
+        let folds = json!([
+            ["/a.wav"],
+            ["/b.wav"],
+            ["/c.wav"],
+            ["/d.wav"],
+            ["/e.wav", "/f.wav"]
+        ]);
+        let fv: Vec<Vec<String>> = serde_json::from_value(folds.clone()).unwrap();
+        let doc = json!({"seed": 1, "split_sha256": "S", "manifest_sha256": "M", "folds": folds,
+            "excluded_corpus": [], "hash": folds_hash(&fv)});
+        let e = parse_folds(&doc, &pinned, "S", "M")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("split between folds"), "{e}");
+    }
+
+    #[test]
+    fn the_folds_hash_is_over_sorted_paths_with_a_blank_line_between_folds() {
+        use sha2::{Digest, Sha256};
+        let a = vec![
+            vec!["b".to_string(), "a".to_string()],
+            vec!["c".to_string()],
+        ];
+        let want = format!("{:x}", Sha256::digest(b"a\nb\n\nc\n"));
+        assert_eq!(folds_hash(&a), want);
+        // The order inside a fold does not matter, the order of the folds does.
+        let b = vec![
+            vec!["a".to_string(), "b".to_string()],
+            vec!["c".to_string()],
+        ];
+        assert_eq!(folds_hash(&b), want);
+        let c = vec![
+            vec!["c".to_string()],
+            vec!["a".to_string(), "b".to_string()],
+        ];
+        assert_ne!(folds_hash(&c), want);
+    }
+
+    /// Rows of one candidate: track i has `f(i)` in `field`, in the cell `gtzan/x`.
+    fn p5_rows(field: &str, f: impl Fn(usize) -> f64) -> Vec<Value> {
+        (0..50)
+            .map(|i| {
+                let mut r = row(&format!("/d/t{i}.wav"), "gtzan/x", &[(field, f(i))]);
+                r["dataset"] = json!("gtzan");
+                r
+            })
+            .collect()
+    }
+
+    fn recs_of(o: &Objective, cands: &[&[Value]]) -> (Vec<Rec>, Coverage) {
+        build_recs(o, cands, &p5_folds(), "dev").unwrap()
+    }
+
+    #[test]
+    fn the_nested_choice_of_a_fold_never_reads_the_fold() {
+        // Fold k holds tracks i % 5 == k. Candidate 1 is 0.6 outside fold 0 and 0.0 in fold 0 (the
+        // trap: read with fold 0 it would be a loser); CUR is 0.5.
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        let trap = p5_rows("beat_f", |i| if i % 5 == 0 { 0.0 } else { 0.6 });
+        let (recs, cov) = recs_of(&o, &[&cur, &trap]);
+        assert_eq!(cov.scored, 50);
+        let n = nested_select(&o, &recs, 2, 7, "k", 200);
+        // Fold 0 chooses candidate 1 on folds 1 to 4; folds 1 to 4 see the trap in their training
+        // set (mean 0.45 < 0.5) and keep CUR; on all of dev the final choice is CUR.
+        assert_eq!(n.chosen, vec![1, 0, 0, 0, 0]);
+        assert_eq!(n.final_choice, 0);
+        // Fold 0 was scored with its choice: 0.0 against 0.5 on a fifth of the tracks.
+        let b = n.oof.unwrap();
+        assert!((b.point + 0.1).abs() < 1e-9, "{b:?}");
+        assert_eq!(n.deltas.len(), 50);
+        assert!(response(&n.deltas, 0.05));
+    }
+
+    #[test]
+    fn a_better_candidate_is_chosen_in_every_fold_and_the_gain_is_scored_out_of_fold() {
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        let good = p5_rows("beat_f", |_| 0.6);
+        let bad = p5_rows("beat_f", |_| 0.4);
+        let (recs, _) = recs_of(&o, &[&cur, &bad, &good]);
+        let n = nested_select(&o, &recs, 3, 7, "k", 300);
+        assert_eq!((n.chosen.clone(), n.final_choice), (vec![2; 5], 2));
+        let b = n.oof.unwrap();
+        assert!((b.point - 0.1).abs() < 1e-9 && b.lo > 0.09, "{b:?}");
+        assert_eq!(n.cur_best_folds, 0);
+        // The incumbent is the strict best when it is the best.
+        let (recs, _) = recs_of(&o, &[&good, &cur, &bad]);
+        let n = nested_select(&o, &recs, 3, 7, "k", 50);
+        assert_eq!((n.final_choice, n.cur_best_folds), (0, 5));
+    }
+
+    #[test]
+    fn every_objective_reads_its_fields_and_counts_what_lacks_them() {
+        let mut r = row(
+            "/d/t0.wav",
+            "ballroom/Waltz",
+            &[
+                ("beat_f", 0.8),
+                ("tempo_acc1", 1.0),
+                ("tempo_acc2", 0.0),
+                ("down_f", 0.3),
+                ("onset_f_harmonic", 0.4),
+                ("chart_note_f", 0.7),
+                ("meter", 3.0),
+                ("usable_grid", 1.0),
+                ("pulse", 0.9),
+            ],
+        );
+        let bins = |hit: f64| {
+            let mut b = vec![vec![0.0, 0.0, 0.0]; ECE_BINS];
+            b[9] = vec![10.0, 9.0, hit];
+            b
+        };
+        r["ece_bins"] = json!(bins(5.0));
+        r["meter_ece_bins"] = json!(bins(9.0));
+        let v = |name: &str| side_of(&objective_named(name).unwrap(), &r);
+        for (name, want) in [
+            ("beat_f", 0.8),
+            ("acc1", 1.0),
+            ("acc2", 0.0),
+            ("down_f", 0.3),
+            ("onset_f_harmonic", 0.4),
+            ("chart_note_f", 0.7),
+            ("meter_acc", 1.0),
+        ] {
+            match v(name) {
+                Some(Side::V(x)) => assert!((x - want).abs() < 1e-12, "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            cell_stat(&[v("ece_oof5").unwrap()]).map(|e| (e * 1e6).round()),
+            Some(400000.0)
+        );
+        assert_eq!(
+            cell_stat(&[v("meter_ece").unwrap()]).map(|e| e.round()),
+            Some(0.0)
+        );
+        assert!(matches!(
+            v("youden_usable_grid"),
+            Some(Side::Y { label: true, score }) if score == 0.9
+        ));
+        // A row without the field is not scored; the Youden objective needs a beat truth too.
+        let bare = row("/d/t1.wav", "ballroom/Waltz", &[]);
+        for o in OBJECTIVES {
+            assert!(side_of(&o, &bare).is_none(), "{}", o.name);
+        }
+        let mut no_truth = r.clone();
+        no_truth.as_object_mut().unwrap().remove("beat_f");
+        assert!(side_of(&objective_named("youden_usable_grid").unwrap(), &no_truth).is_none());
+        assert!(
+            side_of(&objective_named("meter_ece").unwrap(), &{
+                let mut x = r.clone();
+                x.as_object_mut().unwrap().remove("meter_ece_bins");
+                x
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_coverage_counts_corpus_rows_and_rows_without_the_field_apart() {
+        let o = objective_named("youden_usable_grid").unwrap();
+        let mk = |truth_from: usize| -> Vec<Value> {
+            let mut v: Vec<Value> = (0..50)
+                .map(|i| {
+                    let mut r = row(&format!("/d/t{i}.wav"), "gtzan/x", &[("pulse", 0.5)]);
+                    r["dataset"] = json!("gtzan");
+                    if i >= truth_from {
+                        r["beat_f"] = json!(0.9);
+                        r["usable_grid"] = json!(f64::from(i % 2 == 0));
+                    }
+                    r
+                })
+                .collect();
+            let mut c = row("/c/c0.wav", "corpus/built", &[("beat_f", 0.5)]);
+            c["dataset"] = json!("corpus");
+            v.push(c);
+            let mut e = row("/d/t0.wav", "gtzan/x", &[]);
+            e["error"] = json!("boom");
+            v[0] = e;
+            v
+        };
+        let (cur, run) = (mk(10), mk(10));
+        let (recs, cov) = recs_of(&o, &[&cur, &run]);
+        // t0 failed; t1..t9 have no beat truth; the corpus row is left out.
+        assert_eq!(
+            cov,
+            Coverage {
+                scored: 40,
+                corpus: 1,
+                errors: 1,
+                not_scored: 0,
+                no_beat_truth: 9
+            }
+        );
+        assert_eq!(recs.len(), 40);
+        // A dev row that is in no fold is an error, not a silent drop.
+        let mut stray = mk(0);
+        stray.push(row("/d/zz.wav", "gtzan/x", &[("beat_f", 0.5)]));
+        assert!(build_recs(&o, &[&stray, &stray], &p5_folds(), "dev").is_err());
+    }
+
+    #[test]
+    fn the_youden_threshold_comes_from_the_training_folds_only() {
+        assert_eq!(youden_max(&[(true, 1.0), (false, 0.0)]), Some((1.0, 1.0)));
+        assert_eq!(youden_max(&[(true, 1.0), (true, 0.5)]), None);
+        // Positives at 0.9 and 0.4, negatives at 0.5 and 0.1: the best J is 0.5, at 0.9 or 0.4.
+        let j = youden_max(&[(true, 0.9), (true, 0.4), (false, 0.5), (false, 0.1)]).unwrap();
+        assert!((j.0 - 0.5).abs() < 1e-12);
+        let o = objective_named("youden_usable_grid").unwrap();
+        // Candidate 1 separates the labels with scores 1 and 0, except that every score of fold 0
+        // is shifted up by 10: the threshold of the training folds (1.0) then calls all of fold 0
+        // positive, J = 0 there. CUR's pulse is constant: J = 0 everywhere.
+        let mk = |score: &dyn Fn(usize) -> f64| -> Vec<Value> {
+            (0..50)
+                .map(|i| {
+                    let mut r = row(
+                        &format!("/d/t{i}.wav"),
+                        "gtzan/x",
+                        &[
+                            ("beat_f", 0.9),
+                            ("usable_grid", f64::from(i % 2 == 0)),
+                            ("pulse", score(i)),
+                        ],
+                    );
+                    r["dataset"] = json!("gtzan");
+                    r
+                })
+                .collect()
+        };
+        let cur = mk(&|_| 0.5);
+        let run = mk(&|i| f64::from(i % 2 == 0) + if i % 5 == 0 { 10.0 } else { 0.0 });
+        let (recs, _) = recs_of(&o, &[&cur, &run]);
+        let held = |k: usize| {
+            let train: Vec<usize> = (0..5).filter(|&f| f != k).collect();
+            let pairs: Vec<(&str, Side)> = heldout(&o, &recs, &train, k, 1)
+                .into_iter()
+                .filter_map(|(i, s)| s.map(|s| (recs[i].cell.as_str(), s)))
+                .collect();
+            balanced(&pairs).unwrap()
+        };
+        assert!(
+            held(0).abs() < 1e-12,
+            "the shifted fold is scored with the training threshold"
+        );
+        // Fold 1: the training folds include the shifted fold 0, whose positives at 11 and
+        // negatives at 10 give a threshold of 1.0 or more still separating the others.
+        assert!(held(1) > 0.99, "{}", held(1));
+        let n = nested_select(&o, &recs, 2, 7, "k", 100);
+        // CUR (constant pulse) has J = 0 on every fold; the candidate wins the inner selections
+        // that are made without the shifted fold.
+        assert_eq!(n.chosen[0], 1);
+        assert!(n.oof.is_some());
+        let (_, cov) = recs_of(&o, &[&cur, &run]);
+        assert_eq!(cov.scored, 50);
+    }
+
+    #[test]
+    fn meter_ece_is_a_lower_is_better_objective_on_its_own_bins() {
+        let o = objective_named("meter_ece").unwrap();
+        let mk = |hit: f64| -> Vec<Value> {
+            (0..50)
+                .map(|i| {
+                    let mut b = vec![vec![0.0, 0.0, 0.0]; ECE_BINS];
+                    b[9] = vec![10.0, 9.0, hit];
+                    let mut r = row(&format!("/d/t{i}.wav"), "gtzan/x", &[]);
+                    r["dataset"] = json!("gtzan");
+                    r["meter_ece_bins"] = json!(b);
+                    r
+                })
+                .collect()
+        };
+        let (cur, run) = (mk(5.0), mk(9.0));
+        let (recs, _) = recs_of(&o, &[&cur, &run]);
+        let n = nested_select(&o, &recs, 2, 7, "k", 100);
+        assert_eq!(n.chosen, vec![1; 5]);
+        let b = n.oof.unwrap();
+        assert!((b.point - 0.4).abs() < 1e-9 && b.lo > 0.39, "{b:?}");
+    }
+
+    #[test]
+    fn the_group_bootstrap_is_deterministic_for_a_seed_and_moves_with_another() {
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |i| 0.5 + 0.01 * (i % 7) as f64);
+        let run = p5_rows("beat_f", |i| {
+            0.52 + 0.02 * (i % 5) as f64 - 0.01 * (i % 3) as f64
+        });
+        let (recs, _) = recs_of(&o, &[&cur, &run]);
+        let a = in_sample_boot(&o, &recs, 1, 7, "k", 300).unwrap();
+        let b = in_sample_boot(&o, &recs, 1, 7, "k", 300).unwrap();
+        assert_eq!(a.diffs, b.diffs);
+        assert_eq!((a.lo, a.hi), (b.lo, b.hi));
+        let c = in_sample_boot(&o, &recs, 1, 8, "k", 300).unwrap();
+        assert_ne!(a.diffs, c.diffs);
+        assert_eq!(a.diffs.len(), 300);
+        assert!(a.lo90 >= a.lo && a.hi90 <= a.hi);
+        assert_eq!((a.cells, a.groups, a.tracks), (1, 50, 50));
+        assert_eq!(P5_BOOTSTRAP_REPS, 2000);
+    }
+
+    #[test]
+    fn groups_are_resampled_whole() {
+        // Two groups in one cell; every draw has the two groups drawn with replacement, and a group
+        // brings both its tracks. CUR 0 everywhere, RUN 1 in group a and 0 in group b: each draw's
+        // mean gain is 1 (aa), 0.5 (ab, ba) or 0 (bb), never a track-level mixture like 0.25.
+        let it = |group: &'static str, run: f64| GItem {
+            cell: "c",
+            group,
+            cur: Side::V(0.0),
+            run: Side::V(run),
+        };
+        let items = [it("a", 1.0), it("a", 1.0), it("b", 0.0), it("b", 0.0)];
+        let b = group_bootstrap(&items, Dir::Higher, 1, "k", 400).unwrap();
+        assert!(
+            b.diffs.iter().all(|d| [0.0, 0.5, 1.0].contains(d)),
+            "{:?}",
+            &b.diffs[..5]
+        );
+        assert_eq!(b.groups, 2);
+    }
+
+    #[test]
+    fn the_preconditions() {
+        assert!(response(&[0.0, 0.0, 0.1, 0.0], 0.25));
+        assert!(!response(&[0.0, 0.0, 0.1, 0.0], 0.26));
+        // 2 of 25 is below 5 %? 2/25 = 8 %: it is at least 5 %; 1 of 25 (4 %) is not.
+        let mut v = vec![0.0; 25];
+        v[0] = -0.3;
+        assert!(!response(&v, MIN_RESPONSE_SHARE));
+        v[1] = 0.2;
+        assert!(response(&v, MIN_RESPONSE_SHARE));
+        assert!(!response(&[], 0.05));
+        assert!(power((-0.004, 0.004), 0.005));
+        assert!(power((-0.005, 0.005), 0.005));
+        assert!(!power((-0.007, 0.004), 0.005));
+    }
+
+    #[test]
+    fn tost_needs_both_one_sided_bounds_inside_the_margin() {
+        let spread = |lo: f64, hi: f64| -> Vec<f64> {
+            (0..=200)
+                .map(|i| lo + (hi - lo) * i as f64 / 200.0)
+                .collect()
+        };
+        assert!(tost_equivalent(&spread(-0.004, 0.004), 0.005, 0.05));
+        // The upper bound is outside.
+        assert!(!tost_equivalent(&spread(-0.004, 0.009), 0.005, 0.05));
+        // The lower bound is outside.
+        assert!(!tost_equivalent(&spread(-0.009, 0.004), 0.005, 0.05));
+        // A shifted but narrow distribution is not equivalent either.
+        assert!(!tost_equivalent(&spread(0.006, 0.007), 0.005, 0.05));
+        // 4 % of the draws outside does not break the one-sided 95 % bounds.
+        let mut d = spread(-0.002, 0.002);
+        d.extend([0.02; 8]);
+        assert!(tost_equivalent(&d, 0.005, 0.05));
+        assert!(!tost_equivalent(&[], 0.005, 0.05));
+        // The margins.
+        for n in [
+            "beat_f",
+            "acc1",
+            "acc2",
+            "down_f",
+            "meter_acc",
+            "ece_oof5",
+            "meter_ece",
+        ] {
+            assert_eq!(delta_for(n), 0.005, "{n}");
+        }
+        assert_eq!(delta_for("chart_note_f"), 0.01);
+        assert!(delta_for("nope").is_nan());
+        assert!(!tost_equivalent(
+            &spread(-0.001, 0.001),
+            delta_for("nope"),
+            0.05
+        ));
+    }
+
+    fn inputs() -> DInputs {
+        DInputs {
+            response: true,
+            power: true,
+            fit_accepted: false,
+            incumbent_best_folds: 0,
+            folds: 5,
+            incumbent_lower_bounds: vec![0.01, 0.02],
+            tost_all: false,
+        }
+    }
+
+    #[test]
+    fn every_outcome_of_a_d_group_in_the_precedence_of_the_design() {
+        let d = "acc1, 4 candidates";
+        // No response and underpowered come first, whatever else holds.
+        let all = DInputs {
+            fit_accepted: true,
+            incumbent_best_folds: 5,
+            tost_all: true,
+            ..inputs()
+        };
+        let o = d_outcome(
+            &DInputs {
+                response: false,
+                power: false,
+                ..all.clone()
+            },
+            d,
+        );
+        assert_eq!(o, Outcome::NoResponse(d.into()));
+        assert_eq!(o.label(), "none (no response: acc1, 4 candidates)");
+        let o = d_outcome(
+            &DInputs {
+                power: false,
+                ..all.clone()
+            },
+            d,
+        );
+        assert_eq!(o.label(), "none (underpowered: acc1, 4 candidates)");
+        // Fit beats incumbent confirmed and plateau.
+        assert_eq!(d_outcome(&all, d).label(), "D (fit)");
+        // Incumbent confirmed beats plateau.
+        let inc = DInputs {
+            incumbent_best_folds: 5,
+            tost_all: true,
+            ..inputs()
+        };
+        assert_eq!(d_outcome(&inc, d), Outcome::IncumbentConfirmed);
+        assert_eq!(d_outcome(&inc, d).label(), "D (fit: incumbent confirmed)");
+        // 4 of 5 folds is not confirmation; a lower bound that is not above 0 is not either.
+        let four = DInputs {
+            incumbent_best_folds: 4,
+            ..inc.clone()
+        };
+        assert_eq!(d_outcome(&four, d), Outcome::Plateau);
+        let weak = DInputs {
+            incumbent_lower_bounds: vec![0.01, 0.0],
+            ..inc.clone()
+        };
+        assert_eq!(d_outcome(&weak, d).label(), "D (plateau)");
+        let none = DInputs {
+            incumbent_lower_bounds: vec![],
+            ..inc
+        };
+        assert_eq!(d_outcome(&none, d), Outcome::Plateau);
+        // Otherwise swept, unstable.
+        let o = d_outcome(&inputs(), d);
+        assert_eq!(o, Outcome::SweptUnstable(d.into()));
+        assert_eq!(o.label(), "none (swept, unstable: acc1, 4 candidates)");
+    }
+
+    // ---- make-folds ---------------------------------------------------------------------------
+
+    fn mk_track(
+        dataset: &str,
+        cell: &str,
+        group: &str,
+        name: &str,
+        split: &'static str,
+    ) -> data::Track {
+        data::Track {
+            dataset: dataset.into(),
+            cell: cell.into(),
+            sub: None,
+            audio: PathBuf::from(format!("/x/{dataset}/{name}.wav")),
+            truth: data::Truth::None,
+            drums: if cell.starts_with("asap") {
+                data::Drums::No
+            } else {
+                data::Drums::Yes
+            },
+            split,
+            group: format!("{dataset}:{group}"),
+        }
+    }
+
+    /// 60 GTZAN-like tracks in 2 cells, 12 ASAP tracks in 4 pieces of 3, 6 corpus, 10 test.
+    fn fold_tracks() -> Vec<data::Track> {
+        let mut v = vec![];
+        for i in 0..60 {
+            let cell = if i % 2 == 0 {
+                "gtzan/rock"
+            } else {
+                "gtzan/jazz"
+            };
+            v.push(mk_track(
+                "gtzan",
+                cell,
+                &format!("g{i}"),
+                &format!("g{i}"),
+                "dev",
+            ));
+        }
+        for p in 0..4 {
+            for k in 0..3 {
+                v.push(mk_track(
+                    "asap",
+                    "asap/piano-classical",
+                    &format!("p{p}"),
+                    &format!("p{p}_{k}"),
+                    "dev",
+                ));
+            }
+        }
+        for i in 0..6 {
+            v.push(mk_track(
+                "corpus",
+                "corpus/built",
+                &format!("c{i}"),
+                &format!("c{i}"),
+                "dev",
+            ));
+        }
+        for i in 0..10 {
+            v.push(mk_track(
+                "gtzan",
+                "gtzan/rock",
+                &format!("t{i}"),
+                &format!("t{i}"),
+                "test",
+            ));
+        }
+        v
+    }
+
+    #[test]
+    fn make_folds_is_deterministic_and_leaves_out_corpus_and_test() {
+        let tracks = fold_tracks();
+        let a = make_folds(&tracks, DEFAULT_FOLDS_SEED);
+        assert_eq!(a, make_folds(&tracks, DEFAULT_FOLDS_SEED));
+        assert_ne!(a, make_folds(&tracks, 1));
+        assert_eq!(a.len(), OUTER_FOLDS);
+        let all: Vec<&String> = a.iter().flatten().collect();
+        assert_eq!(all.len(), 72);
+        assert!(all.iter().all(|p| !p.contains("/corpus/")));
+        assert!(all.iter().all(|p| !p.contains("/t")));
+        let set: BTreeSet<&&String> = all.iter().collect();
+        assert_eq!(set.len(), 72);
+        for f in &a {
+            let mut s = f.clone();
+            s.sort();
+            assert_eq!(&s, f);
+        }
+    }
+
+    #[test]
+    fn make_folds_never_splits_a_group_and_keeps_the_folds_balanced() {
+        let tracks = fold_tracks();
+        let folds = make_folds(&tracks, DEFAULT_FOLDS_SEED);
+        let fold_of: BTreeMap<String, usize> = folds
+            .iter()
+            .enumerate()
+            .flat_map(|(k, f)| f.iter().map(move |a| (a.clone(), k)))
+            .collect();
+        let mut group_fold: BTreeMap<&str, usize> = BTreeMap::new();
+        for t in tracks
+            .iter()
+            .filter(|t| t.split == "dev" && t.dataset != "corpus")
+        {
+            let k = fold_of[&t.audio.display().to_string()];
+            assert_eq!(
+                *group_fold.entry(t.group.as_str()).or_insert(k),
+                k,
+                "{}",
+                t.group
+            );
+        }
+        let sizes: Vec<usize> = folds.iter().map(Vec::len).collect();
+        let (lo, hi) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
+        assert!(hi - lo <= 3, "{sizes:?}");
+        // Each (cell, drum) stratum is spread: every fold has some of each gtzan cell.
+        for cell in ["gtzan/rock", "gtzan/jazz"] {
+            for f in &folds {
+                assert!(f.iter().any(|a| {
+                    tracks
+                        .iter()
+                        .any(|t| t.cell == cell && t.audio.display().to_string() == *a)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn the_folds_document_reads_back_through_the_checks() {
+        let tracks = fold_tracks();
+        let doc = folds_document(&tracks, DEFAULT_FOLDS_SEED);
+        assert_eq!(doc["seed"].as_u64(), Some(DEFAULT_FOLDS_SEED));
+        assert_eq!(doc["counts"]["fold"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            doc["counts"]["by_cell"]["gtzan/rock"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(doc["counts"]["by_drum"]["no"].as_array().unwrap().len(), 5);
+        assert_eq!(doc["excluded_corpus"].as_array().unwrap().len(), 6);
+        let pinned_in: Vec<(String, String)> = tracks
+            .iter()
+            .filter(|t| t.split == "dev")
+            .map(|t| (t.audio.display().to_string(), t.group.clone()))
+            .collect();
+        let refs: Vec<(&str, &str)> = pinned_in
+            .iter()
+            .map(|(a, g)| (a.as_str(), g.as_str()))
+            .collect();
+        let pinned = guard::Pinned::of_dev_tracks_in_groups(&refs);
+        let f = parse_folds(&doc, &pinned, guard::SPLIT_SHA256, guard::MANIFEST_SHA256).unwrap();
+        assert_eq!(f.hash, doc["hash"].as_str().unwrap());
+        assert_eq!(f.folds.iter().map(Vec::len).sum::<usize>(), 72);
     }
 }
