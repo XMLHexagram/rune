@@ -25,9 +25,9 @@ use std::path::Path;
 #[path = "../../chart-analyzer/tests/p5_ledger/mod.rs"]
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, audit_holds, cited_lines, covers_every_frozen_id_once, dest_of,
-    destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for, is_inline,
-    literals, mirrors_hold, pending, table_rows,
+    Dest, Disk, Env, Migration, audit_holds, cited_lines, class, covers_every_frozen_id_once,
+    dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for,
+    is_inline, literals, mirrors_hold, pending, table_rows,
 };
 
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
@@ -272,7 +272,12 @@ const P5_MIGRATION: [Migration; 102] = [
     pending("MIN_BPM", "50.0"),
     pending("MAX_BPM", "220.0"),
     pending("PRIOR_BPM", "150.0"),
-    pending("PRIOR_OCTAVES", "1.0"),
+    class(
+        "PRIOR_OCTAVES",
+        "B",
+        "1.0",
+        "anchor:P5-SOURCES.md#prior_octaves",
+    ),
     pending(
         "MULTIPLES",
         "[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]",
@@ -389,11 +394,12 @@ fn migration_covers_every_frozen_id_once() {
         entries, ANALYZER_IDS,
         "the analyzer's P5_MIGRATION has that many entries"
     );
-    // At 5a no ID of the visualizer moves.
+    // The table's entries that have left `pending` carry a destination and evidence, which the
+    // checks of `tests/p5_ledger/mod.rs` hold against the code and `PARAMS.md`.
     assert!(
         P5_MIGRATION
             .iter()
-            .all(|m| m.dest == Dest::KeepNone("pending"))
+            .all(|m| (m.dest == Dest::KeepNone("pending")) == (m.evidence == "pending"))
     );
 }
 
@@ -404,7 +410,11 @@ fn migration_destinations_hold() {
     // The `none` rows of PARAMS.md are the migration's, less what it moves.
     let md = read("PARAMS.md");
     let (inside, outside) = class_counts(&md);
-    assert_eq!(inside[5] + outside[5], P5_MIGRATION.len());
+    let moved = P5_MIGRATION
+        .iter()
+        .filter(|m| !matches!(m.dest, Dest::KeepNone(_)))
+        .count();
+    assert_eq!(inside[5] + outside[5], P5_MIGRATION.len() - moved);
 }
 
 #[test]

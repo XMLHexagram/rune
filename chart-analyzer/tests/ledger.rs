@@ -21,9 +21,10 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, audit_holds, compat_v1_file_rows, covers_every_frozen_id_once,
-    delete, deletes, dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds,
-    inline_rows, is_class_for, is_inline, mirrors_hold, pending, table_rows,
+    Dest, Disk, Env, Migration, audit_holds, class, compat_v1_file_rows,
+    covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold,
+    evidence_and_labels_hold, inline_cell_holds, inline_rows, is_class_for, is_inline,
+    mirrors_hold, pending, table_rows,
 };
 
 /// The files whose constants the ledger covers.
@@ -516,7 +517,7 @@ const FROZEN_NONE: [(&str, &str); 122] = [
 /// that moves a row changes its entry in the same commit as the code and `PARAMS.md`. The frozen
 /// list above is history and is never edited. `tests/p5_ledger/mod.rs` has the checks.
 const P5_MIGRATION: [Migration; 122] = [
-    pending("N", "1024"),
+    class("N", "A", "1024", "anchor:P5-SOURCES.md#n"),
     pending("HOP", "220"),
     pending("CN", "4096"),
     pending("CHOP", "1102"),
@@ -667,7 +668,13 @@ const P5_MIGRATION: [Migration; 122] = [
     pending("beat tail", "the last 2 periods").at("tempo.rs:`dp_beats`"),
     pending("spectral flux lag", "2 frames back").at("front.rs:`push_spectral_flux`"),
     pending("section smoothing", "uniform filter of 2 units").at("sections.rs:`smooth`"),
-    pending("novelty taper", "Gaussian, sigma 0.5 of the half-width").at("sections.rs:`novelty`"),
+    class(
+        "novelty taper",
+        "B",
+        "Gaussian, sigma 0.5 of the half-width",
+        "anchor:P5-SOURCES.md#novelty-taper",
+    )
+    .at("sections.rs:`novelty`"),
     pending("pick minimum average window", "3 frames").at("streams.rs:`pick`"),
     pending(
         "HCDF silence guard",
@@ -757,13 +764,13 @@ fn migration_covers_every_frozen_id_once() {
     assert_eq!(P5_MIGRATION.len(), 122);
     // 122 here and 102 in the visualizer are the 224 rows of class none of Phase 5.
     assert_eq!(P5_MIGRATION.len() + VISUALIZER_IDS, TOTAL_IDS);
-    // At 5a the only move is the deletion of `MIN_SECONDS`.
-    let moved: Vec<&str> = P5_MIGRATION
-        .iter()
-        .filter(|m| m.dest != Dest::KeepNone("pending"))
-        .map(|m| m.id)
-        .collect();
-    assert_eq!(moved, ["MIN_SECONDS"]);
+    // An entry that has left `pending` carries evidence (and the others do not): the checks of
+    // `tests/p5_ledger/mod.rs` hold each one against the code and `PARAMS.md`.
+    assert!(
+        P5_MIGRATION
+            .iter()
+            .all(|m| (m.dest == Dest::KeepNone("pending")) == (m.evidence == "pending"))
+    );
 }
 
 #[test]
@@ -946,10 +953,14 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
     let md = read("PARAMS.md");
     let candidate = none_rows(&md);
     none_is_within(&candidate, &frozen()).unwrap();
-    // Phase 5a deletes the unused `MIN_SECONDS` (frozen history keeps its entry): 121 are left,
-    // which is the 122 less the `delete` entries of `P5_MIGRATION`.
-    assert_eq!(candidate.len(), 122 - deletes(&P5_MIGRATION));
-    assert_eq!(candidate.len(), 121);
+    // The rows of class `none` left are the 122 less the entries that moved (`delete`,
+    // `relocate`, `class(...)`): a `keep-none(reason)` row is still class `none`.
+    let moved = P5_MIGRATION
+        .iter()
+        .filter(|m| !matches!(m.dest, Dest::KeepNone(_)))
+        .count();
+    assert!(moved >= deletes(&P5_MIGRATION));
+    assert_eq!(candidate.len(), 122 - moved);
     assert!(
         !candidate.iter().any(|(n, _)| n == "MIN_SECONDS"),
         "MIN_SECONDS is deleted"
@@ -960,8 +971,9 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         "the constant is gone from back.rs"
     );
     assert!(
-        md.contains("none 121**"),
-        "the counts line of PARAMS.md says none 121"
+        md.contains(&format!("none {}**", 122 - moved)),
+        "the counts line of PARAMS.md says none {}",
+        122 - moved
     );
 }
 

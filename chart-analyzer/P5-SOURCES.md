@@ -1,8 +1,9 @@
 # P5-SOURCES: the sources the Phase 5 rows of class A, B and C (contract) quote
 
-phase5-design.md (TASK-4.39 Phase 5, v2), section numbers below refer to it. At Phase 5a this file is a skeleton: each row has a heading and "quote pending (5b)".
-5b quotes each source again, at a pinned tag, with the file and line, and moves the row (or keeps it
-`none`, with its reason). Nothing here changes a value.
+phase5-design.md (TASK-4.39 Phase 5, v2), section numbers below refer to it. Phase 5b quotes each
+source at a pinned tag or file hash, with the file and line, and moves the row (or keeps it `none`,
+with its reason). Nothing here changes a value. Rows `N`, `PRIOR_OCTAVES` and `novelty taper` are
+quoted (5b-1); the contract rows below say "Quote pending" until their tests land in 5b-2.
 
 ## Library anchors (design 1.6), the sources to quote
 
@@ -27,21 +28,57 @@ the design gives, and what 5b quotes.
 
 ### `N`
 
-Route: A -> Cc. Bock and Widmer 2013 (SuperFlux): 2048 samples at 44.1 kHz = 46.44 ms = 1024 samples at 22050 Hz, the same 21.53 Hz bins. SuperFlux backs `N` only, not `HOP` (the paper uses 200 fps). If the paper does not give the frame length, the row is Cc.
+Class A. Böck and Widmer, "Maximum Filter Vibrato Suppression for Onset Detection" (SuperFlux), Proc. of the 16th Int. Conference on Digital Audio Effects (DAFx-13), Maynooth, 2013. File `Boeck_Widmer_DAFx_2013.pdf` from `https://www.cp.jku.at/research/papers/Boeck_Widmer_DAFx_2013.pdf`, fetched 2026-12-14, sha256 `313b9767900fee8c8063ba032a34f2090624a402f4eef1d00713bea61a1f8fb1`, 7 pages. Section 2 "Proposed method", page 2, left column:
 
-Quote pending (5b).
+> The system processes the signal in a frame-wise manner. Thus the signal is divided into overlapping chunks of length N = 2048 samples, and each frame is weighted with a Hann window of the same length before being transformed to the spectral domain via the Discrete Fourier Transform (DFT).
+
+The same page, right column, gives the sample rate of that setting: "... for a frame-rate fr = 200 fps and the standard sample-rate fs = 44.1 kHz of the audio signal."
+
+Conversion. The paper's frame is 2048 / 44100 Hz = 46.44 ms with bins of 44100 / 2048 = 21.53 Hz. `front.rs:35` has `N = 1024` at `SR = 22050` (`front.rs:33`): 1024 / 22050 = 46.44 ms and 22050 / 1024 = 21.53 Hz. The frame length in time and the bin width are the paper's; only the sample rate is half, so the count of samples is half.
+
+Differences, so that nothing is claimed that the paper does not say:
+- The paper's window is "a Hann window". Ours is `np::hanning(n)` (`np.rs:11-19`), numpy's symmetric `np.hanning`, the same Hann shape with the denominator `n - 1`. The paper does not say symmetric or periodic.
+- The paper's frame rate is 200 fps. Ours is `HOP = 220` at 22050 Hz, 100.23 fps. SuperFlux backs `N` only, not `HOP`.
+- The paper's input to the flux is a 138-band quarter-tone filtered spectrogram (section 2); ours is the linear magnitude spectrogram of `front.rs` with its own bands. Only the frame length is claimed.
+
+The value does not change. `N` is also read by the shared `compat_v1` code (`CONTRACT_COMPAT` does not list it, because its class is A: the paper's frame is the source, and a change would break the parity tests as well).
 
 ### `PRIOR_OCTAVES`
 
-Route: B. librosa tempo prior: `-0.5 * ((log2(bpm) - log2(start_bpm)) / std_bpm) ** 2` with `std_bpm = 1.0`; `visualizer/src/rhythm.rs:501-502` has the same form (the row is masked, its source is exact).
+Class B (the width of the tempo prior). librosa 0.11.0 (git tag `0.11.0`, `https://raw.githubusercontent.com/librosa/librosa/0.11.0/`, fetched 2026-12-14). The prior is not in `librosa/beat.py`; that file only forwards it. `beat.py:236-242` calls `_tempo(onset_envelope=..., sr=sr, hop_length=hop_length, start_bpm=start_bpm, prior=prior)` and `beat.py:41-43` has `start_bpm: float = 120.0` and `tightness: float = 100`. The prior itself is in `librosa/feature/rhythm.py` (sha256 of the file at the tag `e7cb25f93af7c7ae6034a544227d4878b594c63e271567e5d1057b61aba081c8`):
 
-Quote pending (5b).
+- `feature/rhythm.py:288-289`: `start_bpm: float = 120,` and `std_bpm: float = 1.0,`
+- `feature/rhythm.py:435-437`:
+
+> # Weight the autocorrelation by a log-normal distribution
+> if prior is None:
+>     logprior = -0.5 * ((np.log2(bpms) - np.log2(start_bpm)) / std_bpm) ** 2
+
+(`beat.py` itself has the sha256 `b2255477f6d9747c1a85abb340627104ddf5571f9d36777852d0c21a45ae6f00`, 699 lines.)
+
+Ours, `visualizer/src/rhythm.rs:81-82,501-502`: `PRIOR_BPM = 150.0`, `PRIOR_OCTAVES = 1.0`, and `octaves = (bpm / PRIOR_BPM).log2() / PRIOR_OCTAVES; score * (-0.5 * octaves * octaves).exp()`. Since `log2(bpm / c) = log2(bpm) - log2(c)`, this is librosa's expression with `start_bpm = PRIOR_BPM` and `std_bpm = PRIOR_OCTAVES`: the same quantity. Only the **width** matches: `std_bpm = 1.0` octave is librosa's default, and `PRIOR_OCTAVES = 1.0`. The centre differs (150 against 120 bpm), so `PRIOR_BPM` is not claimed. The row is masked in production (`trusted_rhythm`), but the source of its value is exact.
 
 ### `novelty taper`
 
-Route: B -> RES. libfmp `c4s4_novelty_kernel.py:29,43,45,55`: `taper = np.sqrt(1/2)/(L*var)`; `compute_novelty_ssm(..., L=10, var=0.5)`. Ours is `exp(-0.5 (2v)^2)` with v = axis / L (`sections.rs:128`); record the discretisation differences.
+Class B (the width of the taper). libfmp v1.3.0 (`https://github.com/meinardmueller/libfmp`, tag `v1.3.0`, tag object `687ba7de4dbe87e915522b5f90045e0a97c06e8c`), file `libfmp/c4/c4s4_novelty_kernel.py` (sha256 `30c127db3399acdc4d7cd6e1f0cafdf59410e97a1e72065ea30f05f0eb92fc2d`, fetched 2026-12-14; the same bytes as `master` that day). It implements [FMP, Section 4.4.1] (Müller, Fundamentals of Music Processing). Foote 2000 ("Automatic audio segmentation using a measure of audio novelty", ICME 2000) could not be fetched in this phase, so no claim rests on it: the structure of the novelty method is Foote's, the width quoted here is libfmp's.
 
-Quote pending (5b).
+- `c4s4_novelty_kernel.py:29` `def compute_kernel_checkerboard_gaussian(L, var=1.0, normalize=True):`
+- `c4s4_novelty_kernel.py:43-45`:
+
+> taper = np.sqrt(1/2) / (L * var)
+> axis = np.arange(-L, L+1)
+> gaussian1D = np.exp(-taper**2 * (axis**2))
+
+- `c4s4_novelty_kernel.py:55` `def compute_novelty_ssm(S, kernel=None, L=10, var=0.5, exclude=False):`, and `:71` `kernel = compute_kernel_checkerboard_gaussian(L=L, var=var)`: the novelty function's default is `var=0.5`.
+
+Ours, `sections.rs:101-106,126-129`: `linspace_unit(m)` runs from -1 to 1, and the taper is `exp(-0.5 (2 v)^2)`. libfmp's taper is `exp(-(sqrt(1/2) / (L var))^2 axis^2) = exp(-axis^2 / (2 (L var)^2))`; with `v = axis / L` and `var = 0.5` it is `exp(-v^2 / (2 * 0.25)) = exp(-2 v^2) = exp(-0.5 (2 v)^2)`. The same function of `v`: a Gaussian with sigma `var = 0.5` of the half-width.
+
+Differences of discretisation (the taper is the same, the kernel around it is not):
+- libfmp's kernel has `2L + 1` points, with `axis = 0` in the middle and `np.sign(0) = 0`, so the middle row and column are zero. Ours has `m = 2k` points from -1 to 1, with no centre point (`sections.rs:125-129`), and the sign is positive where both indices are on the same side of the middle (`sections.rs:131-137`).
+- libfmp's default `normalize=True` divides by `sum |kernel|`. Ours does not; it clips at 0 and scales so that the highest value is 1 (`sections.rs:108-112`).
+- libfmp's input is a self-similarity matrix with `np.pad(S, L, mode='constant')`; ours is the cosine self-similarity band, edge-padded.
+
+Only the taper width is claimed. The value does not change.
 
 ### `HOP`
 

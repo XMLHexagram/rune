@@ -309,7 +309,7 @@ Numbers written inside functions, not named constants. A row whose `where` cell 
 | `MIN_BPM` | `rhythm.rs:77` | `50.0` | 50 bpm | none | none | Same as the analyzer's `min_bpm`. Live tracker, out of scope: no source, no record of how it was chosen. |
 | `MAX_BPM` | `rhythm.rs:78` | `220.0` | 220 bpm | none | none | Same as the analyzer's `max_bpm`. Live tracker, out of scope: no source, no record of how it was chosen. |
 | `PRIOR_BPM` | `rhythm.rs:81` | `150.0` | 150 bpm | none | none | Not the analyzer's centre (140): the two were moved separately (TASK-4.7, 2026-10-24: 120 to 150 here, 120 to 140 there). Live tracker, out of scope: no source, no record of how it was chosen. |
-| `PRIOR_OCTAVES` | `rhythm.rs:82` | `1.0` | 1 octave | none | none | Same shape as librosa's prior (`std_bpm=1.0`). Live tracker, out of scope: no source, no record of how it was chosen. |
+| `PRIOR_OCTAVES` | `rhythm.rs:82` | `1.0` | 1 octave | B | librosa 0.11.0 `feature/rhythm.py:289,437`: `std_bpm: float = 1.0`, `logprior = -0.5 * ((np.log2(bpms) - np.log2(start_bpm)) / std_bpm) ** 2`; the same expression with `start_bpm = PRIOR_BPM` (quoted in `P5-SOURCES.md#prior_octaves`) | Width of the log-tempo prior, one octave: the form and the default of librosa's `std_bpm`. Only the width is claimed: the centre differs (`PRIOR_BPM` 150, librosa 120). Live tracker, masked in production (`trusted_rhythm`): `bpm`, `beat` and `confidence` are replaced. |
 | `MULTIPLES` | `rhythm.rs:86` | `[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]` | lag multiples and weights | none | none | Hand-tuned 2026-10 on songs mixed from Apple Loops of known tempo (TASK-4.7, the doc comment); the same as the analyzer's `multiples`. |
 | `SAME_TEMPO` | `rhythm.rs:88` | `0.04` | 0.04 as a ratio | none | none | Live tracker, out of scope: no source, no record of how it was chosen. |
 | `KEEP_SHARE` | `rhythm.rs:90` | `0.8` | 0.8 | none | none | Live tracker, out of scope: no source, no record of how it was chosen. |
@@ -337,6 +337,6 @@ Numbers written inside functions, not named constants. A row whose `where` cell 
 
 ## Class counts
 
-A / B / C / D / E / none, constants, `runtime.toml` and inline rows: **A 0 / B 0 / C 32 / D 1 / E 79 / none 63**. The constraint row is class A and is not in these counts. A ledger test recomputes them. Out of scope (`rhythm.rs`): **A 0 / B 0 / C 0 / D 0 / E 0 / none 39**.
+A / B / C / D / E / none, constants, `runtime.toml` and inline rows: **A 0 / B 0 / C 32 / D 1 / E 79 / none 63**. The constraint row is class A and is not in these counts. A ledger test recomputes them. Out of scope (`rhythm.rs`): **A 0 / B 1 / C 0 / D 0 / E 0 / none 38**.
 
-Phase 5a adds a `P5_MIGRATION` table to `tests/ledger.rs` (102 stable IDs, 99 named and 3 inline, all `keep-none("pending")`) and changes no class: the counts above stand.
+Phase 5a adds a `P5_MIGRATION` table to `tests/ledger.rs` (102 stable IDs, 99 named and 3 inline, all `keep-none("pending")`) and changes no class. Phase 5b-1 moves `PRIOR_OCTAVES` (out of scope, `rhythm.rs`) from `none` to class B.
