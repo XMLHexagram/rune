@@ -140,6 +140,15 @@ fn opt(v: Option<f64>) -> Value {
         .map_or(Value::Null, |x| json!(x))
 }
 
+/// `--aux` (Phase 5c): the extra row fields of groups G6, G9 and G11, read from the `Front` cache:
+/// `feel` and `song_feel`, `pulse`, `slow_taken`, `feel_fast_fired`, `usable_grid` (the fixed label of
+/// G9: the beats that `min_pulse = 0` forces, at the run's other values, reach beat F >= 0.5) and
+/// `meter_ece_bins` (the meter confidence read as P(the Ballroom style's meter)).
+static AUX: AtomicBool = AtomicBool::new(false);
+
+/// The beat F that makes a forced grid "usable" (design 5.2, G9).
+const USABLE_GRID_F: f64 = 0.5;
+
 fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> Result<()> {
     let est_beats: Vec<f64> = chart.beats.iter().map(|b| b.t).collect();
     if !metrics::is_sorted(&est_beats) {
@@ -153,6 +162,10 @@ fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> 
     row.insert("tempo_conf".into(), json!(chart.tempo.confidence));
     row.insert("meter".into(), json!(chart.meter.beats_per_bar));
     row.insert("meter_conf".into(), json!(chart.meter.confidence));
+    if AUX.load(Ordering::Relaxed) {
+        row.insert("pulse".into(), json!(chart.tempo.confidence));
+        row.insert("feel".into(), json!(chart.tempo.feel));
+    }
     row.insert("n_beats".into(), json!(chart.beats.len()));
     row.insert(
         "beats_conf_ge_half".into(),
@@ -197,6 +210,31 @@ fn score(t: &Track, chart: &Chart, row: &mut serde_json::Map<String, Value>) -> 
             }
             let mut refs = truth.beats.clone();
             refs.sort_by(f64::total_cmp);
+            if let Some(Value::Array(forced)) = row.remove("__forced_beats") {
+                let forced: Vec<f64> = forced.iter().filter_map(Value::as_f64).collect();
+                row.insert(
+                    "usable_grid".into(),
+                    json!(f64::from(metrics::beat_f(&refs, &forced) >= USABLE_GRID_F)),
+                );
+            }
+            if AUX.load(Ordering::Relaxed)
+                && let Some(want) = t.cell.strip_prefix("ballroom/").map(|style| {
+                    if style == "Waltz" || style == "VienneseWaltz" {
+                        3
+                    } else {
+                        4
+                    }
+                })
+            {
+                let bins = metrics::reliability_bins(
+                    &[chart.meter.confidence],
+                    &[chart.meter.beats_per_bar == want],
+                );
+                row.insert(
+                    "meter_ece_bins".into(),
+                    Value::Array(bins.iter().map(|b| json!([b.n, b.conf, b.hit])).collect()),
+                );
+            }
             let c = metrics::continuity(&refs, &est_beats);
             row.insert("beat_f".into(), json!(metrics::beat_f(&refs, &est_beats)));
             row.insert("cmlc".into(), json!(c.cml_c));
@@ -315,9 +353,32 @@ fn chart_through_cache(
             f
         }
     };
-    let mut chart = if measure {
+    let mut chart = if measure || AUX.load(Ordering::Relaxed) {
         let (chart, diag) = back::back_with_diag(&front, None, params);
-        record_measure(row, &diag, params);
+        if measure {
+            record_measure(row, &diag, params);
+        }
+        if AUX.load(Ordering::Relaxed) {
+            if let Some(o) = &diag.octave {
+                row.insert("slow_taken".into(), json!(f64::from(o.slow_taken)));
+                row.insert(
+                    "feel_fast_fired".into(),
+                    json!(f64::from(o.feel_fast_fired)),
+                );
+                row.insert("song_feel".into(), json!(o.song_feel));
+            }
+            // The fixed label of G9: the grid that `min_pulse = 0` forces, at the run's other values.
+            let forced = Params {
+                min_pulse: 0.0,
+                ..params.clone()
+            };
+            let beats: Vec<f64> = back::back_with(&front, None, &forced)
+                .beats
+                .iter()
+                .map(|b| b.t)
+                .collect();
+            row.insert("__forced_beats".into(), json!(beats));
+        }
         chart
     } else {
         back::back_with_prior(&front, None, prior, params)
@@ -1039,6 +1100,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--synthetic" => a.synthetic = Some(val("a directory")?.into()),
             "--charts-in-run" => a.charts_in_run = true,
             "--drum-measure" => a.drum_measure = true,
+            "--aux" => AUX.store(true, Ordering::Relaxed),
             "--check-bundle" => a.check_bundle = true,
             "--priors" => a.priors = Some(val("a file")?.into()),
             "--split-file" => a.split_file = Some(val("a file")?.into()),
@@ -1355,6 +1417,11 @@ fn main() -> Result<()> {
             .validate()
             .with_context(|| format!("{} gives an invalid Params", point_name(point)))?;
     }
+    // Validating a point set the literals it names: a run starts from the defaults again.
+    params_set::reset_literals(&a.sets)?;
+    if AUX.load(Ordering::Relaxed) && a.front_cache.is_none() {
+        bail!("--aux reads the Front cache: give --front-cache DIR");
+    }
     // A cached Front cannot serve a sweep of a field the front end reads: refused before anything runs.
     let cache = match &a.front_cache {
         None => None,
@@ -1430,6 +1497,7 @@ fn main() -> Result<()> {
         );
     }
     for point in points {
+        params_set::reset_literals(&a.sets)?;
         let mut params = base.clone();
         let mut sets = a.sets.clone();
         for (name, v) in &point {

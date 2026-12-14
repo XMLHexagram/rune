@@ -124,6 +124,9 @@ macro_rules! fields {
 
         /// Sets the field `name` of `p` to `value`.
         pub fn set(p: &mut Params, name: &str, value: &str) -> Result<()> {
+            if chart_analyzer::sweep::NAMES.contains(&name) {
+                return set_literal(name, value);
+            }
             match name {
                 $(stringify!($name) => {
                     p.$name = <$ty as Parse>::parse(value)
@@ -259,6 +262,36 @@ fields! {
     prior_tempo_max_shift_oct: f64,
     prior_tempo_sigma_oct: f64,
     prior_beatless_atten: f64,
+}
+
+/// The four inline literals of `tempo.rs` (`chart_analyzer::sweep`) are swept by name like a field: a
+/// process-wide override that [`reset_literals`] clears. Only a build with the cargo feature
+/// `sweep-literals` has them; any other refuses the name.
+#[cfg(feature = "sweep-literals")]
+fn set_literal(name: &str, value: &str) -> Result<()> {
+    let v = <f64 as Parse>::parse(value).with_context(|| format!("{name}={value}"))?;
+    chart_analyzer::sweep::set(name, Some(v)).map_err(anyhow::Error::msg)
+}
+
+#[cfg(not(feature = "sweep-literals"))]
+fn set_literal(name: &str, _value: &str) -> Result<()> {
+    bail!("{name} is an inline literal: build eval with --features sweep-literals")
+}
+
+/// Clears every inline-literal override (between the points of a sweep), then sets again those that
+/// `--set` names.
+pub fn reset_literals(sets: &[String]) -> Result<()> {
+    #[cfg(feature = "sweep-literals")]
+    for name in chart_analyzer::sweep::NAMES {
+        chart_analyzer::sweep::set(name, None).map_err(anyhow::Error::msg)?;
+    }
+    for s in sets {
+        let (n, v) = split_assignment(s)?;
+        if chart_analyzer::sweep::NAMES.contains(&n) {
+            set_literal(n, v)?;
+        }
+    }
+    Ok(())
 }
 
 /// `name=value` split at the first `=`.

@@ -316,3 +316,6 @@ fn finish(
     chart.analysis_seconds = np::round_to(start.elapsed().as_secs_f64(), 2);
     Ok(chart)
 }
+
+#[doc(hidden)]
+pub mod sweep;

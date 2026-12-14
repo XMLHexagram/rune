@@ -39,19 +39,19 @@ fn cached_r2c_plan(n: usize) -> RealFftForward {
     Arc::clone(guard.entry(n).or_insert(plan))
 }
 
-/// The longest lag (in frames) `window_acfs` keeps: four beats of the slowest tempo, or the
-/// longest multiple of the slowest lag `tempo_scores` reads when that is more than four (the
-/// default's multiples stop at 4, and its length is what it always was), with the multiple's own
-/// search radius and a little room.
+use crate::sweep::{floor_of, half, lag, peak, tail};
+/// The longest lag (in frames) `window_acfs` keeps: four beats of the slowest tempo, or the longest
+/// multiple of the slowest lag `tempo_scores` reads when that is more than four (the default's
+/// multiples stop at 4, and its length is what it always was), with the multiple's own radius and room.
 fn acf_lags(p: &Params) -> usize {
-    let longest = p.multiples.iter().map(|&(m, _)| m).fold(4.0_f64, f64::max);
-    let four = (4.0 * 60.0 / p.min_bpm * FPS) as usize + 4;
-    if longest <= 4.0 {
+    let longest = floor_of(&p.multiples, 4.0_f64);
+    let four = (lag(4.0) * 60.0 / p.min_bpm * FPS) as usize + 4;
+    if longest <= lag(4.0) {
         return four;
     }
     // Nothing past the window's own length overlaps, so the reach stops there; the clamp is
     // made on the float, so a huge multiple neither overflows nor asks for a huge row.
-    let radius = 0.5 * (longest - 1.0);
+    let radius = half(0.5) * (longest - 1.0);
     let wanted = (longest * 60.0 / p.min_bpm * FPS).ceil() + radius + 4.0;
     let cap = tempo_window(p).saturating_sub(1) as f64;
     (wanted.min(cap) as usize).max(four)
@@ -98,7 +98,7 @@ pub fn tempo_scores(acfs: &[Vec<f64>], p: &Params) -> (Vec<usize>, Vec<Vec<f64>>
     let lags = tempo_lags(p);
     let mut out = vec![vec![0.0; lags.len()]; acfs.len()];
     for &(m, wgt) in &p.multiples {
-        let s = if m > 1.0 { 0.5 * (m - 1.0) } else { 0.0 };
+        let s = if m > 1.0 { half(0.5) * (m - 1.0) } else { 0.0 };
         for (j, &lag) in lags.iter().enumerate() {
             let c = round_half_even(m * lag as f64);
             for (row, acf) in out.iter_mut().zip(acfs) {
@@ -395,7 +395,7 @@ pub fn tempo_diag_with_prior(
     // Pulse clarity per window: how strongly the onsets repeat at its period, its half or its
     // double (swung or sparse beats repeat best at one of them).
     let at = |a: &[f64], l: usize| {
-        a[l.saturating_sub(2).min(a.len())..(l + 3).min(a.len())]
+        a[peak(l, a.len(), 2)]
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max)
@@ -559,7 +559,7 @@ pub fn dp_beats(odf: &[f64], period: &[f64], tightness: f64) -> Vec<usize> {
             back[t] = best_cand;
         }
     }
-    let tail = n.saturating_sub((2.0 * period[n - 1]) as usize);
+    let tail = n.saturating_sub((tail(2.0) * period[n - 1]) as usize);
     let mut t = tail + argmax(&score[tail..]);
     let mut beats = vec![t];
     while back[t] != usize::MAX {

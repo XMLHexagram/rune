@@ -54,6 +54,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
 use chart_analyzer::chart::Chart;
@@ -298,6 +299,25 @@ const GATES: &[Gate] = &[
     },
 ];
 
+/// Design O8 (Phase 5, groups G1 to G9): the drum-cell rule is read against the truth instead of
+/// against BASE. Set by `--drum-truth` of `eval compare` and `eval select`.
+///
+/// - A drum track may change tempo class only to the Acc1-correct class (`ok`): so no drum track
+///   can move to the slower octave (owner rule C3).
+/// - The beat agreement with BASE (>= 0.98) is replaced by beat F against the truth: no drum
+///   track loses more than [`DRUM_TRUTH_MAX_LOSS`] of it.
+/// - The lower bound of the drum-cell paired beat F difference must be above -[`DRUM_TRUTH_DELTA`].
+pub static DRUM_TRUTH: AtomicBool = AtomicBool::new(false);
+/// The most beat F (against the truth) a drum track may lose under [`DRUM_TRUTH`].
+pub const DRUM_TRUTH_MAX_LOSS: f64 = 0.1;
+/// The margin of the drum-cell beat F lower bound under [`DRUM_TRUTH`] (`MIN_GAIN`).
+pub const DRUM_TRUTH_DELTA: f64 = 0.002;
+
+/// The value of the `--drum-truth` flag, for an `Options` made from the command line.
+pub fn drum_truth_flag() -> bool {
+    DRUM_TRUTH.load(Ordering::Relaxed)
+}
+
 /// The margin of the pooled ECE (lower is better), for the same check.
 const ECE_DELTA: f64 = 0.01;
 /// plan-v4:191-192: the beat F of drum cells is not worse by more than this.
@@ -461,6 +481,8 @@ pub struct Options {
     pub waive_charts: bool,
     /// Gate the cells of [`POOLED_CELLS`] as part of the cell they join (and report them alone).
     pub pool: bool,
+    /// Design O8: the drum-cell rule is read against the truth (see [`DRUM_TRUTH`]).
+    pub drum_truth: bool,
 }
 
 /// The Markdown report of [`compare`], and the FAIL lines it ends with.
@@ -689,6 +711,8 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
         let class_changed: Vec<String> = drum
             .iter()
             .filter(|(b, n)| str_field(b, "tempo_class") != str_field(n, "tempo_class"))
+            // O8: a change to the Acc1-correct class is fine (and none can go to the slow octave).
+            .filter(|(_, n)| !(o.drum_truth && str_field(n, "tempo_class") == "ok"))
             .map(|(b, _)| str_field(b, "audio").to_string())
             .collect();
         let class_cell = if drum.is_empty() {
@@ -704,6 +728,38 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
             ));
         }
         let agreement = match (cb, cn) {
+            _ if o.drum_truth && !drum.is_empty() => {
+                // O8: beat F against the truth, per drum track (the cell bound is in table 2).
+                let loss: Vec<(f64, String)> = drum
+                    .iter()
+                    .filter_map(|(b, n)| {
+                        Some((
+                            field(b, "beat_f")? - field(n, "beat_f")?,
+                            str_field(b, "audio").to_string(),
+                        ))
+                    })
+                    .collect();
+                let big: Vec<String> = loss
+                    .iter()
+                    .filter(|(l, _)| *l > DRUM_TRUTH_MAX_LOSS + 1e-12)
+                    .map(|(_, a)| a.clone())
+                    .collect();
+                if gating && !big.is_empty() {
+                    fails.push(format!(
+                        "FAIL {key}: beat F against the truth fell by more than {DRUM_TRUTH_MAX_LOSS} on {} drum tracks: {}",
+                        big.len(),
+                        listed(&big)
+                    ));
+                }
+                let worst = loss
+                    .iter()
+                    .map(|(l, _)| *l)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                format!(
+                    "truth rule: worst loss {worst:.3}, tracks beyond {DRUM_TRUTH_MAX_LOSS}: {}",
+                    big.len()
+                )
+            }
             (Some(cb), Some(cn)) if !drum.is_empty() => {
                 let mut fs: Vec<(f64, String)> = vec![];
                 let mut unreadable = vec![];
@@ -825,7 +881,11 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
             }
             let Some((lo, hi)) = ci else { continue };
             let delta = if g.key == "beat_f" && drum_cell {
-                DRUM_BEAT_F_DELTA
+                if o.drum_truth {
+                    DRUM_TRUTH_DELTA
+                } else {
+                    DRUM_BEAT_F_DELTA
+                }
             } else {
                 g.delta
             };
@@ -1171,7 +1231,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     for a in args {
         if skip {
             skip = false;
-        } else if a == "--no-charts" || a == "--pool" || a == "--strict" {
+        } else if a == "--no-charts" || a == "--pool" || a == "--strict" || a == "--drum-truth" {
         } else if a.starts_with("--") {
             skip = true;
         } else {
@@ -1212,6 +1272,7 @@ pub fn run(args: &[String]) -> Result<bool> {
         subset,
         waive_charts: args.iter().any(|a| a == "--no-charts"),
         pool: args.iter().any(|a| a == "--pool"),
+        drum_truth: args.iter().any(|a| a == "--drum-truth"),
     };
     let (text, pass) = compare(base, new, &options)?;
     if let Some(o) = flag("--out") {
@@ -1241,6 +1302,10 @@ mod tests {
 
     /// `compare` of one base and one new row, written to a scratch folder.
     fn run(name: &str, base: Value, new: Value) -> (String, bool) {
+        run_with(name, base, new, false)
+    }
+
+    fn run_with(name: &str, base: Value, new: Value, drum_truth: bool) -> (String, bool) {
         let dir = std::env::temp_dir().join(format!("compare-test-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("scratch folder");
         let write = |f: &str, v: &Value| {
@@ -1253,6 +1318,7 @@ mod tests {
             charts: (None, None),
             subset: "dev".into(),
             waive_charts: true,
+            drum_truth,
             pool: false,
         };
         let out = compare(&write("b.jsonl", &base), &write("n.jsonl", &new), &options)
@@ -1277,6 +1343,42 @@ mod tests {
             assert_eq!(!pass, fails, "{name}: {text}");
             assert_eq!(text.contains("FAIL (drum cells)"), fails, "{name}: {text}");
         }
+    }
+
+    /// Design O8: with `--drum-truth` a drum track may change its tempo class to the Acc1-correct one
+    /// (never to another, so never to the slow octave) and may lose up to 0.1 of beat F against the
+    /// truth; the BASE-agreement rule is off.
+    #[test]
+    fn the_drum_truth_rule_reads_tempo_class_and_beat_f_against_the_truth() {
+        let mk = |class: &str, f: f64| {
+            let mut r = row("t.wav", "gtzan/rock", "yes", [4.0, 4.0, 2.0]);
+            r["tempo_class"] = json!(class);
+            r["beat_f"] = json!(f);
+            r
+        };
+        // Double to ok, beat F up: the old rule fails on the class, the truth rule passes.
+        let (old, pass_old) = run_with("o8-old", mk("double", 0.6), mk("ok", 0.7), false);
+        assert!(
+            !pass_old && old.contains("tempo class changed on 1 drum tracks"),
+            "{old}"
+        );
+        let (text, pass) = run_with("o8-ok", mk("double", 0.6), mk("ok", 0.7), true);
+        assert!(pass, "{text}");
+        // Ok to half (the slow octave): fails under both rules.
+        let (text, pass) = run_with("o8-half", mk("ok", 0.7), mk("half", 0.7), true);
+        assert!(
+            !pass && text.contains("tempo class changed on 1 drum tracks"),
+            "{text}"
+        );
+        // Beat F down by 0.15 against the truth: fails; by 0.05: the track passes (the cell bound is
+        // checked on the cell, which has one track here, so it does not gate).
+        let (text, pass) = run_with("o8-loss", mk("ok", 0.8), mk("ok", 0.65), true);
+        assert!(
+            !pass && text.contains("beat F against the truth fell by more than 0.1"),
+            "{text}"
+        );
+        let (text, pass) = run_with("o8-small", mk("ok", 0.8), mk("ok", 0.75), true);
+        assert!(pass, "{text}");
     }
 
     #[test]
@@ -1604,6 +1706,7 @@ mod tests {
             charts: (None, None),
             subset: subset.into(),
             waive_charts: true,
+            drum_truth: false,
             pool: false,
         };
         assert!(report(&t, &t, &o("test")).is_err());
@@ -1622,6 +1725,7 @@ mod tests {
             charts: (None, None),
             subset: "dev".into(),
             waive_charts: true,
+            drum_truth: false,
             pool: false,
         };
         let r = report(&t, &t, &o).unwrap();
@@ -1636,6 +1740,7 @@ mod tests {
             charts: (None, None),
             subset: "dev".into(),
             waive_charts: true,
+            drum_truth: false,
             pool: false,
         };
         let rows = |tracks: &[&str], split: &str| -> Vec<Value> {

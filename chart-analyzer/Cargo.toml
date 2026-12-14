@@ -12,6 +12,8 @@ path = "src/lib.rs"
 # Counts what an analysis builds (decodes, STFTs, HPSS, fronts), per thread, so that a test can say
 # that every entry point builds each of them once (design §6.3). Off in the player.
 count-construction = []
+# Makes the four inline literals of `tempo.rs` settable by `eval --sweep` (Phase 5c). Off in the player.
+sweep-literals = []
 
 [dependencies]
 anyhow = "1.0.98"

@@ -54,6 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -1907,6 +1908,7 @@ fn eval_gate(
         charts: (Some(base.join("charts")), Some(new.join("charts"))),
         subset: subset.to_string(),
         waive_charts: false,
+        drum_truth: compare::drum_truth_flag(),
         pool: true,
     };
     let r = compare::report(&base.join("tracks.jsonl"), &new.join("tracks.jsonl"), &o)?;
@@ -2597,6 +2599,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--subset" => a.subset = val("dev, test or all")?,
             "--out" => a.out = Some(val("a file")?.into()),
             "--folds" => a.folds = Some(val("a file")?.into()),
+            "--drum-truth" => compare::DRUM_TRUTH.store(true, Ordering::Relaxed),
             "--split-file" => a.split_file = Some(val("a file")?.into()),
             other => bail!("unknown argument {other}"),
         }
@@ -3387,6 +3390,7 @@ mod tests {
             charts: (None, None),
             subset: "dev".into(),
             waive_charts: true,
+            drum_truth: false,
             pool: true,
         };
         // Every step passes: -0.004 is inside the margin of 0.01.
@@ -3434,6 +3438,7 @@ mod tests {
             charts: (None, None),
             subset: "dev".into(),
             waive_charts: true,
+            drum_truth: false,
             pool,
         };
         let unpooled = compare::report(&base, &new, &o(false)).unwrap();
