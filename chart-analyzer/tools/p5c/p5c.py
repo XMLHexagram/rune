@@ -80,6 +80,7 @@ GROUPS = {
     ],
     "G9": [
         ("pulse_percentile", "sweep", ["youden_usable_grid"], G9C, ["50", "62.5", "87.5", "95"]),
+        ("min_pulse", "sweep", ["youden_usable_grid"], G9C, ["0.95"]),
     ],
     "G10": [
         ("meters", "sweep", ["down_f", "meter_acc"], SBP, ["4:1:3:0.4", "4:1:3:0.6", "4:1:3:1", "4:1:3:1.2"]),

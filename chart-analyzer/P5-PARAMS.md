@@ -372,7 +372,65 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Grids: `local_seconds` in {1.5, 2.25, 4.5, 6} (incumbent 3), `local_floor` in {0.05, 0.075, 0.15, 0.2} (incumbent 0.1). Constraints: `same_beat_presence`, `drum_auc`. Guards `acc1` and `down_f` are the `eval compare` gates of every select. The compat extractor keeps its own onset strength (`v1_frozen`): only the modern `onset_strength_with` moves.
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `local_seconds`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G1/` (runs in `local_seconds/`, select output `local_seconds.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 1.5 | 0.7265 | -0.0080 [-0.0160, -0.0003] | FAIL (72 lines) | FAIL (73 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 2.25 | 0.7295 | -0.0050 [-0.0104, +0.0002] | FAIL (51 lines) | FAIL (52 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 4.5 | 0.7436 | +0.0091 [+0.0035, +0.0156] | FAIL (56 lines) | FAIL (55 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 6 | 0.7434 | +0.0089 [+0.0023, +0.0155] | FAIL (78 lines) | FAIL (77 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT local_seconds (keep the current value; failed rules: 1.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 2.25: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 4.5: eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 4, 3, 4, 3; final choice: 3; folds that chose it: 3/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (14.5 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 1.5 vs current within +-0.005: false (out-of-fold gain -0.0080, 90 % half-width 0.0065)
+- TOST 2.25 vs current within +-0.005: false (out-of-fold gain -0.0050, 90 % half-width 0.0046)
+- TOST 4.5 vs current within +-0.005: false (out-of-fold gain +0.0091, 90 % half-width 0.0052)
+- TOST 6 vs current within +-0.005: false (out-of-fold gain +0.0089, 90 % half-width 0.0058)
+- Outcome by the nested protocol: none (underpowered: beat_f, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 1.5: x1.192; 2.25: x1.209; 4.5: x1.219; 6: x1.224.
+
+#### `local_floor`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G1/` (runs in `local_floor/`, select output `local_floor.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 0.05 | 0.7345 | +0.0000 [-0.0000, +0.0001] | PASS | PASS | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.075 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.15 | 0.7345 | +0.0000 [-0.0000, +0.0001] | PASS | PASS | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.2 | 0.7344 | -0.0001 [-0.0006, +0.0003] | FAIL (6 lines) | FAIL (6 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT local_floor (keep the current value; failed rules: 0.05: objective (rung 3: lower bound > 0.002), eligible, plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.075: objective (rung 3: lower bound > 0.002), eligible, plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.15: objective (rung 3: lower bound > 0.002), eligible, plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.2: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 0.05 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.075 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.15 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0001)
+- TOST 0.2 vs current within +-0.005: true (out-of-fold gain -0.0001, 90 % half-width 0.0004)
+- Outcome by the nested protocol: none (no response: beat_f, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.05: x1.220; 0.075: x1.236; 0.15: x1.281; 0.2: x1.266.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::local_seconds` | none (underpowered) | 14.5 % of the out-of-fold tracks change, the half-width is above 0.005; no candidate beats the incumbent with a lower bound above +0.002 |
+| `Params::local_floor` | none (no response) | 0.0 % of the tracks change at the chosen values |
+
 
 ## G2
 
@@ -399,7 +457,109 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 One joint grid, 4 x 4 = 16 points: `min_bpm` in {40, 45, 55, 60} x `max_bpm` in {200, 215, 250, 280} (incumbent 50 / 220; madmom's tempo range 40 / 250 and beat range 55 / 215 are in the grid as anchors). Objective `acc2`, then (a second select) `acc1`. Guards: `beat_f` (in `eval compare`), and CPU: the back-end CPU of the chosen point against CUR, median of 3 interleaved runs of `eval` on the cached fronts, must be <= 1.02 (`tools/p5c/p5c-guards.py cpu`); `meter.rs:49-57` stays decoupled from `min_bpm` and `max_bpm` (hand-written, no formula).
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `min_max_bpm`
+
+Objective `acc2`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G2/` (runs in `min_max_bpm/`, select output `min_max_bpm.acc2.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.8966 | – | – | – | – | – |
+| min_bpm=40, max_bpm=200 | 0.8918 | -0.0048 [-0.0131, +0.0047] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=40, max_bpm=215 | 0.8966 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=40, max_bpm=250 | 0.8981 | +0.0016 [-0.0056, +0.0074] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=40, max_bpm=280 | 0.8970 | +0.0005 [-0.0071, +0.0063] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=45, max_bpm=200 | 0.8918 | -0.0048 [-0.0132, +0.0046] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=45, max_bpm=215 | 0.8966 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=45, max_bpm=250 | 0.8981 | +0.0016 [-0.0057, +0.0074] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=45, max_bpm=280 | 0.8970 | +0.0005 [-0.0069, +0.0064] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=55, max_bpm=200 | 0.8918 | -0.0048 [-0.0135, +0.0042] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=55, max_bpm=215 | 0.8966 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=55, max_bpm=250 | 0.8981 | +0.0016 [-0.0056, +0.0074] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=55, max_bpm=280 | 0.8970 | +0.0005 [-0.0066, +0.0070] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=60, max_bpm=200 | 0.8918 | -0.0048 [-0.0133, +0.0044] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=60, max_bpm=215 | 0.8966 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=60, max_bpm=250 | 0.8981 | +0.0016 [-0.0054, +0.0074] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=60, max_bpm=280 | 0.8970 | +0.0005 [-0.0073, +0.0064] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT min_max_bpm (keep the current value; failed rules: min_bpm=40, max_bpm=200: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); min_bpm=40, max_bpm=215: objective (rung 3: lower bound > 0.002), eligible; min_bpm=40, max_bpm=250: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; m
+- Nested selection (acc2, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST min_bpm=40, max_bpm=200 vs current within +-0.005: false (out-of-fold gain -0.0048, 90 % half-width 0.0074)
+- TOST min_bpm=40, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=40, max_bpm=250 vs current within +-0.005: false (out-of-fold gain +0.0016, 90 % half-width 0.0053)
+- TOST min_bpm=40, max_bpm=280 vs current within +-0.005: false (out-of-fold gain +0.0005, 90 % half-width 0.0060)
+- TOST min_bpm=45, max_bpm=200 vs current within +-0.005: false (out-of-fold gain -0.0048, 90 % half-width 0.0076)
+- TOST min_bpm=45, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=45, max_bpm=250 vs current within +-0.005: false (out-of-fold gain +0.0016, 90 % half-width 0.0051)
+- TOST min_bpm=45, max_bpm=280 vs current within +-0.005: false (out-of-fold gain +0.0005, 90 % half-width 0.0058)
+- TOST min_bpm=55, max_bpm=200 vs current within +-0.005: false (out-of-fold gain -0.0048, 90 % half-width 0.0076)
+- TOST min_bpm=55, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=55, max_bpm=250 vs current within +-0.005: false (out-of-fold gain +0.0016, 90 % half-width 0.0054)
+- TOST min_bpm=55, max_bpm=280 vs current within +-0.005: false (out-of-fold gain +0.0005, 90 % half-width 0.0058)
+- TOST min_bpm=60, max_bpm=200 vs current within +-0.005: false (out-of-fold gain -0.0048, 90 % half-width 0.0075)
+- TOST min_bpm=60, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=60, max_bpm=250 vs current within +-0.005: false (out-of-fold gain +0.0016, 90 % half-width 0.0053)
+- TOST min_bpm=60, max_bpm=280 vs current within +-0.005: false (out-of-fold gain +0.0005, 90 % half-width 0.0057)
+- Outcome by the nested protocol: none (no response: acc2, 16 candidates)
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G2/` (runs in `min_max_bpm/`, select output `min_max_bpm.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| min_bpm=40, max_bpm=200 | 0.6415 | +0.0082 [-0.0021, +0.0191] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=40, max_bpm=215 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=40, max_bpm=250 | 0.6259 | -0.0074 [-0.0161, -0.0010] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=40, max_bpm=280 | 0.6259 | -0.0074 [-0.0160, -0.0010] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=45, max_bpm=200 | 0.6415 | +0.0082 [-0.0021, +0.0195] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=45, max_bpm=215 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=45, max_bpm=250 | 0.6259 | -0.0074 [-0.0160, -0.0010] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=45, max_bpm=280 | 0.6259 | -0.0074 [-0.0164, -0.0010] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=55, max_bpm=200 | 0.6415 | +0.0082 [-0.0020, +0.0192] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=55, max_bpm=215 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=55, max_bpm=250 | 0.6259 | -0.0074 [-0.0160, -0.0010] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=55, max_bpm=280 | 0.6259 | -0.0074 [-0.0163, -0.0010] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=60, max_bpm=200 | 0.6415 | +0.0082 [-0.0018, +0.0191] | FAIL (24 lines) | FAIL (24 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=60, max_bpm=215 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| min_bpm=60, max_bpm=250 | 0.6259 | -0.0074 [-0.0160, -0.0010] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| min_bpm=60, max_bpm=280 | 0.6259 | -0.0074 [-0.0160, -0.0010] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT min_max_bpm (keep the current value; failed rules: min_bpm=40, max_bpm=200: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); min_bpm=40, max_bpm=215: objective (rung 3: lower bound > 0.002), eligible; min_bpm=40, max_bpm=250: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; m
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 5, 0, 0; final choice: 0; folds that chose it: 4/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (1.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST min_bpm=40, max_bpm=200 vs current within +-0.005: false (out-of-fold gain +0.0082, 90 % half-width 0.0088)
+- TOST min_bpm=40, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=40, max_bpm=250 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0061)
+- TOST min_bpm=40, max_bpm=280 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0063)
+- TOST min_bpm=45, max_bpm=200 vs current within +-0.005: false (out-of-fold gain +0.0082, 90 % half-width 0.0088)
+- TOST min_bpm=45, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=45, max_bpm=250 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0066)
+- TOST min_bpm=45, max_bpm=280 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0066)
+- TOST min_bpm=55, max_bpm=200 vs current within +-0.005: false (out-of-fold gain +0.0082, 90 % half-width 0.0090)
+- TOST min_bpm=55, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=55, max_bpm=250 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0068)
+- TOST min_bpm=55, max_bpm=280 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0061)
+- TOST min_bpm=60, max_bpm=200 vs current within +-0.005: false (out-of-fold gain +0.0082, 90 % half-width 0.0091)
+- TOST min_bpm=60, max_bpm=215 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST min_bpm=60, max_bpm=250 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0063)
+- TOST min_bpm=60, max_bpm=280 vs current within +-0.005: false (out-of-fold gain -0.0074, 90 % half-width 0.0065)
+- Outcome by the nested protocol: none (no response: acc1, 16 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 40,max_bpm=200: x1.029; 40,max_bpm=215: x1.034; 40,max_bpm=250: x1.034; 40,max_bpm=280: x1.035; 45,max_bpm=200: x1.019; 45,max_bpm=215: x1.025; 45,max_bpm=250: x1.014; 45,max_bpm=280: x1.035; 55,max_bpm=200: x1.013; 55,max_bpm=215: x1.020; 55,max_bpm=250: x1.040; 55,max_bpm=280: x1.025; 60,max_bpm=200: x1.027; 60,max_bpm=215: x1.026; 60,max_bpm=250: x1.023; 60,max_bpm=280: x1.025.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::min_bpm` | none (no response) | the 4 x 4 joint grid (incl. madmom 40/250 and 55/215) changes 1.0 % (acc1) and 0.0 % (acc2) of the out-of-fold tracks |
+| `Params::max_bpm` | none (no response) | same joint grid |
+
 
 ## G3
 
@@ -426,7 +586,90 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Grids: `prior_bpm` in {100, 120, 160, 180} (140), `feel_fast` in {2.9, 4.35, 8.7, 11.6} (5.8), `fast_below` in {54, 81, 162, 216} (108). Objective `acc1`. Guards: `acc2`, and owner rule C3 (no drum-tagged track moves to the slower octave), which is the O8 drum-cell rule of the gates: a drum track may change class only to `ok`. Run after G6, G4 and G5 (`song_feel` and the tempo path feed the octave choice).
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `prior_bpm`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G3/` (runs in `prior_bpm/`, select output `prior_bpm.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 100 | 0.6102 | -0.0231 [-0.0518, +0.0059] | FAIL (85 lines) | FAIL (86 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 120 | 0.6196 | -0.0136 [-0.0372, +0.0115] | FAIL (77 lines) | FAIL (78 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 160 | 0.5455 | -0.0877 [-0.1136, -0.0616] | FAIL (107 lines) | FAIL (107 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 180 | 0.5259 | -0.1073 [-0.1354, -0.0819] | FAIL (131 lines) | FAIL (131 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT prior_bpm (keep the current value; failed rules: 100: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 120: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 160: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), 
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 100 vs current within +-0.005: false (out-of-fold gain -0.0231, 90 % half-width 0.0248)
+- TOST 120 vs current within +-0.005: false (out-of-fold gain -0.0136, 90 % half-width 0.0202)
+- TOST 160 vs current within +-0.005: false (out-of-fold gain -0.0877, 90 % half-width 0.0197)
+- TOST 180 vs current within +-0.005: false (out-of-fold gain -0.1073, 90 % half-width 0.0226)
+- Outcome by the nested protocol: none (underpowered: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 100: x1.029; 120: x1.022; 160: x1.021; 180: x1.024.
+
+#### `feel_fast`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G3/` (runs in `feel_fast/`, select output `feel_fast.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 11.6 | 0.6651 | +0.0318 [+0.0191, +0.0430] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 2.9 | 0.5368 | -0.0965 [-0.1215, -0.0719] | FAIL (110 lines) | FAIL (110 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 4.35 | 0.5560 | -0.0773 [-0.1025, -0.0526] | FAIL (94 lines) | FAIL (94 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 8.7 | 0.6651 | +0.0318 [+0.0195, +0.0433] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT feel_fast (keep the current value; failed rules: 11.6: step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 2.9: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 4.35: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cu
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 1, 1, 1, 1, 1; final choice: 1; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (3.7 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 11.6 vs current within +-0.005: false (out-of-fold gain +0.0318, 90 % half-width 0.0098)
+- TOST 2.9 vs current within +-0.005: false (out-of-fold gain -0.0965, 90 % half-width 0.0214)
+- TOST 4.35 vs current within +-0.005: false (out-of-fold gain -0.0773, 90 % half-width 0.0205)
+- TOST 8.7 vs current within +-0.005: false (out-of-fold gain +0.0318, 90 % half-width 0.0101)
+- Outcome by the nested protocol: none (underpowered: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 11.6: x1.017; 2.9: x1.019; 4.35: x1.017; 8.7: x1.034.
+
+#### `fast_below`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G3/` (runs in `fast_below/`, select output `fast_below.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 162 | 0.6307 | -0.0026 [-0.0108, +0.0048] | FAIL (32 lines) | FAIL (32 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 216 | 0.6307 | -0.0026 [-0.0114, +0.0047] | FAIL (32 lines) | FAIL (32 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 54 | 0.6651 | +0.0318 [+0.0191, +0.0430] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 81 | 0.6651 | +0.0318 [+0.0202, +0.0435] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT fast_below (keep the current value; failed rules: 162: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 216: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 54: step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 81: eligi
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 3, 3, 3, 3; final choice: 3; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (3.7 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 162 vs current within +-0.005: false (out-of-fold gain -0.0026, 90 % half-width 0.0066)
+- TOST 216 vs current within +-0.005: false (out-of-fold gain -0.0026, 90 % half-width 0.0063)
+- TOST 54 vs current within +-0.005: false (out-of-fold gain +0.0318, 90 % half-width 0.0099)
+- TOST 81 vs current within +-0.005: false (out-of-fold gain +0.0318, 90 % half-width 0.0103)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 162: x1.024; 216: x1.050; 54: x1.021; 81: x1.026.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::prior_bpm` | none (underpowered) | the values change tracks, but the half-width is above 0.005 and no value beats the incumbent |
+| `Params::feel_fast` | none (underpowered) | the out-of-fold 90 % half-width is above 0.005, so neither a gain nor a plateau is proved |
+| `Params::fast_below` | none (no response) | 3.7 % of the tracks change at most, below the 5 % bar |
+
 
 ## G4
 
@@ -453,7 +696,90 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Grids: `tempo_win` in {4, 6, 12, 16} (8), `tempo_step` in {0.5, 0.75, 1.5, 2} (1), the inline `tempo lag window` in {2, 3, 6, 8} (4; swept through `chart_analyzer::sweep`, the cargo feature `sweep-literals` of the `eval` binary only; values under 4 cannot respond with the default multiples, which reach 4, see `acf_lags`). Objective `acc1`; guards `beat_f` and CPU as in G2.
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `tempo_win`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G4/` (runs in `tempo_win/`, select output `tempo_win.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 12 | 0.6313 | -0.0019 [-0.0167, +0.0136] | FAIL (72 lines) | FAIL (73 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 16 | 0.6287 | -0.0045 [-0.0206, +0.0120] | FAIL (87 lines) | FAIL (88 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 4 | 0.5660 | -0.0672 [-0.0896, -0.0460] | FAIL (104 lines) | FAIL (103 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 6 | 0.6153 | -0.0180 [-0.0309, -0.0063] | FAIL (82 lines) | FAIL (82 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT tempo_win (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 16: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumu
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 12 vs current within +-0.005: false (out-of-fold gain -0.0019, 90 % half-width 0.0126)
+- TOST 16 vs current within +-0.005: false (out-of-fold gain -0.0045, 90 % half-width 0.0137)
+- TOST 4 vs current within +-0.005: false (out-of-fold gain -0.0672, 90 % half-width 0.0190)
+- TOST 6 vs current within +-0.005: false (out-of-fold gain -0.0180, 90 % half-width 0.0101)
+- Outcome by the nested protocol: none (underpowered: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 12: x1.102; 16: x1.071; 4: x1.051; 6: x1.093.
+
+#### `tempo_step`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G4/` (runs in `tempo_step/`, select output `tempo_step.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.5 | 0.6287 | -0.0046 [-0.0091, -0.0011] | FAIL (39 lines) | FAIL (40 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.75 | 0.6311 | -0.0022 [-0.0055, +0.0000] | FAIL (30 lines) | FAIL (30 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 1.5 | 0.6323 | -0.0009 [-0.0066, +0.0048] | FAIL (39 lines) | FAIL (37 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 2 | 0.6309 | -0.0023 [-0.0102, +0.0045] | FAIL (29 lines) | FAIL (28 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT tempo_step (keep the current value; failed rules: 0.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.75: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 1.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 0.5 vs current within +-0.005: false (out-of-fold gain -0.0046, 90 % half-width 0.0038)
+- TOST 0.75 vs current within +-0.005: false (out-of-fold gain -0.0022, 90 % half-width 0.0027)
+- TOST 1.5 vs current within +-0.005: false (out-of-fold gain -0.0009, 90 % half-width 0.0046)
+- TOST 2 vs current within +-0.005: false (out-of-fold gain -0.0023, 90 % half-width 0.0062)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.5: x1.111; 0.75: x1.042; 1.5: x0.982; 2: x1.043.
+
+#### `tempo_lag_window`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G4/` (runs in `tempo_lag_window/`, select output `tempo_lag_window.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 2 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 3 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 6 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 8 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT tempo_lag_window (keep the current value; failed rules: 2: objective (rung 3: lower bound > 0.002), eligible; 3: objective (rung 3: lower bound > 0.002), eligible; 6: objective (rung 3: lower bound > 0.002), eligible; 8: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 2 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 3 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 6 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 8 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 2: x1.071; 3: x1.071; 6: x1.067; 8: x1.067.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::tempo_win` | none (underpowered) | the out-of-fold 90 % half-width is above 0.005, so neither a gain nor a plateau is proved |
+| `Params::tempo_step` | none (no response) | 0.0 % of the tracks change at the chosen values |
+| `tempo lag window` | none (no response) | all four values (2, 3, 6, 8 beats) leave every chart byte-equal |
+
 
 ## G5
 
@@ -480,7 +806,188 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Grids: `tempo_change` in {15, 22.5, 45, 60} (30), `anchor_width` in {0.375, 0.5625, 1.125, 1.5} (0.75), `multiples` in 3 variants {no half: (1,1)(2,1)(3,1)(4,1); half at weight 1: (0.5,1)(1,1)(2,1)(3,1)(4,1); to 3 only: (0.5,0.5)(1,1)(2,1)(3,1)} (incumbent (0.5,0.5)(1,1)(2,1)(3,1)(4,1)), `double_tolerance` in {0.05, 0.075, 0.15, 0.2} (0.1), `evidence_floor` in {0.0005, 0.00075, 0.0015, 0.002} (0.001), `bpm_span` in {8, 12, 24, 32} (16), the inline `multiple search half-width` in {0.25, 0.375, 0.75, 1.0} (0.5; the search radius around the multiple m is this times m - 1, cut to whole frames). Objective `acc1` for every factor (`bpm_span` is judged on the tempo, not on `beat_f`). Guards: `acc2` and `beat_f`.
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `tempo_change`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `tempo_change/`, select output `tempo_change.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 15 | 0.6321 | -0.0011 [-0.0034, +0.0000] | FAIL (14 lines) | FAIL (14 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 22.5 | 0.6333 | +0.0000 [+0.0000, +0.0000] | FAIL (6 lines) | FAIL (6 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 45 | 0.6333 | +0.0000 [+0.0000, +0.0000] | FAIL (9 lines) | FAIL (9 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 60 | 0.6359 | +0.0026 [+0.0000, +0.0075] | FAIL (10 lines) | FAIL (10 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT tempo_change (keep the current value; failed rules: 15: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 22.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 45: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 15 vs current within +-0.005: true (out-of-fold gain -0.0011, 90 % half-width 0.0017)
+- TOST 22.5 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 45 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 60 vs current within +-0.005: false (out-of-fold gain +0.0026, 90 % half-width 0.0036)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 15: x1.061; 22.5: x1.158; 45: x1.151; 60: x1.146.
+
+#### `anchor_width`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `anchor_width/`, select output `anchor_width.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.375 | 0.6306 | -0.0026 [-0.0088, +0.0000] | FAIL (12 lines) | FAIL (12 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 0.5625 | 0.6359 | +0.0026 [+0.0000, +0.0075] | FAIL (1 lines) | FAIL (1 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1.125 | 0.6333 | +0.0000 [+0.0000, +0.0000] | FAIL (6 lines) | FAIL (6 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1.5 | 0.6332 | -0.0000 [-0.0047, +0.0044] | FAIL (18 lines) | FAIL (18 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT anchor_width (keep the current value; failed rules: 0.375: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 0.5625: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 1.125: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (comp
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 0.375 vs current within +-0.005: false (out-of-fold gain -0.0026, 90 % half-width 0.0039)
+- TOST 0.5625 vs current within +-0.005: false (out-of-fold gain +0.0026, 90 % half-width 0.0036)
+- TOST 1.125 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 1.5 vs current within +-0.005: true (out-of-fold gain -0.0000, 90 % half-width 0.0037)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.375: x1.127; 0.5625: x1.113; 1.125: x1.128; 1.5: x1.119.
+
+#### `multiples`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `multiples/`, select output `multiples.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.5 0.5 1 1 2 1 3 1 | 0.6256 | -0.0076 [-0.0259, +0.0112] | FAIL (92 lines) | FAIL (91 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 0.5 1 1 1 2 1 3 1 4 1 | 0.6142 | -0.0190 [-0.0401, +0.0029] | FAIL (80 lines) | FAIL (80 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 1 1 2 1 3 1 4 1 | 0.5882 | -0.0450 [-0.0681, -0.0234] | FAIL (99 lines) | FAIL (99 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT multiples (keep the current value; failed rules: 0.5 0.5 1 1 2 1 3 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 0.5 1 1 1 2 1 3 1 4 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 1 1 2 1 3 1 4 1: objective (rung 3: lower bound > 0.00
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 0.5 0.5 1 1 2 1 3 1 vs current within +-0.005: false (out-of-fold gain -0.0076, 90 % half-width 0.0156)
+- TOST 0.5 1 1 1 2 1 3 1 4 1 vs current within +-0.005: false (out-of-fold gain -0.0190, 90 % half-width 0.0186)
+- TOST 1 1 2 1 3 1 4 1 vs current within +-0.005: false (out-of-fold gain -0.0450, 90 % half-width 0.0193)
+- Outcome by the nested protocol: none (underpowered: acc1, 3 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.5_0.5_1_1_2_1_3_1: x1.118; 0.5_1_1_1_2_1_3_1_4_1: x1.129; 1_1_2_1_3_1_4_1: x1.150.
+
+#### `double_tolerance`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `double_tolerance/`, select output `double_tolerance.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.05 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 0.075 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 0.15 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 0.2 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT double_tolerance (keep the current value; failed rules: 0.05: objective (rung 3: lower bound > 0.002), eligible; 0.075: objective (rung 3: lower bound > 0.002), eligible; 0.15: objective (rung 3: lower bound > 0.002), eligible; 0.2: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 0.05 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.075 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.15 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.2 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.05: x1.123; 0.075: x1.117; 0.15: x1.118; 0.2: x1.136.
+
+#### `evidence_floor`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `evidence_floor/`, select output `evidence_floor.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.0005 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 0.00075 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 0.0015 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 0.002 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT evidence_floor (keep the current value; failed rules: 0.0005: objective (rung 3: lower bound > 0.002), eligible; 0.00075: objective (rung 3: lower bound > 0.002), eligible; 0.0015: objective (rung 3: lower bound > 0.002), eligible; 0.002: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 0.0005 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.00075 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.0015 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 0.002 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.0005: x1.128; 0.00075: x1.125; 0.0015: x1.127; 0.002: x1.117.
+
+#### `bpm_span`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `bpm_span/`, select output `bpm_span.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 12 | 0.6333 | +0.0000 [+0.0000, +0.0000] | FAIL (1 lines) | FAIL (1 lines) | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 24 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 32 | 0.6343 | +0.0010 [+0.0000, +0.0031] | FAIL (1 lines) | FAIL (1 lines) | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 8 | 0.6333 | +0.0000 [+0.0000, +0.0000] | FAIL (1 lines) | FAIL (1 lines) | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT bpm_span (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN); 24: objective (rung 3: lower bound > 0.002), eligible; 32: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN); 8: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN))
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 12 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 24 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 32 vs current within +-0.005: true (out-of-fold gain +0.0010, 90 % half-width 0.0016)
+- TOST 8 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 12: x1.126; 24: x1.127; 32: x1.119; 8: x1.117.
+
+#### `multiple_search_half_width`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G5/` (runs in `multiple_search_half_width/`, select output `multiple_search_half_width.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.25 | 0.6281 | -0.0051 [-0.0157, +0.0053] | FAIL (48 lines) | FAIL (48 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 0.375 | 0.6341 | +0.0008 [-0.0041, +0.0058] | FAIL (21 lines) | FAIL (21 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.75 | 0.6322 | -0.0011 [-0.0069, +0.0047] | FAIL (37 lines) | FAIL (37 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1.0 | 0.6285 | -0.0048 [-0.0164, +0.0076] | FAIL (79 lines) | FAIL (79 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT multiple_search_half_width (keep the current value; failed rules: 0.25: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 0.375: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.75: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 0.25 vs current within +-0.005: false (out-of-fold gain -0.0051, 90 % half-width 0.0085)
+- TOST 0.375 vs current within +-0.005: false (out-of-fold gain +0.0008, 90 % half-width 0.0043)
+- TOST 0.75 vs current within +-0.005: false (out-of-fold gain -0.0011, 90 % half-width 0.0048)
+- TOST 1.0 vs current within +-0.005: false (out-of-fold gain -0.0048, 90 % half-width 0.0105)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.25: x1.131; 0.375: x1.121; 0.75: x1.085; 1.0: x1.041.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::tempo_change` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::anchor_width` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::multiples` | none (underpowered) | the three variants change charts (162 to 240 of 838), but no variant has a half-width of 0.005 or a gain above the incumbent |
+| `Params::double_tolerance` | none (no response) | all four values leave every chart byte-equal |
+| `Params::evidence_floor` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::bpm_span` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `multiple search half-width` | none (no response) | 128 to 238 charts change at the swept values, but the acc1 objective does not move by 5 % of the tracks |
+
 
 ## G6
 
@@ -507,7 +1014,90 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Grids: `feel_win` in {4, 6, 12, 16} (8), `feel_step` in {1, 1.5, 3, 4} (2), `feel_band` in {0.25:12, 1:12, 0.5:6, 0.5:24} (0.5:12). Objective `acc1`. Guard: the Spearman correlation of the chart's `tempo.feel` (a row field `feel`) with the truth tempo over the beat-annotated tracks (cell-balanced pooled; group-bootstrap 95 % lower bound of the difference to CUR must stay above -0.01), computed by `tools/p5c/p5c-guards.py spearman`. `same_beat_presence` and `drum_auc` as constraints.
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `feel_win`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G6/` (runs in `feel_win/`, select output `feel_win.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 12 | 0.6334 | +0.0002 [-0.0032, +0.0032] | FAIL (8 lines) | FAIL (8 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 16 | 0.6322 | -0.0011 [-0.0053, +0.0025] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 | 0.6378 | +0.0046 [+0.0011, +0.0092] | FAIL (3 lines) | FAIL (3 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 6 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT feel_win (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 16: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN),
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 3, 0, 3; final choice: 3; folds that chose it: 2/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 12 vs current within +-0.005: true (out-of-fold gain +0.0002, 90 % half-width 0.0023)
+- TOST 16 vs current within +-0.005: true (out-of-fold gain -0.0011, 90 % half-width 0.0033)
+- TOST 4 vs current within +-0.005: false (out-of-fold gain +0.0046, 90 % half-width 0.0037)
+- TOST 6 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 12: x1.064; 16: x1.091; 4: x1.058; 6: x1.065.
+
+#### `feel_step`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G6/` (runs in `feel_step/`, select output `feel_step.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 1 | 0.6333 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 1.5 | 0.6334 | +0.0002 [-0.0032, +0.0032] | FAIL (8 lines) | FAIL (8 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 3 | 0.6345 | +0.0012 [+0.0000, +0.0033] | FAIL (1 lines) | FAIL (1 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 | 0.6345 | +0.0012 [+0.0000, +0.0035] | FAIL (1 lines) | FAIL (1 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT feel_step (keep the current value; failed rules: 1: objective (rung 3: lower bound > 0.002), eligible; 1.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 3: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative g
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 1 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 1.5 vs current within +-0.005: true (out-of-fold gain +0.0002, 90 % half-width 0.0023)
+- TOST 3 vs current within +-0.005: true (out-of-fold gain +0.0012, 90 % half-width 0.0016)
+- TOST 4 vs current within +-0.005: true (out-of-fold gain +0.0012, 90 % half-width 0.0015)
+- Outcome by the nested protocol: none (no response: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 1: x1.091; 1.5: x1.075; 3: x1.064; 4: x1.059.
+
+#### `feel_band`
+
+Objective `acc1`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G6/` (runs in `feel_band/`, select output `feel_band.acc1.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.6333 | – | – | – | – | – |
+| 0.25 12 | 0.6401 | +0.0068 [+0.0010, +0.0128] | FAIL (6 lines) | FAIL (6 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.5 24 | 0.5417 | -0.0915 [-0.1173, -0.0672] | FAIL (102 lines) | FAIL (102 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 0.5 6 | 0.6651 | +0.0318 [+0.0191, +0.0430] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1 12 | 0.6231 | -0.0102 [-0.0173, -0.0040] | FAIL (23 lines) | FAIL (23 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT feel_band (keep the current value; failed rules: 0.25 12: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.5 24: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 0.5 6: step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_
+- Nested selection (acc1, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 3, 3, 3, 3; final choice: 3; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (3.7 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 0.25 12 vs current within +-0.005: false (out-of-fold gain +0.0068, 90 % half-width 0.0049)
+- TOST 0.5 24 vs current within +-0.005: false (out-of-fold gain -0.0915, 90 % half-width 0.0209)
+- TOST 0.5 6 vs current within +-0.005: false (out-of-fold gain +0.0318, 90 % half-width 0.0097)
+- TOST 1 12 vs current within +-0.005: false (out-of-fold gain -0.0102, 90 % half-width 0.0055)
+- Outcome by the nested protocol: none (underpowered: acc1, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.25_12: x1.067; 0.5_24: x1.061; 0.5_6: x1.036; 1_12: x1.038.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::feel_win` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::feel_step` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::feel_band` | none (underpowered) | the out-of-fold 90 % half-width is above 0.005, so neither a gain nor a plateau is proved |
+
 
 ## G7
 
@@ -534,7 +1124,165 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Grids: `beat_tightness` in {50, 75, 150, 200} (100), `skipped_beat` in {1.25, 1.375, 1.75, 2} (1.5), `half_beat_span` in {8, 12, 24, 32} (16), `half_beat_min` in {4, 6, 12, 16} (8), `near_frames` in {1, 2, 4, 6} (3), the inline `beat tail` in {1, 1.5, 3, 4} (2 periods). Objective `beat_f`. Guards: `acc1`, `cmlt` and `down_f` (all gated in `eval compare`).
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `beat_tightness`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G7/` (runs in `beat_tightness/`, select output `beat_tightness.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 150 | 0.7377 | +0.0032 [+0.0013, +0.0052] | FAIL (27 lines) | FAIL (25 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 200 | 0.7391 | +0.0046 [+0.0022, +0.0070] | FAIL (35 lines) | FAIL (35 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 50 | 0.7192 | -0.0153 [-0.0184, -0.0122] | FAIL (130 lines) | FAIL (131 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 75 | 0.7297 | -0.0048 [-0.0070, -0.0029] | FAIL (65 lines) | FAIL (66 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT beat_tightness (keep the current value; failed rules: 150: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 200: step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 50: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 75: o
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 2, 2, 2, 2, 2; final choice: 2; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (28.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 150 vs current within +-0.005: true (out-of-fold gain +0.0032, 90 % half-width 0.0017)
+- TOST 200 vs current within +-0.005: false (out-of-fold gain +0.0046, 90 % half-width 0.0020)
+- TOST 50 vs current within +-0.005: false (out-of-fold gain -0.0153, 90 % half-width 0.0027)
+- TOST 75 vs current within +-0.005: false (out-of-fold gain -0.0048, 90 % half-width 0.0018)
+- Outcome by the nested protocol: none (swept, unstable: beat_f, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 150: x0.999; 200: x0.991; 50: x1.013; 75: x1.004.
+
+#### `skipped_beat`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G7/` (runs in `skipped_beat/`, select output `skipped_beat.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 1.25 | 0.7343 | -0.0001 [-0.0002, -0.0001] | FAIL (8 lines) | FAIL (8 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1.375 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1.75 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 2 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT skipped_beat (keep the current value; failed rules: 1.25: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 1.375: objective (rung 3: lower bound > 0.002), eligible, plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 1.75: objective (rung 3: lower bound > 0.002), eligible; 2: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 1.25 vs current within +-0.005: true (out-of-fold gain -0.0001, 90 % half-width 0.0001)
+- TOST 1.375 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 1.75 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 2 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: beat_f, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 1.25: x0.989; 1.375: x0.974; 1.75: x0.969; 2: x0.944.
+
+#### `half_beat_span`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G7/` (runs in `half_beat_span/`, select output `half_beat_span.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 12 | 0.7302 | -0.0043 [-0.0058, -0.0027] | FAIL (56 lines) | FAIL (57 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 24 | 0.7368 | +0.0023 [+0.0012, +0.0035] | FAIL (9 lines) | FAIL (9 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 32 | 0.7376 | +0.0031 [+0.0016, +0.0048] | FAIL (12 lines) | FAIL (13 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 8 | 0.7273 | -0.0072 [-0.0096, -0.0049] | FAIL (84 lines) | FAIL (83 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT half_beat_span (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 24: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 32: objective (rung 3: lower bound > 0.002), step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), pl
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 3, 3, 3, 3; final choice: 3; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (15.6 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 12 vs current within +-0.005: false (out-of-fold gain -0.0043, 90 % half-width 0.0013)
+- TOST 24 vs current within +-0.005: true (out-of-fold gain +0.0023, 90 % half-width 0.0010)
+- TOST 32 vs current within +-0.005: true (out-of-fold gain +0.0031, 90 % half-width 0.0013)
+- TOST 8 vs current within +-0.005: false (out-of-fold gain -0.0072, 90 % half-width 0.0019)
+- Outcome by the nested protocol: none (swept, unstable: beat_f, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 12: x0.894; 24: x0.867; 32: x0.852; 8: x0.899.
+
+#### `half_beat_min`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G7/` (runs in `half_beat_min/`, select output `half_beat_min.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 12 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 16 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 4 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 6 | 0.7345 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT half_beat_min (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible; 16: objective (rung 3: lower bound > 0.002), eligible; 4: objective (rung 3: lower bound > 0.002), eligible; 6: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 12 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 16 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 4 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 6 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: beat_f, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 12: x0.802; 16: x0.846; 4: x0.856; 6: x0.843.
+
+#### `near_frames`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G7/` (runs in `near_frames/`, select output `near_frames.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 1 | 0.7355 | +0.0010 [-0.0015, +0.0032] | FAIL (27 lines) | FAIL (26 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 2 | 0.7350 | +0.0005 [-0.0007, +0.0016] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 | 0.7341 | -0.0004 [-0.0010, +0.0003] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 6 | 0.7329 | -0.0016 [-0.0033, -0.0001] | FAIL (47 lines) | FAIL (46 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT near_frames (keep the current value; failed rules: 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 2: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN)
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 1, 0, 0, 0; final choice: 0; folds that chose it: 4/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (2.5 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 1 vs current within +-0.005: true (out-of-fold gain +0.0010, 90 % half-width 0.0021)
+- TOST 2 vs current within +-0.005: true (out-of-fold gain +0.0005, 90 % half-width 0.0009)
+- TOST 4 vs current within +-0.005: true (out-of-fold gain -0.0004, 90 % half-width 0.0005)
+- TOST 6 vs current within +-0.005: true (out-of-fold gain -0.0016, 90 % half-width 0.0012)
+- Outcome by the nested protocol: D (plateau)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 1: x0.855; 2: x0.850; 4: x0.852; 6: x0.842.
+
+#### `beat_tail`
+
+Objective `beat_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G7/` (runs in `beat_tail/`, select output `beat_tail.beat_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.7345 | – | – | – | – | – |
+| 1 | 0.7327 | -0.0018 [-0.0022, -0.0016] | FAIL (20 lines) | FAIL (20 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 1.5 | 0.7335 | -0.0009 [-0.0013, -0.0007] | FAIL (10 lines) | FAIL (11 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 3 | 0.7358 | +0.0013 [+0.0011, +0.0017] | FAIL (4 lines) | FAIL (4 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 | 0.7358 | +0.0013 [+0.0010, +0.0017] | FAIL (6 lines) | FAIL (6 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT beat_tail (keep the current value; failed rules: 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 1.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 3: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN)
+- Nested selection (beat_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 4, 4, 4, 4; final choice: 4; folds that chose it: 4/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (25.5 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 1 vs current within +-0.005: true (out-of-fold gain -0.0018, 90 % half-width 0.0002)
+- TOST 1.5 vs current within +-0.005: true (out-of-fold gain -0.0009, 90 % half-width 0.0002)
+- TOST 3 vs current within +-0.005: true (out-of-fold gain +0.0013, 90 % half-width 0.0003)
+- TOST 4 vs current within +-0.005: true (out-of-fold gain +0.0014, 90 % half-width 0.0003)
+- Outcome by the nested protocol: D (plateau)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 1: x0.839; 1.5: x0.842; 3: x0.842; 4: x0.846.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::beat_tightness` | none (swept, unstable) | 28.0 % of the tracks change and the power is enough, but no value is stable in 4 of 5 folds with a gain above MIN_GAIN |
+| `Params::skipped_beat` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::half_beat_span` | none (swept, unstable) | 15.6 % of the tracks change and the power is enough, but the choice is not stable in 4 of 5 folds |
+| `Params::half_beat_min` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
+| `Params::near_frames` | D (plateau) | response, power and TOST within +-0.005 hold for every value (fold choices 0,1,0,0,0) |
+| `beat tail` | D (plateau) | 25.5 % of the tracks change, power holds and TOST within +-0.005 holds for every value (the best, 4, gains +0.0014 < MIN_GAIN 0.002) |
+
 
 ## G8
 
@@ -561,7 +1309,90 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 One joint grid, 4 x 4 = 16 points: `clarity_from` in {0.05, 0.075, 0.15, 0.2} (0.1) x `clarity_range` in {0.125, 0.1875, 0.375, 0.5} (0.25); and the inline `clarity peak half-width` alone in {1, 3, 4, 5} (2 frames). Objective `ece_oof5` (ECE of the beat confidence, nested on the committed outer folds); guard `beat_f` (the `eval compare` gate).
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+
+
+#### `clarity_from_range`
+
+Objective `ece_oof5`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G8/` (runs in `clarity_from_range/`, select output `clarity_from_range.ece_oof5.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.2084 | – | – | – | – | – |
+| clarity_from=0.05, clarity_range=0.125 | 0.2387 | -0.0303 [-0.0405, -0.0154] | FAIL (17 lines) | FAIL (17 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.05, clarity_range=0.1875 | 0.2220 | -0.0136 [-0.0239, -0.0020] | FAIL (16 lines) | FAIL (16 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.05, clarity_range=0.375 | 0.1835 | +0.0249 [+0.0176, +0.0276] | FAIL (7 lines) | FAIL (7 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.05, clarity_range=0.5 | 0.1860 | +0.0224 [+0.0034, +0.0329] | FAIL (59 lines) | FAIL (59 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.075, clarity_range=0.125 | 0.2359 | -0.0276 [-0.0370, -0.0143] | FAIL (17 lines) | FAIL (17 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.075, clarity_range=0.1875 | 0.2216 | -0.0132 [-0.0212, -0.0032] | FAIL (15 lines) | FAIL (15 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.075, clarity_range=0.375 | 0.1905 | +0.0179 [+0.0071, +0.0249] | FAIL (37 lines) | FAIL (37 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.075, clarity_range=0.5 | 0.1972 | +0.0112 [-0.0104, +0.0242] | FAIL (81 lines) | FAIL (82 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.15, clarity_range=0.125 | 0.2384 | -0.0301 [-0.0351, -0.0227] | FAIL (40 lines) | FAIL (40 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.15, clarity_range=0.1875 | 0.2258 | -0.0174 [-0.0228, -0.0124] | FAIL (67 lines) | FAIL (67 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.15, clarity_range=0.375 | 0.2188 | -0.0104 [-0.0306, +0.0050] | FAIL (100 lines) | FAIL (100 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.15, clarity_range=0.5 | 0.2550 | -0.0466 [-0.0741, -0.0257] | FAIL (109 lines) | FAIL (109 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.2, clarity_range=0.125 | 0.2406 | -0.0322 [-0.0396, -0.0236] | FAIL (83 lines) | FAIL (83 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.2, clarity_range=0.1875 | 0.2346 | -0.0262 [-0.0375, -0.0152] | FAIL (99 lines) | FAIL (99 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.2, clarity_range=0.375 | 0.2553 | -0.0470 [-0.0746, -0.0269] | FAIL (135 lines) | FAIL (134 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| clarity_from=0.2, clarity_range=0.5 | 0.3027 | -0.0944 [-0.1236, -0.0677] | FAIL (145 lines) | FAIL (145 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+
+- DECISION: REJECT clarity_from_range (keep the current value; failed rules: clarity_from=0.05, clarity_range=0.125: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; clarity_from=0.05, clarity_range=0.1875: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; clarity_
+- Nested selection (ece_oof5, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 4, 3, 3, 4; final choice: 3; folds that chose it: 3/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (71.1 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST clarity_from=0.05, clarity_range=0.125 vs current within +-0.005: false (out-of-fold gain -0.0303, 90 % half-width 0.0104)
+- TOST clarity_from=0.05, clarity_range=0.1875 vs current within +-0.005: false (out-of-fold gain -0.0136, 90 % half-width 0.0090)
+- TOST clarity_from=0.05, clarity_range=0.375 vs current within +-0.005: false (out-of-fold gain +0.0249, 90 % half-width 0.0043)
+- TOST clarity_from=0.05, clarity_range=0.5 vs current within +-0.005: false (out-of-fold gain +0.0224, 90 % half-width 0.0126)
+- TOST clarity_from=0.075, clarity_range=0.125 vs current within +-0.005: false (out-of-fold gain -0.0276, 90 % half-width 0.0092)
+- TOST clarity_from=0.075, clarity_range=0.1875 vs current within +-0.005: false (out-of-fold gain -0.0132, 90 % half-width 0.0074)
+- TOST clarity_from=0.075, clarity_range=0.375 vs current within +-0.005: false (out-of-fold gain +0.0179, 90 % half-width 0.0075)
+- TOST clarity_from=0.075, clarity_range=0.5 vs current within +-0.005: false (out-of-fold gain +0.0112, 90 % half-width 0.0145)
+- TOST clarity_from=0.15, clarity_range=0.125 vs current within +-0.005: false (out-of-fold gain -0.0301, 90 % half-width 0.0050)
+- TOST clarity_from=0.15, clarity_range=0.1875 vs current within +-0.005: false (out-of-fold gain -0.0174, 90 % half-width 0.0044)
+- TOST clarity_from=0.15, clarity_range=0.375 vs current within +-0.005: false (out-of-fold gain -0.0104, 90 % half-width 0.0149)
+- TOST clarity_from=0.15, clarity_range=0.5 vs current within +-0.005: false (out-of-fold gain -0.0466, 90 % half-width 0.0217)
+- TOST clarity_from=0.2, clarity_range=0.125 vs current within +-0.005: false (out-of-fold gain -0.0322, 90 % half-width 0.0072)
+- TOST clarity_from=0.2, clarity_range=0.1875 vs current within +-0.005: false (out-of-fold gain -0.0262, 90 % half-width 0.0094)
+- TOST clarity_from=0.2, clarity_range=0.375 vs current within +-0.005: false (out-of-fold gain -0.0470, 90 % half-width 0.0194)
+- TOST clarity_from=0.2, clarity_range=0.5 vs current within +-0.005: false (out-of-fold gain -0.0944, 90 % half-width 0.0236)
+- Outcome by the nested protocol: none (underpowered: ece_oof5, 16 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.05,clarity_range=0.125: x1.020; 0.05,clarity_range=0.1875: x1.014; 0.05,clarity_range=0.375: x1.008; 0.05,clarity_range=0.5: x1.003; 0.075,clarity_range=0.125: x1.010; 0.075,clarity_range=0.1875: x1.008; 0.075,clarity_range=0.375: x1.010; 0.075,clarity_range=0.5: x0.999; 0.15,clarity_range=0.125: x1.001; 0.15,clarity_range=0.1875: x0.998; 0.15,clarity_range=0.375: x1.002; 0.15,clarity_range=0.5: x1.001; 0.2,clarity_range=0.125: x1.023; 0.2,clarity_range=0.1875: x1.012; 0.2,clarity_range=0.375: x1.003; 0.2,clarity_range=0.5: x0.995.
+
+#### `clarity_peak_half_width`
+
+Objective `ece_oof5`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G8/` (runs in `clarity_peak_half_width/`, select output `clarity_peak_half_width.ece_oof5.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.2084 | – | – | – | – | – |
+| 1 | 0.2103 | -0.0019 [-0.0038, -0.0009] | FAIL (8 lines) | FAIL (8 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence FAIL, drum_auc PASS |
+| 3 | 0.2087 | -0.0003 [-0.0017, +0.0006] | FAIL (1 lines) | FAIL (1 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 | 0.2082 | +0.0002 [-0.0012, +0.0012] | FAIL (1 lines) | FAIL (1 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 5 | 0.2084 | -0.0000 [-0.0016, +0.0012] | FAIL (2 lines) | FAIL (2 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT clarity_peak_half_width (keep the current value; failed rules: 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN), constraint same_beat_presence; 3: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compar
+- Nested selection (ece_oof5, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 25; failed or unpaired: 0.
+- Fold choices (0 is the current run): 3, 0, 0, 0, 0; final choice: 0; folds that chose it: 4/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (2.3 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 1 vs current within +-0.005: true (out-of-fold gain -0.0019, 90 % half-width 0.0012)
+- TOST 3 vs current within +-0.005: true (out-of-fold gain -0.0003, 90 % half-width 0.0010)
+- TOST 4 vs current within +-0.005: true (out-of-fold gain +0.0002, 90 % half-width 0.0010)
+- TOST 5 vs current within +-0.005: true (out-of-fold gain -0.0000, 90 % half-width 0.0012)
+- Outcome by the nested protocol: D (plateau)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 1: x1.018; 3: x1.031; 4: x1.059; 5: x1.079.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::clarity_from` | none (underpowered) | 71.1 % of the tracks change, the half-width is above 0.005; no value of the joint grid proves a gain |
+| `Params::clarity_range` | none (underpowered) | same joint grid as `clarity_from` |
+| `clarity peak half-width` | D (plateau) | response, power and TOST within +-0.005 hold for all four values (fold choices 3,0,0,0,0) |
+
 
 ## G9
 
@@ -588,7 +1419,59 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Factor `pulse_percentile` in {50, 62.5, 87.5, 95} (75) with the label of the objective fixed by the incumbent: `usable_grid` = the beats that `min_pulse = 0` forces, at the run's other values, reach beat F >= 0.5 against the truth (the label never uses the candidate's own beats). Objective `youden_usable_grid` on the beat-annotated non-corpus tracks (the 25 SMD `OnsetsCsv` tracks have no beat truth: reported apart). `min_pulse` is the out-of-fold Youden-optimal threshold of the chosen percentile (training folds only), a derived value: it is rounded to 0.05 and then run and gated as a candidate. Exempt from `same_beat_presence` (it is the group that moves beat presence); the gate that no drum-tagged track drops to no beat stays (`eval compare`), and the guard is `beat_f` of the tracks that show beats. `drum_auc` stays a constraint.
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+`min_pulse`: the song pulse is clamped to 1, 233 of 813 beat-annotated tracks lie below it. The OOF Youden thresholds against the fixed `usable_grid` label are 0.95 in every fold on a 0.05 grid (in-sample J 0.17 at 0.3, 0.43 at 1.0). The select objective reads the run's own `pulse`, not the beat presence, so it shows 0.0 % response for the `min_pulse` run; the run itself changes 182 charts (1 pulse value differs) and the gates below decide.
+
+#### `pulse_percentile`
+
+Objective `youden_usable_grid`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G9/` (runs in `pulse_percentile/`, select output `pulse_percentile.youden_usable_grid.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.2185 | – | – | – | – | – |
+| 50 | 0.2194 | +0.0008 [-0.0575, +0.0446] | FAIL (65 lines) | FAIL (65 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | drum_auc PASS |
+| 62.5 | 0.2074 | -0.0111 [-0.0538, +0.0210] | FAIL (41 lines) | FAIL (41 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | drum_auc PASS |
+| 87.5 | 0.2117 | -0.0068 [-0.0841, +0.0511] | FAIL (5 lines) | FAIL (5 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | drum_auc PASS |
+| 95 | 0.1926 | -0.0259 [-0.1069, +0.0421] | FAIL (7 lines) | FAIL (7 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | drum_auc PASS |
+
+- DECISION: REJECT pulse_percentile (keep the current value; failed rules: 50: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 62.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 87.5: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step 
+- Nested selection (youden_usable_grid, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 0; failed or unpaired: 0; no beat truth: 25.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (709 groups in 20 cells).
+- TOST 50 vs current within +-0.005: false (out-of-fold gain +0.0008, 90 % half-width 0.0446)
+- TOST 62.5 vs current within +-0.005: false (out-of-fold gain -0.0111, 90 % half-width 0.0309)
+- TOST 87.5 vs current within +-0.005: false (out-of-fold gain -0.0068, 90 % half-width 0.0564)
+- TOST 95 vs current within +-0.005: false (out-of-fold gain -0.0259, 90 % half-width 0.0613)
+- Outcome by the nested protocol: none (underpowered: youden_usable_grid, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 50: x1.083; 62.5: x1.173; 87.5: x1.083; 95: x1.069.
+
+#### `min_pulse`
+
+Objective `youden_usable_grid`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G9/` (runs in `min_pulse/`, select output `min_pulse.youden_usable_grid.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.2185 | – | – | – | – | – |
+| 0.95 | 0.2185 | +0.0000 [+0.0000, +0.0000] | FAIL (130 lines) | FAIL (130 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | drum_auc PASS |
+
+- DECISION: REJECT min_pulse (keep the current value; failed rules: 0.95: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN))
+- Nested selection (youden_usable_grid, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 813 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 0; failed or unpaired: 0; no beat truth: 25.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (709 groups in 20 cells).
+- TOST 0.95 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: youden_usable_grid, 1 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.95: x0.985.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::pulse_percentile` | none (underpowered) | the OOF Youden objective has a half-width above 0.005 for every percentile |
+| `Params::min_pulse` | none (swept, gated out) | the OOF Youden threshold is 0.95 in 5 of 5 folds (the song pulse is clamped to 1), but the run at 0.95 sends 56 drum-tagged tracks to no beat and changes the tempo class of 56 drum tracks: the drum-track gate rejects it |
+
 
 ## G10
 
@@ -615,7 +1498,136 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Factors: `meters` (the prior of the 3 against the 4: `4:1:3:w`, w in {0.4, 0.6, 1.0, 1.2}; 0.8), `meter_min_beats` in {8, 12, 24, 32} (16), and `downbeat_weights`: a grouped logistic fit (L2 1e-3, 4 z-scored beat features: harmony change, kick, snare, loudness rise; label: the beat is a truth downbeat, from the beats of the chart matched to the truth within 70 ms) on the training folds of each outer fold and once on all eligible dev tracks, **rescaled to the L1 norm of the incumbent** `[1.0, 0.7, -0.7, 0.3]` (3.0 - 1.7 = L1 2.7) so that `meter_margin` keeps its scale. It is a 4-coefficient linear score with a row in `Params`, not a model. Stability: cosine of each fold's direction with the all-dev fit >= 0.99 in >= 4 of 5 folds. The OOF gain is read by `tools/p5c/p5c-guards.py oof_weights` (fold k scored with the weights fitted without fold k; the cell-balanced group bootstrap of `select`). Objectives: `down_f` and `meter_acc`; guard `beat_f`. `strength_full` is not in this group (design 5.2: it is `none (no truth: beat strength)`).
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+`downbeat_weights` fit (design 5.2): table of the four z-scored beat features of `back::meter_and_downbeats` for every beat the analysis found, built by `eval --beat-features` (763 tracks with a meter; the features reproduce the meter of all 763 from the incumbent weights), label = a truth downbeat within 70 ms (760 tracks with truth downbeats, 61372 beats, 19.6 % positive); IRLS logistic, L2 1e-3, rescaled to the incumbent L1 norm 2.7. All-dev weights [0.7925, 1.1723, -0.3277, 0.4075] (incumbent [1.0, 0.7, -0.7, 0.3]); per-fold cosines with the all-dev fit 0.99976, 0.99988, 0.99991, 0.99990, 0.99968 (5/5 stable). The nested check runs each outer fold with the weights fitted without that fold (`oof`, composite of five runs) and goes through `eval select` as one candidate. Raw: `5c/G10/{fit.json,feat/,w0..w4/,wall/,oof/}`; tools `tools/p5c/p5c-fit.py`.
+
+#### `meters`
+
+Objective `down_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G10/` (runs in `meters/`, select output `meters.down_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.4730 | – | – | – | – | – |
+| 4 1 3 0.4 | 0.4662 | -0.0069 [-0.0133, -0.0003] | FAIL (12 lines) | FAIL (12 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 1 3 0.6 | 0.4728 | -0.0002 [-0.0043, +0.0038] | FAIL (4 lines) | FAIL (4 lines) | step PASS, cumulative PASS | same_beat_presence PASS, drum_auc PASS |
+| 4 1 3 1 | 0.4701 | -0.0030 [-0.0082, +0.0008] | FAIL (7 lines) | FAIL (7 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 1 3 1.2 | 0.4652 | -0.0078 [-0.0150, -0.0016] | FAIL (14 lines) | FAIL (14 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT meters (keep the current value; failed rules: 4 1 3 0.4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4 1 3 0.6: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN); 4 1 3 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4 1 3 1.2:
+- Nested selection (down_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 810 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 28; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (706 groups in 20 cells).
+- TOST 4 1 3 0.4 vs current within +-0.005: false (out-of-fold gain -0.0069, 90 % half-width 0.0057)
+- TOST 4 1 3 0.6 vs current within +-0.005: true (out-of-fold gain -0.0002, 90 % half-width 0.0035)
+- TOST 4 1 3 1 vs current within +-0.005: false (out-of-fold gain -0.0030, 90 % half-width 0.0037)
+- TOST 4 1 3 1.2 vs current within +-0.005: false (out-of-fold gain -0.0078, 90 % half-width 0.0056)
+- Outcome by the nested protocol: none (underpowered: down_f, 4 candidates)
+
+Objective `meter_acc`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G10/` (runs in `meters/`, select output `meters.meter_acc.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.8785 | – | – | – | – | – |
+| 4 1 3 0.4 | 0.8794 | +0.0009 [-0.0190, +0.0264] | FAIL (12 lines) | FAIL (12 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 1 3 0.6 | 0.8754 | -0.0031 [-0.0155, +0.0090] | FAIL (4 lines) | FAIL (4 lines) | step PASS, cumulative PASS | same_beat_presence PASS, drum_auc PASS |
+| 4 1 3 1 | 0.8592 | -0.0192 [-0.0348, -0.0079] | FAIL (7 lines) | FAIL (7 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 4 1 3 1.2 | 0.8362 | -0.0423 [-0.0645, -0.0206] | FAIL (14 lines) | FAIL (14 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT meters (keep the current value; failed rules: 4 1 3 0.4: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4 1 3 0.6: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN); 4 1 3 1: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 4 1 3 1.2:
+- Nested selection (meter_acc, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 352 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 486; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (250 groups in 9 cells).
+- TOST 4 1 3 0.4 vs current within +-0.005: false (out-of-fold gain +0.0009, 90 % half-width 0.0192)
+- TOST 4 1 3 0.6 vs current within +-0.005: false (out-of-fold gain -0.0031, 90 % half-width 0.0101)
+- TOST 4 1 3 1 vs current within +-0.005: false (out-of-fold gain -0.0192, 90 % half-width 0.0104)
+- TOST 4 1 3 1.2 vs current within +-0.005: false (out-of-fold gain -0.0423, 90 % half-width 0.0182)
+- Outcome by the nested protocol: none (underpowered: meter_acc, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 4_1_3_0.4: x1.080; 4_1_3_0.6: x1.075; 4_1_3_1: x1.073; 4_1_3_1.2: x1.080.
+
+#### `meter_min_beats`
+
+Objective `down_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G10/` (runs in `meter_min_beats/`, select output `meter_min_beats.down_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.4730 | – | – | – | – | – |
+| 12 | 0.4730 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 24 | 0.4730 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence FAIL, drum_auc PASS |
+| 32 | 0.4730 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence FAIL, drum_auc PASS |
+| 8 | 0.4730 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT meter_min_beats (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible; 24: objective (rung 3: lower bound > 0.002), eligible, constraint same_beat_presence; 32: objective (rung 3: lower bound > 0.002), eligible, constraint same_beat_presence; 8: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (down_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 810 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 28; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (706 groups in 20 cells).
+- TOST 12 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 24 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 32 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 8 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: down_f, 4 candidates)
+
+Objective `meter_acc`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G10/` (runs in `meter_min_beats/`, select output `meter_min_beats.meter_acc.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.8785 | – | – | – | – | – |
+| 12 | 0.8785 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 24 | 0.8785 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence FAIL, drum_auc PASS |
+| 32 | 0.8785 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence FAIL, drum_auc PASS |
+| 8 | 0.8785 | +0.0000 [+0.0000, +0.0000] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT meter_min_beats (keep the current value; failed rules: 12: objective (rung 3: lower bound > 0.002), eligible; 24: objective (rung 3: lower bound > 0.002), eligible, constraint same_beat_presence; 32: objective (rung 3: lower bound > 0.002), eligible, constraint same_beat_presence; 8: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (meter_acc, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 352 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 486; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): true (250 groups in 9 cells).
+- TOST 12 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 24 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 32 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- TOST 8 vs current within +-0.005: true (out-of-fold gain +0.0000, 90 % half-width 0.0000)
+- Outcome by the nested protocol: none (no response: meter_acc, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 12: x1.098; 24: x1.095; 32: x1.079; 8: x1.079.
+
+#### `downbeat_weights`
+
+Objective `down_f`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G10/` (runs in `downbeat_weights/`, select output `downbeat_weights.down_f.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.4730 | – | – | – | – | – |
+| 0.792537012648688 1.172284239339493 -0.32769921653582096 0.4074795314759977 | 0.4566 | -0.0164 [-0.0362, +0.0032] | FAIL (17 lines) | FAIL (17 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT downbeat_weights (keep the current value; failed rules: 0.792537012648688 1.172284239339493 -0.32769921653582096 0.4074795314759977: objective (rung 3: lower bound > 0.002), eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN))
+- Nested selection (down_f, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 810 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 28; failed or unpaired: 0.
+- Fold choices (0 is the current run): 0, 0, 0, 0, 0; final choice: 0; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (0.0 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (706 groups in 20 cells).
+- TOST 0.792537012648688 1.172284239339493 -0.32769921653582096 0.4074795314759977 vs current within +-0.005: false (out-of-fold gain -0.0164, 90 % half-width 0.0164)
+- Outcome by the nested protocol: none (underpowered: down_f, 1 candidates)
+
+Objective `meter_acc`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G10/` (runs in `downbeat_weights/`, select output `downbeat_weights.meter_acc.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.8785 | – | – | – | – | – |
+| 0.792537012648688 1.172284239339493 -0.32769921653582096 0.4074795314759977 | 0.9007 | +0.0222 [+0.0045, +0.0433] | FAIL (17 lines) | FAIL (17 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT downbeat_weights (keep the current value; failed rules: 0.792537012648688 1.172284239339493 -0.32769921653582096 0.4074795314759977: step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN))
+- Nested selection (meter_acc, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 352 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 486; failed or unpaired: 0.
+- Fold choices (0 is the current run): 1, 1, 1, 1, 1; final choice: 1; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): false (3.7 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (250 groups in 9 cells).
+- TOST 0.792537012648688 1.172284239339493 -0.32769921653582096 0.4074795314759977 vs current within +-0.005: false (out-of-fold gain +0.0222, 90 % half-width 0.0165)
+- Outcome by the nested protocol: none (no response: meter_acc, 1 candidates)
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::downbeat_weights` | none (underpowered) | the grouped logistic fit is stable (cosine with the all-dev fit >= 0.9996 in 5 of 5 folds) but its direction differs from the incumbent (cosine 0.905) and the nested OOF `down_f` falls by 0.0164 (interval [-0.0362, +0.0032]); the incumbent stays |
+| `Params::meters` | none (underpowered) | the OOF `down_f` and `meter_acc` half-widths are above 0.005 (no value within TOST except 0.6 for `down_f`, a plateau that is not powered for `meter_acc`) |
+| `Params::meter_min_beats` | none (no response) | 0.0 % of the tracks change (every swept value leaves every chart byte-equal) |
+
 
 ## G11
 
@@ -642,7 +1654,40 @@ accepted values go to the next group as `--set`. The runs are one `eval` each (`
 
 Factor `meter_margin` in {0.3, 0.45, 0.9, 1.2} (0.6). Objective `meter_ece` (ECE of `meter.confidence` read as the probability that the Ballroom style's meter is chosen). Because `meter.confidence` takes part in `keeps_slow_grid` (`slow >= fast`), every flip of `slow_taken` against CUR is listed (row field `slow_taken`), and `beat_f`, `acc1`, `down_f` and `meter_acc` are guards (`eval compare` and a `meter_acc` select).
 
-Results: pending (written after the runs, with the commit of this pre-registration).
+Results (5c; pre-registration commit `ec9a9f1a4`; all runs on the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`).
+
+`slow_taken` is set on only 2 dev tracks, so no flip was logged at the incumbent; the candidates are judged by the ECE of the meter confidence (`meter_ece`).
+
+#### `meter_margin`
+
+Objective `meter_ece`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/G11/` (runs in `meter_margin/`, select output `meter_margin.meter_ece.select.txt`, tables in `tables/`).
+
+| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |
+|---|---|---|---|---|---|---|
+| current | 0.2593 | – | – | – | – | – |
+| 0.3 | 0.1562 | +0.1031 [+0.0779, +0.1188] | FAIL (4 lines) | FAIL (4 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.45 | 0.2082 | +0.0512 [+0.0388, +0.0613] | FAIL (4 lines) | FAIL (4 lines) | step FAIL (1 lines), cumulative FAIL (1 lines) | same_beat_presence PASS, drum_auc PASS |
+| 0.9 | 0.3525 | -0.0932 [-0.1056, -0.0785] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+| 1.2 | 0.4344 | -0.1751 [-0.1959, -0.1517] | PASS | PASS | unchanged beats | same_beat_presence PASS, drum_auc PASS |
+
+- DECISION: REJECT meter_margin (keep the current value; failed rules: 0.3: step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.45: eligible, step gate (compare CUR -> RUN), cumulative gate (compare BASE -> RUN), plan_eval step (CUR -> RUN), plan_eval cumulative (BASE -> RUN); 0.9: objective (rung 3: lower bound > 0.002), eligible; 1.2: objective (rung 3: lower bound > 0.002), eligible)
+- Nested selection (meter_ece, folds 99fbdb0e2446 of sizes [168, 167, 168, 167, 168], seed 0x5eed0005, 2000 group-bootstrap draws): 352 tracks scored; left out and reported only: 0 corpus rows (26 in the folds file); not scored (missing fields): 486; failed or unpaired: 0.
+- Fold choices (0 is the current run): 1, 1, 1, 1, 1; final choice: 1; folds that chose it: 5/5 (4 needed).
+- Response (>= 5 % of the tracks change, any run): true (53.1 % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= 0.005): false (250 groups in 9 cells).
+- TOST 0.3 vs current within +-0.005: false (out-of-fold gain +0.1031, 90 % half-width 0.0176)
+- TOST 0.45 vs current within +-0.005: false (out-of-fold gain +0.0512, 90 % half-width 0.0094)
+- TOST 0.9 vs current within +-0.005: false (out-of-fold gain -0.0932, 90 % half-width 0.0115)
+- TOST 1.2 vs current within +-0.005: false (out-of-fold gain -0.1751, 90 % half-width 0.0184)
+- Outcome by the nested protocol: none (underpowered: meter_ece, 4 candidates)
+
+Back-end cost (analysis CPU seconds of the run over the current run, one run each, cached front, so only the back end moves; not a gate here, the cumulative `perf_gate` is in `#perf`): 0.3: x1.008; 0.45: x1.004; 0.9: x1.015; 1.2: x0.945.
+
+Verdicts:
+
+| param | label | why |
+|---|---|---|
+| `Params::meter_margin` | none (underpowered) | 53.1 % of the tracks change, but the 90 % half-width of the ECE is above 0.005; 0.3 and 0.45 lower the ECE by 0.10 and 0.05 (intervals [+0.078, +0.119] and [+0.039, +0.061]) but fail the step and cumulative gates on ballroom/VienneseWaltz (beat F, down F, CMLt, AMLt lower bounds beyond the margin) and the plan_eval tempo gate, so the incumbent stays |
+
 
 ## Perf
 
