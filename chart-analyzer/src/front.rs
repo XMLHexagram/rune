@@ -172,19 +172,6 @@ impl Stft {
         }
     }
 
-    /// The samples one pass of `push_flat` takes: `PUSH`, or in a test build what
-    /// `FrontBuilder::with_sizes` set.
-    fn push_step(&self) -> usize {
-        #[cfg(test)]
-        {
-            self.push_step
-        }
-        #[cfg(not(test))]
-        {
-            PUSH
-        }
-    }
-
     /// Makes frame `t` into `row`; the samples it covers outside the song are 0.
     fn frame(&mut self, t: usize) {
         let start = (t * self.hop) as isize - (self.n / 2) as isize - self.base as isize;
@@ -231,7 +218,11 @@ impl Stft {
         x: &[f32],
         emit: &mut impl FnMut(&[f32], &[Complex<f64>], bool),
     ) {
-        for part in x.chunks(self.push_step()) {
+        #[cfg(test)]
+        let step = self.push_step;
+        #[cfg(not(test))]
+        let step = PUSH;
+        for part in x.chunks(step) {
             self.buf.extend_from_slice(part);
             self.len += part.len();
             while self.next * self.hop + self.n / 2 <= self.len {

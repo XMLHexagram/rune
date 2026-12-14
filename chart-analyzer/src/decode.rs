@@ -286,33 +286,30 @@ fn release(held: &mut Vec<f32>, given: &mut usize, keep: usize, sink: &mut dyn F
     }
 }
 
+/// The sizes a test build gives the next `Resampler::new` (`CHUNK` and `HELD` in production). Only
+/// a test build has it: the production `new` reads the two constants.
+#[cfg(test)]
+thread_local! {
+    static SIZES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((CHUNK, HELD)) };
+}
+
 impl Resampler {
-    fn new(from: u32, to: u32) -> Result<Resampler> {
-        Resampler::with_sizes(from, to, CHUNK, HELD)
-    }
-
-    /// The output held back until more has come: `HELD`, or in a test build what `with_sizes` set.
-    fn hold(&self) -> usize {
-        #[cfg(test)]
-        {
-            self.hold
-        }
-        #[cfg(not(test))]
-        {
-            HELD
-        }
-    }
-
     /// A resampler that takes `chunk` input frames at a time and holds back `hold` output
-    /// samples (`CHUNK` and `HELD` in production). `HELD` changes buffering only
-    /// (`held_alone_changes_no_sample_bit_for_bit`); `CHUNK` does not, for a rate that is not a
-    /// whole ratio.
-    fn with_sizes(
-        from: u32,
-        to: u32,
-        chunk: usize,
-        #[cfg_attr(not(test), allow(unused_variables))] hold: usize,
-    ) -> Result<Resampler> {
+    /// samples. `HELD` changes buffering only (`held_alone_changes_no_sample_bit_for_bit`);
+    /// `CHUNK` does not, for a rate that is not a whole ratio.
+    #[cfg(test)]
+    fn with_sizes(from: u32, to: u32, chunk: usize, hold: usize) -> Result<Resampler> {
+        let before = SIZES.replace((chunk, hold));
+        let made = Resampler::new(from, to);
+        SIZES.set(before);
+        made
+    }
+
+    fn new(from: u32, to: u32) -> Result<Resampler> {
+        #[cfg(test)]
+        let (chunk, hold) = SIZES.get();
+        #[cfg(not(test))]
+        let chunk = CHUNK;
         #[cfg(test)]
         crate::probe::seen("MIN_SAMPLE_RATE", from < MIN_SAMPLE_RATE);
         if from < MIN_SAMPLE_RATE {
@@ -353,7 +350,10 @@ impl Resampler {
 
     fn push(&mut self, x: &[f32], sink: &mut dyn FnMut(&[f32])) -> Result<()> {
         self.taken += x.len();
-        let hold = self.hold();
+        #[cfg(test)]
+        let hold = self.hold;
+        #[cfg(not(test))]
+        let hold = HELD;
         let Some(sinc) = &mut self.sinc else {
             sink(x);
             self.given += x.len();

@@ -189,13 +189,28 @@ pub struct BeatTracker {
     power_long: f64,
 }
 
+/// The history a test build gives the next `BeatTracker::new` (`HISTORY_SECONDS` in production).
+#[cfg(test)]
+thread_local! {
+    static TEST_HISTORY: std::cell::Cell<f64> = const { std::cell::Cell::new(HISTORY_SECONDS) };
+}
+
 impl BeatTracker {
-    pub fn new(sample_rate: u32) -> Self {
-        Self::with_history(sample_rate, HISTORY_SECONDS)
+    /// A tracker that keeps `history` seconds of onset strength (`HISTORY_SECONDS` in production).
+    /// Only a test build has it: the production `new` reads the constant.
+    #[cfg(test)]
+    fn with_history(sample_rate: u32, history: f64) -> Self {
+        let before = TEST_HISTORY.replace(history);
+        let made = Self::new(sample_rate);
+        TEST_HISTORY.set(before);
+        made
     }
 
-    /// A tracker that keeps `history` seconds of onset strength (`HISTORY_SECONDS` in production).
-    fn with_history(sample_rate: u32, history: f64) -> Self {
+    pub fn new(sample_rate: u32) -> Self {
+        #[cfg(test)]
+        let history = TEST_HISTORY.get();
+        #[cfg(not(test))]
+        let history = HISTORY_SECONDS;
         let sample_rate = sample_rate.max(8_000);
         let hop = (f64::from(sample_rate) / HOPS_PER_SECOND).round() as usize;
         let size = ((f64::from(sample_rate) * WINDOW_SECONDS) as usize).next_power_of_two();
