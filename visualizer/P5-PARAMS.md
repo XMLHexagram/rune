@@ -151,45 +151,208 @@ clock's `audible`.
 
 ## Live CPU
 
-The `rhythm_bench` baseline of the live path (`LiveReplay`: the beat tracker and `scene::audio`, no chart), at `f57974b46`
-(Phase 5a). It is a gate for any change to `rhythm.rs`, `scene/audio.rs` or `scene/signals.rs`: mean at most 1.02x,
-p99 at most 1.05x, worst frame at most 1.10x, and at 60 fps a p99 of at most 0.25 ms (when the baseline is above that,
-the baseline + 5 %; the reviewers confirm it).
+The `rhythm_bench` gate of the live path (`LiveReplay`: the beat tracker and `scene::audio`, no chart). It is a gate for
+any change to `rhythm.rs`, `scene/audio.rs` or `scene/signals.rs`: per setting, mean at most 1.02x, p99 at most 1.05x,
+worst frame at most 1.10x, and at 60 fps a p99 of at most 0.25 ms (when the base is above that, the base + 5 %).
+Phase 5a changes none of those files (`git diff f57974b46..HEAD` over them is empty) and `live_eval compare` of the two
+trees is equal row for row (80 rows, 0 differ); the library files it does change (`median_filter1d`) are not on the
+live path. All data below were taken on a machine with other heavy processes running (load average 10 to 38, the
+heaviest being CleanMyMac, a `tsc`, and a Python job; none of them mine).
 
-Made with the first 10 tracks of `chart-analyzer/bench-tracks.txt` (all dev tracks of the pinned split), as 6 runs of
-`rhythm_bench run --reps 5` of each tree, the trees taking turns, and `rhythm_bench min` (the lowest of each statistic).
-One run alone moves by a factor of two under the load of other processes: the first pair of runs of this phase gave
-mean 1.4 to 1.6x for the same code, and 0.66 to 0.82x in the second pair. The load average of the machine was about 88.
+### History of the measurement (every run is kept)
 
-| setting | CPU s per audio s | p50 ms | p99 ms | max ms | frames |
-|---|---|---|---|---|---|
-| 44100hz_20fps_steady | 0.00167 | 0.0461 | 0.2542 | 0.452 | 38436 |
-| 44100hz_30fps_steady | 0.00180 | 0.0356 | 0.2375 | 0.510 | 57651 |
-| 44100hz_60fps_backlog | 0.00198 | 0.0250 | 0.7480 | 1.041 | 83031 |
-| 44100hz_60fps_empty | 0.00224 | 0.0248 | 0.2225 | 0.455 | 119276 |
-| 44100hz_60fps_steady | 0.00220 | 0.0249 | 0.2213 | 0.482 | 115298 |
-| 48000hz_20fps_steady | 0.00169 | 0.0469 | 0.2555 | 0.523 | 38436 |
-| 48000hz_30fps_steady | 0.00182 | 0.0363 | 0.2388 | 0.505 | 57651 |
-| 48000hz_60fps_steady | 0.00222 | 0.0250 | 0.2251 | 0.502 | 115298 |
-
-The 60 fps rows have a p99 of 0.221 and 0.225 ms at the baseline, under the 0.25 ms budget, so the budget is 0.25 ms.
-The backlog row (a frame of 0.6 s in 90) has a p99 of 0.748 ms at the baseline: the budget there is the baseline + 5 %.
-
-The 5a head against it (`rhythm_bench verdict`, the same lowest-of-6 on both trees; Phase 5a changes nothing of the live
-path, so the ratios are about 1.00, and `live_eval compare` of the two trees is equal row for row):
+1. **R1: the lowest of each statistic over 6 interleaved runs** (`rhythm_bench min`). It took statistics of different runs
+   apart, and `run --reps` also took the minimum of each field over its repetitions. Result at the time: all ratios
+   0.925 to 1.098 (worst frame 1.098 at `44100hz_20fps_steady`), PASS. Superseded: the method is not valid.
+2. **R2, first try: 3 paired rounds ABBA, wall time per frame, `--reps 5`** (`rhythm/r2-wall-abba3-failed/`). Verdict
+   (median of the 3 paired ratios), RESULT FAIL, load average 25 to 33; round 2 (head first) had the head at 1.15 to 1.37x:
 
 | setting | mean x | p99 x | max x | p99 ms (base, new) |
 |---|---|---|---|---|
-| 44100hz_20fps_steady | 1.007 | 1.006 | 1.098 | 0.2542, 0.2557 |
-| 44100hz_30fps_steady | 1.004 | 1.015 | 0.925 | 0.2375, 0.2411 |
-| 44100hz_60fps_backlog | 0.994 | 0.992 | 1.035 | 0.7480, 0.7418 |
-| 44100hz_60fps_empty | 0.997 | 0.997 | 0.947 | 0.2225, 0.2218 |
-| 44100hz_60fps_steady | 1.001 | 1.002 | 1.032 | 0.2213, 0.2218 |
-| 48000hz_20fps_steady | 1.001 | 0.994 | 0.974 | 0.2555, 0.2540 |
-| 48000hz_30fps_steady | 0.996 | 0.996 | 1.010 | 0.2388, 0.2378 |
-| 48000hz_60fps_steady | 0.993 | 0.985 | 0.997 | 0.2251, 0.2217 |
+| 44100hz_20fps_steady | 0.982 | 0.963 | 0.828 | 0.2557, 0.2464 |
+| 44100hz_30fps_steady | 0.989 | 0.983 | 1.017 | 0.2435, 0.2409 |
+| 44100hz_60fps_backlog | 1.001 | 1.002 | 0.980 | 0.7562, 0.7432 |
+| 44100hz_60fps_empty | 1.037 | 1.044 | 1.532 | 0.2200, 0.2295 |
+| 44100hz_60fps_steady | 1.000 | 0.996 | 0.971 | 0.2253, 0.2248 |
+| 48000hz_20fps_steady | 1.012 | 1.008 | 0.893 | 0.2585, 0.2607 |
+| 48000hz_30fps_steady | 1.034 | 1.044 | 0.820 | 0.2434, 0.2547 |
+| 48000hz_60fps_steady | 1.001 | 0.998 | 1.322 | 0.2254, 0.2254 |
+FAIL 44100hz_60fps_empty: mean 1.037x
+FAIL 44100hz_60fps_empty: worst frame 1.532x
+FAIL 48000hz_30fps_steady: mean 1.034x
+FAIL 48000hz_60fps_steady: worst frame 1.322x
 
-RESULT: PASS
+RESULT: FAIL
+
+3. **R2, second try: 5 paired rounds ABBA, CPU time per frame, `--reps 3`** (`rhythm/`), the best pass kept whole.
+   `run` now records p50, p99 and max of the thread CPU time of a frame (a busy host cannot stretch it by scheduling
+   the thread out) and keeps the wall p99 and max of the same pass in the JSON.
+
+The tree order of each round is ABBA (base head, head base, base head, head base, base head); `rhythm/run.log` has the load
+average after each run (10 to 24).
+
+Verdict of the second try (median over 5 rounds of the head / base ratio inside each round):
+
+| setting | mean x | p99 x | max x | p99 ms (base, new) |
+|---|---|---|---|---|
+| 44100hz_20fps_steady | 0.948 | 0.894 | 0.997 | 0.2883, 0.2589 |
+| 44100hz_30fps_steady | 1.000 | 0.995 | 0.949 | 0.2455, 0.2434 |
+| 44100hz_60fps_backlog | 0.999 | 1.002 | 0.972 | 0.7420, 0.7432 |
+| 44100hz_60fps_empty | 1.022 | 1.038 | 1.039 | 0.2248, 0.2338 |
+| 44100hz_60fps_steady | 1.000 | 1.000 | 0.975 | 0.2248, 0.2245 |
+| 48000hz_20fps_steady | 1.005 | 1.009 | 0.938 | 0.2598, 0.2608 |
+| 48000hz_30fps_steady | 1.001 | 1.000 | 1.007 | 0.2438, 0.2430 |
+| 48000hz_60fps_steady | 1.004 | 1.007 | 1.158 | 0.2245, 0.2247 |
+FAIL 44100hz_60fps_empty: mean 1.022x
+FAIL 48000hz_60fps_steady: worst frame 1.158x
+
+RESULT: FAIL
+
+Per-round ratios of the settings that fail (head / base, rounds 1 to 5):
+
+- `44100hz_60fps_empty` mean: 1.048, 1.022, 0.984, 1.001, 1.365; worst frame: 0.941, 1.039, 1.071, 0.987, 1.201
+- `48000hz_60fps_steady` worst frame: 1.039, 1.254, 1.014, 1.158, 1.196
+
+The code on both sides is the same, so the ratios scatter around 1.0 with the load; the mean of the round with 1.365 is
+a single loaded run. The gate as pre-registered is not met in these two cells, and this document does not claim it is.
+
+### Raw rounds of the second try (mean is CPU seconds per audio second; p50, p99, max are ms of CPU per frame)
+
+| setting | round | tree | mean | p50 | p99 | max |
+|---|---|---|---|---|---|---|
+| 44100hz_20fps_steady | 1 | base | 0.00179 | 0.0510 | 0.2883 | 0.3298 |
+| 44100hz_20fps_steady | 1 | head | 0.00167 | 0.0457 | 0.2576 | 0.3313 |
+| 44100hz_20fps_steady | 2 | base | 0.00211 | 0.0597 | 0.3334 | 0.3999 |
+| 44100hz_20fps_steady | 2 | head | 0.00200 | 0.0560 | 0.2953 | 0.3589 |
+| 44100hz_20fps_steady | 3 | base | 0.00213 | 0.0598 | 0.3145 | 0.3810 |
+| 44100hz_20fps_steady | 3 | head | 0.00168 | 0.0457 | 0.2599 | 0.3260 |
+| 44100hz_20fps_steady | 4 | base | 0.00167 | 0.0455 | 0.2575 | 0.3322 |
+| 44100hz_20fps_steady | 4 | head | 0.00167 | 0.0458 | 0.2586 | 0.3333 |
+| 44100hz_20fps_steady | 5 | base | 0.00167 | 0.0457 | 0.2576 | 0.3197 |
+| 44100hz_20fps_steady | 5 | head | 0.00167 | 0.0458 | 0.2589 | 0.3188 |
+| 44100hz_30fps_steady | 1 | base | 0.00181 | 0.0358 | 0.2455 | 0.4737 |
+| 44100hz_30fps_steady | 1 | head | 0.00180 | 0.0355 | 0.2419 | 0.3117 |
+| 44100hz_30fps_steady | 2 | base | 0.00199 | 0.0388 | 0.2655 | 0.3137 |
+| 44100hz_30fps_steady | 2 | head | 0.00232 | 0.0463 | 0.3182 | 0.3658 |
+| 44100hz_30fps_steady | 3 | base | 0.00219 | 0.0435 | 0.2977 | 0.3727 |
+| 44100hz_30fps_steady | 3 | head | 0.00180 | 0.0356 | 0.2434 | 0.3041 |
+| 44100hz_30fps_steady | 4 | base | 0.00180 | 0.0353 | 0.2418 | 0.3130 |
+| 44100hz_30fps_steady | 4 | head | 0.00180 | 0.0354 | 0.2405 | 0.2970 |
+| 44100hz_30fps_steady | 5 | base | 0.00180 | 0.0356 | 0.2433 | 0.3103 |
+| 44100hz_30fps_steady | 5 | head | 0.00181 | 0.0357 | 0.2435 | 0.2962 |
+| 44100hz_60fps_backlog | 1 | base | 0.00197 | 0.0247 | 0.7416 | 1.1660 |
+| 44100hz_60fps_backlog | 1 | head | 0.00196 | 0.0247 | 0.7422 | 1.1948 |
+| 44100hz_60fps_backlog | 2 | base | 0.00278 | 0.0358 | 0.8487 | 1.6555 |
+| 44100hz_60fps_backlog | 2 | head | 0.00281 | 0.0360 | 0.9333 | 1.5422 |
+| 44100hz_60fps_backlog | 3 | base | 0.00205 | 0.0260 | 0.7803 | 1.1321 |
+| 44100hz_60fps_backlog | 3 | head | 0.00196 | 0.0247 | 0.7417 | 1.1000 |
+| 44100hz_60fps_backlog | 4 | base | 0.00197 | 0.0247 | 0.7414 | 1.1868 |
+| 44100hz_60fps_backlog | 4 | head | 0.00196 | 0.0247 | 0.7432 | 1.0768 |
+| 44100hz_60fps_backlog | 5 | base | 0.00197 | 0.0247 | 0.7420 | 1.1596 |
+| 44100hz_60fps_backlog | 5 | head | 0.00268 | 0.0350 | 0.9327 | 1.4097 |
+| 44100hz_60fps_empty | 1 | base | 0.00224 | 0.0247 | 0.2252 | 0.3060 |
+| 44100hz_60fps_empty | 1 | head | 0.00235 | 0.0264 | 0.2338 | 0.2881 |
+| 44100hz_60fps_empty | 2 | base | 0.00306 | 0.0349 | 0.3066 | 0.3745 |
+| 44100hz_60fps_empty | 2 | head | 0.00312 | 0.0353 | 0.3291 | 0.3890 |
+| 44100hz_60fps_empty | 3 | base | 0.00227 | 0.0252 | 0.2248 | 0.2957 |
+| 44100hz_60fps_empty | 3 | head | 0.00223 | 0.0246 | 0.2243 | 0.3168 |
+| 44100hz_60fps_empty | 4 | base | 0.00223 | 0.0246 | 0.2233 | 0.3109 |
+| 44100hz_60fps_empty | 4 | head | 0.00223 | 0.0247 | 0.2226 | 0.3070 |
+| 44100hz_60fps_empty | 5 | base | 0.00224 | 0.0247 | 0.2245 | 0.3331 |
+| 44100hz_60fps_empty | 5 | head | 0.00305 | 0.0348 | 0.3263 | 0.4001 |
+| 44100hz_60fps_steady | 1 | base | 0.00220 | 0.0247 | 0.2248 | 0.3107 |
+| 44100hz_60fps_steady | 1 | head | 0.00220 | 0.0247 | 0.2235 | 0.3073 |
+| 44100hz_60fps_steady | 2 | base | 0.00297 | 0.0348 | 0.3070 | 0.3977 |
+| 44100hz_60fps_steady | 2 | head | 0.00299 | 0.0350 | 0.3086 | 0.3878 |
+| 44100hz_60fps_steady | 3 | base | 0.00264 | 0.0304 | 0.2664 | 0.3587 |
+| 44100hz_60fps_steady | 3 | head | 0.00220 | 0.0247 | 0.2245 | 0.2988 |
+| 44100hz_60fps_steady | 4 | base | 0.00220 | 0.0247 | 0.2230 | 0.3102 |
+| 44100hz_60fps_steady | 4 | head | 0.00220 | 0.0248 | 0.2237 | 0.2961 |
+| 44100hz_60fps_steady | 5 | base | 0.00221 | 0.0247 | 0.2248 | 0.3004 |
+| 44100hz_60fps_steady | 5 | head | 0.00221 | 0.0247 | 0.2248 | 0.2996 |
+| 48000hz_20fps_steady | 1 | base | 0.00169 | 0.0463 | 0.2588 | 0.3434 |
+| 48000hz_20fps_steady | 1 | head | 0.00168 | 0.0463 | 0.2572 | 0.3118 |
+| 48000hz_20fps_steady | 2 | base | 0.00231 | 0.0654 | 0.3584 | 0.4023 |
+| 48000hz_20fps_steady | 2 | head | 0.00236 | 0.0690 | 0.3650 | 0.4285 |
+| 48000hz_20fps_steady | 3 | base | 0.00189 | 0.0531 | 0.2799 | 0.3376 |
+| 48000hz_20fps_steady | 3 | head | 0.00169 | 0.0463 | 0.2587 | 0.3168 |
+| 48000hz_20fps_steady | 4 | base | 0.00168 | 0.0463 | 0.2585 | 0.3342 |
+| 48000hz_20fps_steady | 4 | head | 0.00169 | 0.0465 | 0.2608 | 0.3107 |
+| 48000hz_20fps_steady | 5 | base | 0.00170 | 0.0472 | 0.2598 | 0.3539 |
+| 48000hz_20fps_steady | 5 | head | 0.00188 | 0.0523 | 0.2778 | 0.3590 |
+| 48000hz_30fps_steady | 1 | base | 0.00181 | 0.0359 | 0.2421 | 0.3378 |
+| 48000hz_30fps_steady | 1 | head | 0.00181 | 0.0360 | 0.2420 | 0.3073 |
+| 48000hz_30fps_steady | 2 | base | 0.00248 | 0.0500 | 0.3435 | 0.4106 |
+| 48000hz_30fps_steady | 2 | head | 0.00252 | 0.0512 | 0.3455 | 0.4134 |
+| 48000hz_30fps_steady | 3 | base | 0.00200 | 0.0388 | 0.2578 | 0.3400 |
+| 48000hz_30fps_steady | 3 | head | 0.00181 | 0.0359 | 0.2429 | 0.3039 |
+| 48000hz_30fps_steady | 4 | base | 0.00181 | 0.0360 | 0.2438 | 0.2870 |
+| 48000hz_30fps_steady | 4 | head | 0.00181 | 0.0359 | 0.2430 | 0.3245 |
+| 48000hz_30fps_steady | 5 | base | 0.00182 | 0.0362 | 0.2435 | 0.2999 |
+| 48000hz_30fps_steady | 5 | head | 0.00211 | 0.0415 | 0.2800 | 0.3415 |
+| 48000hz_60fps_steady | 1 | base | 0.00220 | 0.0247 | 0.2231 | 0.2990 |
+| 48000hz_60fps_steady | 1 | head | 0.00221 | 0.0248 | 0.2247 | 0.3106 |
+| 48000hz_60fps_steady | 2 | base | 0.00301 | 0.0352 | 0.3064 | 0.3851 |
+| 48000hz_60fps_steady | 2 | head | 0.00313 | 0.0359 | 0.3649 | 0.4827 |
+| 48000hz_60fps_steady | 3 | base | 0.00236 | 0.0270 | 0.2356 | 0.2819 |
+| 48000hz_60fps_steady | 3 | head | 0.00221 | 0.0248 | 0.2240 | 0.2858 |
+| 48000hz_60fps_steady | 4 | base | 0.00221 | 0.0248 | 0.2243 | 0.3025 |
+| 48000hz_60fps_steady | 4 | head | 0.00221 | 0.0248 | 0.2227 | 0.3502 |
+| 48000hz_60fps_steady | 5 | base | 0.00221 | 0.0248 | 0.2245 | 0.2954 |
+| 48000hz_60fps_steady | 5 | head | 0.00283 | 0.0327 | 0.3027 | 0.3533 |
+
+### Raw rounds of the first R2 try (wall time per frame)
+
+| setting | round | tree | mean | p50 | p99 | max |
+|---|---|---|---|---|---|---|
+| 44100hz_20fps_steady | 1 | base | 0.00168 | 0.0460 | 0.2584 | 0.4006 |
+| 44100hz_20fps_steady | 1 | head | 0.00167 | 0.0457 | 0.2547 | 0.5464 |
+| 44100hz_20fps_steady | 2 | base | 0.00167 | 0.0457 | 0.2557 | 0.3810 |
+| 44100hz_20fps_steady | 2 | head | 0.00164 | 0.0450 | 0.2464 | 0.3154 |
+| 44100hz_20fps_steady | 3 | base | 0.00169 | 0.0464 | 0.2542 | 0.5109 |
+| 44100hz_20fps_steady | 3 | head | 0.00163 | 0.0446 | 0.2441 | 0.3465 |
+| 44100hz_30fps_steady | 1 | base | 0.00180 | 0.0358 | 0.2435 | 0.3568 |
+| 44100hz_30fps_steady | 1 | head | 0.00180 | 0.0355 | 0.2393 | 0.5031 |
+| 44100hz_30fps_steady | 2 | base | 0.00209 | 0.0386 | 0.4442 | 6.4020 |
+| 44100hz_30fps_steady | 2 | head | 0.00206 | 0.0398 | 0.2692 | 0.4247 |
+| 44100hz_30fps_steady | 3 | base | 0.00182 | 0.0360 | 0.2410 | 0.4945 |
+| 44100hz_30fps_steady | 3 | head | 0.00180 | 0.0358 | 0.2409 | 0.5031 |
+| 44100hz_60fps_backlog | 1 | base | 0.00197 | 0.0248 | 0.7411 | 1.1041 |
+| 44100hz_60fps_backlog | 1 | head | 0.00197 | 0.0249 | 0.7426 | 1.0816 |
+| 44100hz_60fps_backlog | 2 | base | 0.00200 | 0.0254 | 0.7562 | 1.1995 |
+| 44100hz_60fps_backlog | 2 | head | 0.00240 | 0.0310 | 0.8619 | 1.3261 |
+| 44100hz_60fps_backlog | 3 | base | 0.00235 | 0.0307 | 0.8207 | 1.3425 |
+| 44100hz_60fps_backlog | 3 | head | 0.00197 | 0.0250 | 0.7432 | 1.1165 |
+| 44100hz_60fps_empty | 1 | base | 0.00220 | 0.0245 | 0.2200 | 0.2975 |
+| 44100hz_60fps_empty | 1 | head | 0.00228 | 0.0253 | 0.2295 | 0.5378 |
+| 44100hz_60fps_empty | 2 | base | 0.00226 | 0.0253 | 0.2230 | 0.4622 |
+| 44100hz_60fps_empty | 2 | head | 0.00260 | 0.0292 | 0.2652 | 0.4145 |
+| 44100hz_60fps_empty | 3 | base | 0.00219 | 0.0245 | 0.2183 | 0.3116 |
+| 44100hz_60fps_empty | 3 | head | 0.00224 | 0.0248 | 0.2236 | 0.4774 |
+| 44100hz_60fps_steady | 1 | base | 0.00221 | 0.0248 | 0.2253 | 0.5012 |
+| 44100hz_60fps_steady | 1 | head | 0.00221 | 0.0249 | 0.2245 | 0.4866 |
+| 44100hz_60fps_steady | 2 | base | 0.00221 | 0.0249 | 0.2247 | 0.4884 |
+| 44100hz_60fps_steady | 2 | head | 0.00315 | 0.0355 | 0.3294 | 0.5832 |
+| 44100hz_60fps_steady | 3 | base | 0.00224 | 0.0253 | 0.2257 | 0.5332 |
+| 44100hz_60fps_steady | 3 | head | 0.00221 | 0.0250 | 0.2248 | 0.4630 |
+| 48000hz_20fps_steady | 1 | base | 0.00169 | 0.0467 | 0.2587 | 0.3171 |
+| 48000hz_20fps_steady | 1 | head | 0.00171 | 0.0474 | 0.2607 | 0.5424 |
+| 48000hz_20fps_steady | 2 | base | 0.00167 | 0.0460 | 0.2547 | 0.4763 |
+| 48000hz_20fps_steady | 2 | head | 0.00226 | 0.0655 | 0.3570 | 0.4255 |
+| 48000hz_20fps_steady | 3 | base | 0.00169 | 0.0466 | 0.2585 | 0.5332 |
+| 48000hz_20fps_steady | 3 | head | 0.00169 | 0.0467 | 0.2564 | 0.3266 |
+| 48000hz_30fps_steady | 1 | base | 0.00182 | 0.0362 | 0.2438 | 0.5447 |
+| 48000hz_30fps_steady | 1 | head | 0.00188 | 0.0375 | 0.2547 | 0.4820 |
+| 48000hz_30fps_steady | 2 | base | 0.00183 | 0.0359 | 0.2411 | 0.5987 |
+| 48000hz_30fps_steady | 2 | head | 0.00251 | 0.0513 | 0.3459 | 0.4700 |
+| 48000hz_30fps_steady | 3 | base | 0.00182 | 0.0361 | 0.2434 | 0.4979 |
+| 48000hz_30fps_steady | 3 | head | 0.00182 | 0.0363 | 0.2420 | 0.4085 |
+| 48000hz_60fps_steady | 1 | base | 0.00221 | 0.0249 | 0.2254 | 0.3370 |
+| 48000hz_60fps_steady | 1 | head | 0.00221 | 0.0250 | 0.2232 | 0.5248 |
+| 48000hz_60fps_steady | 2 | base | 0.00224 | 0.0254 | 0.2240 | 0.4647 |
+| 48000hz_60fps_steady | 2 | head | 0.00301 | 0.0353 | 0.3054 | 0.4531 |
+| 48000hz_60fps_steady | 3 | base | 0.00221 | 0.0249 | 0.2258 | 0.3636 |
+| 48000hz_60fps_steady | 3 | head | 0.00221 | 0.0250 | 0.2254 | 0.4806 |
 
 ## V3
 
