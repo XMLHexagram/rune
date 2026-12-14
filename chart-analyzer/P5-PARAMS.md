@@ -1,0 +1,232 @@
+# P5-PARAMS: the Phase 5 record of the `none` rows of `chart-analyzer`
+
+The record that the `evidence` of a row of `P5_MIGRATION` (`tests/ledger.rs`) points to. phase5-design.md (TASK-4.39 Phase 5, v2), section numbers below refer to it.
+At Phase 5a this file is a skeleton: each section says what later fills it, and
+`tests/ledger.rs` checks that an anchor named as evidence is a heading with text under it. The
+only section with data at 5a is `#audit`.
+
+Order of the groups: they run in data-flow order (design 5.1.8), not in numeric order: G1, G6, G2,
+G4, G5, G3, G7, G8, G9, G10, G11. No group is revisited.
+
+## Guards
+
+Pending 5b (design 3.2): one row per guard constant with its domain interval, its unit test, its
+integration test through the real consumer, and the executions and triggers of a dev replay. Rows
+to come: `MIN_SAMPLE_RATE`, `MAX_SAMPLE_MAGNITUDE`, `MAX_CONSECUTIVE_DECODE_ERRORS` (through `decode`)
+and the inline `HCDF silence guard` (through `curves::harmonic_change`).
+
+## E-trace
+
+Pending 5b (design 3.4): the code trace that shows every consumer of a value only shapes something
+already decided. Candidates: `percussive_sigma`, `bright_low_percentile`, `bright_high_percentile`,
+`bright_sound`.
+
+## Audit
+
+The usage audit of all 224 IDs of class `none` of Phase 5 (design 5a step 8): 122 of this crate
+(113 named and 9 inline), 102 of the visualizer (its table is in `visualizer/P5-PARAMS.md#audit`).
+Each row says where the ID is declared, every consumer found by reading the code, and whether
+production masks it. A consumer is a line of `src/` that reads the value (for a `Params` field,
+every `.field` read, so the copies a builder makes and the `Params::validate` check are listed
+too), one line for each function that reads it (`+n` counts the other lines of that function).
+`examples/` consumers are listed apart as "examples only". A value that nothing reads says "no
+consumer found": that is a candidate for deletion in 5b, and nothing is deleted at 5a. This crate
+has none except `MIN_SECONDS`, which Phase 5a deleted (its row says what it was).
+
+`tests/ledger.rs::audit_covers_every_frozen_id_once` checks the table: one row per frozen ID, the
+`declared at` line holds the name, and every cited consumer line exists and holds the name (the
+field name for a `Params` field; for an inline row, a number or constant of its value cell).
+Consumers in other crates: a search of the other crates for these names found none (`database`
+builds its feature bank through `compat_v1`, which reads the front fields through
+`Params::v1_frozen()`).
+
+| ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
+|---|---|---|---|---|
+| `N` | chart-analyzer | `src/front.rs:35` | FFT size of the fine STFT (1024): the bin width of every fine spectrum and every band edge in bins: `src/back.rs:35` (cut), `src/front.rs:278` (energy_bins +2), `src/front.rs:360` (new +2), `src/front.rs:632` (make), `src/front.rs:954` (with_params), `src/front.rs:979` (with_candidates +2), `src/params.rs:507` (validate); examples only: `examples/library_diff.rs:321` (main), `examples/support/params_set.rs:30` (exactly +1), `examples/support/runtime.rs:115` (ab) | no |
+| `HOP` | chart-analyzer | `src/front.rs:36` | hop of the fine STFT: the fine frame rate FPS that every time in seconds is converted with: `src/back.rs:35` (cut), `src/front.rs:38` (const), `src/front.rs:954` (with_params), `src/front.rs:980` (with_candidates +1) | no |
+| `CN` | chart-analyzer | `src/front.rs:40` | FFT size of the coarse STFT (4096): the bin width of chroma, timbre and the coarse curves: `src/back.rs:36` (cut), `src/front.rs:813` (new +1), `src/front.rs:955` (with_params) | no |
+| `CHOP` | chart-analyzer | `src/front.rs:41` | hop of the coarse STFT: the coarse frame rate CFPS and the `hop` the chart's curves carry: `src/back.rs:36` (cut), `src/back.rs:783` (back_impl), `src/chart.rs:171` (empty), `src/front.rs:43` (const), `src/front.rs:955` (with_params), `src/loudness.rs:148` (push), `src/operators.rs:278` (tonal_centroid_hcdf) | no |
+| `EPS` | chart-analyzer | `src/front.rs:45` | guard added to a denominator (f64) in the back end and the sections: `src/back.rs:52` (scale01), `src/back.rs:96` (onset_strength_with +1), `src/back.rs:160` (loudness01), `src/back.rs:206` (period_steered), `src/back.rs:257` (meter_and_downbeats), `src/back.rs:336` (zscore_columns), `src/back.rs:446` (rhythm_with_prior), `src/back.rs:604` (brightness_curve), `src/bundle.rs:291` (band_energy), `src/compat_v1.rs:130` (scale01), `src/compat_v1.rs:158` (onset_strength +1), `src/compat_v1.rs:202` (period_steered), `src/compat_v1.rs:237` (rhythm), `src/compat_v1/tempo.rs:154` (window_acfs +1), `src/compat_v1/tempo.rs:245` (feel), `src/compat_v1/tempo.rs:283` (tempo +2), `src/front.rs:752` (frame), `src/meter.rs:187` (accents +1), `src/meter.rs:289` (onset_levels), `src/meter.rs:428` (search), `src/onset_diag.rs:75` (unit_std), `src/operators.rs:60` (percentile_norm), `src/operators.rs:70` (zscore), `src/operators.rs:180` (run +2), `src/operators.rs:370` (pearson), `src/operators.rs:403` (ks_key_estimate), `src/sections.rs:53` (zscore_f64), `src/sections.rs:121` (novelty +1), `src/sections.rs:256` (sections +1), `src/streams.rs:89` (lead_stream), `src/tempo.rs:173` (feel), `src/tempo.rs:270` (prior_challenger), `src/tempo.rs:335` (tempo_diag_with_prior), `src/tempo.rs:450` (tempo_path +1), `src/tempo.rs:485` (octave_evidence) | no |
+| `EPS32` | chart-analyzer | `src/front.rs:47` | guard added to an f32 denominator (HPSS mask, shares) and the silence and flatness tests: `src/back.rs:579` (percussive_curve), `src/diag.rs:81` (song_shares), `src/diag.rs:98` (mid_shares), `src/drum.rs:42` (share), `src/front.rs:261` (is_flat), `src/front.rs:624` (make), `src/front.rs:890` (push +1), `src/operators.rs:249` (tonal_centroid), `src/sections.rs:45` (zscore_f32), `src/streams.rs:67` (lead_stream) | no |
+| `BLOCK` | chart-analyzer | `src/front.rs:55` | frames the streaming front end processes at a time (memory only): `src/compat_v1.rs:96` (new), `src/front.rs:934` (default), `src/front.rs:1095` (front_with), `src/lib.rs:157` (analyze_file_bundle_with_prior), `src/lib.rs:193` (analyze_file_with_prior), `src/lib.rs:215` (analyze_file_diag), `src/lib.rs:253` (analyze_source_with), `src/lib.rs:286` (analyze_source_bundle_with); examples only: `examples/diag_measure.rs:444` (front_of_file +1), `examples/diag_measure.rs:828` (cmd_synth), `examples/diag_onset.rs:389` (front_of_file +1) (and 4 more functions) | no |
+| `PUSH` | chart-analyzer | `src/front.rs:57` | samples handed to the STFT at a time (memory only): `src/front.rs:215` (push_flat) | no |
+| `TIMBRE_BANDS` | chart-analyzer | `src/front.rs:51` | number of log-spaced timbre bands (the array length of the band sums and the DCT): `src/front.rs:668` (band_ranges), `src/front.rs:683` (power_sums_with_scratch +1), `src/front.rs:774` (merged_bands +1), `src/front.rs:830` (new +2) | no |
+| `BPM_STEP` | chart-analyzer | `src/pulse.rs:26` | tempo grid step of the diagnostic Fourier tempogram (`pulse.rs`, called only by examples): `src/pulse.rs:70` (tempogram +1), `src/pulse.rs:123` (index +1), `src/pulse.rs:133` (share_at +1), `src/pulse.rs:147` (pulse) | no |
+| `HARMONICS` | chart-analyzer | `src/pulse.rs:29` | multiples of the predominant tempo the diagnostic pulse measure counts (`pulse.rs`, called only by examples): `src/pulse.rs:169` (pulse) | no |
+| `TIMBRE_COEFFS` | chart-analyzer | `src/front.rs:52` | DCT coefficients the timbre keeps (the array length of the timbre): `src/front.rs:78` (const), `src/front.rs:784` (merged_bands), `src/front.rs:836` (new) | no |
+| `MAX_CONSECUTIVE_DECODE_ERRORS` | chart-analyzer | `src/decode.rs:41` | decode errors in a row after which a file is given up: `src/decode.rs:174` (decode_source_with) | no |
+| `SINC_LEN` | chart-analyzer | `src/decode.rs:43` | length of the resampler's sinc filter (rubato `SincFixedIn`): `src/decode.rs:285` (new +1) | no |
+| `OVERSAMPLING` | chart-analyzer | `src/decode.rs:44` | number of oversampled filters of the resampler: `src/decode.rs:287` (new) | no |
+| `CHUNK` | chart-analyzer | `src/decode.rs:46` | input frames per resampler call, and the output pre-allocation: `src/decode.rs:238` (resample +1), `src/decode.rs:292` (new) | no |
+| `MIN_SAMPLE_RATE` | chart-analyzer | `src/decode.rs:49` | lowest source sample rate accepted before resampling: `src/decode.rs:276` (new) | no |
+| `MAX_SAMPLE_MAGNITUDE` | chart-analyzer | `src/decode.rs:52` | a decoded sample beyond it rejects the file: `src/decode.rs:203` (decode_source_with) | no |
+| `HELD` | chart-analyzer | `src/decode.rs:262` | output samples the resampler holds back so that the tail can be trimmed to the exact length: `src/decode.rs:325` (push) | no |
+| `MIN_SECONDS` | chart-analyzer | deleted (was `src/back.rs:25` at `f57974b46`) | no consumer found at `f57974b46` (only a doc comment named it); deleted in Phase 5a | no |
+| `Params::median_size` | chart-analyzer | `src/params.rs:29` | HPSS median kernel over time (the harmonic median): `src/front.rs:541` (new +1), `src/front.rs:601` (make), `src/params.rs:562` (validate); examples only: `examples/support/front_cache.rs:81` (front_values) | no |
+| `Params::median_bins` | chart-analyzer | `src/params.rs:31` | HPSS median kernel over frequency (the percussive median): `src/front.rs:543` (new), `src/front.rs:605` (make), `src/params.rs:567` (validate); examples only: `examples/support/front_cache.rs:82` (front_values) | no |
+| `Params::compression` | chart-analyzer | `src/params.rs:33` | log1p compression of the spectral magnitudes: `src/front.rs:544` (new), `src/front.rs:627` (make +2), `src/params.rs:571` (validate); examples only: `examples/support/front_cache.rs:83` (front_values) | no |
+| `Params::chroma_range` | chart-analyzer | `src/params.rs:35` | frequency range whose bins vote for a pitch class: `src/front.rs:819` (new), `src/params.rs:572` (validate); examples only: `examples/support/front_cache.rs:95` (front_values) | no |
+| `Params::chroma_compression` | chart-analyzer | `src/params.rs:37` | log1p compression before a bin votes for a pitch class: `src/front.rs:850` (new), `src/front.rs:874` (push), `src/params.rs:573` (validate); examples only: `examples/support/front_cache.rs:96` (front_values) | no |
+| `Params::timbre_range` | chart-analyzer | `src/params.rs:39` | frequency range split into the timbre's log bands: `src/front.rs:828` (new +1), `src/params.rs:574` (validate); examples only: `examples/support/front_cache.rs:97` (front_values) | no |
+| `Params::timbre_floor` | chart-analyzer | `src/params.rs:41` | floor added before the log of a timbre band: `src/front.rs:851` (new), `src/front.rs:899` (push), `src/params.rs:575` (validate); examples only: `examples/support/front_cache.rs:98` (front_values) | no |
+| `Params::loud_floor` | chart-analyzer | `src/params.rs:43` | floor added before the log of the frame power (loudness in dB): `src/front.rs:738` (new +1), `src/front.rs:748` (frame), `src/front.rs:909` (push), `src/params.rs:576` (validate); examples only: `examples/support/front_cache.rs:99` (front_values) | no |
+| `Params::raw_low` | chart-analyzer | `src/params.rs:45` | band and lag of the raw low-band onset flux (the kick curve): `src/back.rs:68` (odf_streams), `src/compat_v1.rs:227` (rhythm), `src/front.rs:529` (new +1), `src/front.rs:650` (make), `src/front.rs:1058` (finish_all), `src/params.rs:578` (validate); examples only: `examples/support/front_cache.rs:85` (front_values) | no |
+| `Params::raw_mid` | chart-analyzer | `src/params.rs:46` | band and lag of the raw mid-band onset flux (the snare curve): `src/back.rs:69` (odf_streams), `src/compat_v1.rs:228` (rhythm), `src/front.rs:530` (new +1), `src/front.rs:651` (make), `src/front.rs:1059` (finish_all), `src/params.rs:579` (validate); examples only: `examples/support/front_cache.rs:86` (front_values) | no |
+| `Params::raw_high` | chart-analyzer | `src/params.rs:47` | band and lag of the raw high-band onset flux (the hat curve): `src/back.rs:70` (odf_streams), `src/front.rs:531` (new +1), `src/front.rs:652` (make), `src/front.rs:1060` (finish_all), `src/params.rs:580` (validate); examples only: `examples/support/front_cache.rs:87` (front_values) | no |
+| `Params::raw_harmonic` | chart-analyzer | `src/params.rs:49` | band and lag of the harmonic part's onset flux (note onsets): `src/back.rs:71` (odf_streams), `src/front.rs:532` (new +1), `src/front.rs:653` (make), `src/front.rs:1061` (finish_all), `src/params.rs:581` (validate); examples only: `examples/support/front_cache.rs:88` (front_values) | no |
+| `Params::band_low` | chart-analyzer | `src/params.rs:51` | band and lag of the whole-spectrum low flux that makes the beat onset strength: `src/back.rs:93` (onset_strength_with), `src/compat_v1.rs:155` (onset_strength), `src/front.rs:533` (new +1), `src/front.rs:654` (make), `src/front.rs:1062` (finish_all), `src/params.rs:582` (validate); examples only: `examples/support/front_cache.rs:89` (front_values) | no |
+| `Params::band_mid` | chart-analyzer | `src/params.rs:52` | band and lag of the whole-spectrum mid flux that makes the beat onset strength: `src/back.rs:93` (onset_strength_with), `src/compat_v1.rs:155` (onset_strength), `src/front.rs:534` (new +1), `src/front.rs:655` (make), `src/front.rs:1063` (finish_all), `src/params.rs:583` (validate); examples only: `examples/support/front_cache.rs:90` (front_values) | no |
+| `Params::band_high` | chart-analyzer | `src/params.rs:53` | band and lag of the whole-spectrum high flux that makes the beat onset strength: `src/back.rs:93` (onset_strength_with), `src/compat_v1.rs:155` (onset_strength), `src/front.rs:535` (new +1), `src/front.rs:656` (make), `src/front.rs:1064` (finish_all), `src/params.rs:584` (validate); examples only: `examples/support/front_cache.rs:91` (front_values) | no |
+| `Params::flux_max_size` | chart-analyzer | `src/params.rs:55` | width of the maximum filter over the earlier frame in every flux (SuperFlux): `src/front.rs:527` (new), `src/params.rs:588` (validate); examples only: `examples/support/front_cache.rs:84` (front_values) | no |
+| `Params::energy_low_end` | chart-analyzer | `src/params.rs:58` | edge between the low and mid parts of the percussive energy: `src/front.rs:278` (energy_bins), `src/params.rs:589` (validate +1); examples only: `examples/support/front_cache.rs:92` (front_values) | no |
+| `Params::energy_mid_end` | chart-analyzer | `src/params.rs:59` | edge between the mid and high parts of the percussive energy: `src/front.rs:279` (energy_bins), `src/params.rs:590` (validate +1); examples only: `examples/support/front_cache.rs:93` (front_values) | no |
+| `Params::energy_high_start` | chart-analyzer | `src/params.rs:60` | start of the high part of the percussive energy: `src/front.rs:280` (energy_bins), `src/params.rs:591` (validate +1); examples only: `examples/support/front_cache.rs:94` (front_values) | no |
+| `Params::odf_sigma` | chart-analyzer | `src/params.rs:64` | Gaussian smoothing of each raw onset curve: `src/back.rs:78` (stream_odf), `src/params.rs:598` (validate) | no |
+| `Params::scale_percentile` | chart-analyzer | `src/params.rs:66` | percentile that a song's onset curve is scaled to read 1 at: `src/back.rs:82` (stream_odf), `src/params.rs:599` (validate) | no |
+| `Params::odf_ceiling` | chart-analyzer | `src/params.rs:68` | cap of the scaled onset curve: `src/back.rs:84` (stream_odf), `src/params.rs:600` (validate) | no |
+| `Params::local_seconds` | chart-analyzer | `src/params.rs:70` | window over which a band's level is measured for the beat onset strength: `src/back.rs:91` (onset_strength_with), `src/params.rs:602` (validate) | no |
+| `Params::local_floor` | chart-analyzer | `src/params.rs:72` | floor of that local level, as a fraction of the song's mean: `src/back.rs:96` (onset_strength_with), `src/params.rs:606` (validate) | no |
+| `Params::clarity_from` | chart-analyzer | `src/params.rs:74` | start of the map from pulse clarity to the 0..1 pulse confidence: `src/back.rs:549` (pulse_confidence), `src/params.rs:607` (validate) | no |
+| `Params::clarity_range` | chart-analyzer | `src/params.rs:75` | span of the map from pulse clarity to the 0..1 pulse confidence: `src/back.rs:549` (pulse_confidence), `src/params.rs:608` (validate) | no |
+| `Params::min_pulse` | chart-analyzer | `src/params.rs:77` | song pulse under which the song gets no beats (beatless): `src/back.rs:468` (rhythm_with_prior +1), `src/params.rs:609` (validate); examples only: `examples/diag_onset.rs:183` (measure) | no |
+| `Params::pulse_percentile` | chart-analyzer | `src/params.rs:79` | percentile of the windows' confidence that is the song's pulse: `src/back.rs:461` (rhythm_with_prior +1), `src/params.rs:610` (validate) | no |
+| `Params::skipped_beat` | chart-analyzer | `src/params.rs:81` | gap, in periods, after which the beat path fills a skipped beat: `src/back.rs:176` (find_beats), `src/meter.rs:410` (search), `src/params.rs:611` (validate) | no |
+| `Params::half_beat_span` | chart-analyzer | `src/params.rs:83` | beats the half-beat check averages over: `src/back.rs:190` (find_beats +1), `src/params.rs:612` (validate) | no |
+| `Params::half_beat_min` | chart-analyzer | `src/params.rs:85` | beats needed before the half-beat check runs: `src/back.rs:186` (find_beats) | no |
+| `Params::bpm_span` | chart-analyzer | `src/params.rs:87` | beats over which the tempo is read back from the beat times: `src/back.rs:478` (rhythm_with_prior +1), `src/meter.rs:756` (build), `src/params.rs:613` (validate) | no |
+| `Params::near_frames` | chart-analyzer | `src/params.rs:89` | frames around a beat in which kick, snare and onset strength are read: `src/back.rs:189` (find_beats +1), `src/back.rs:275` (meter_and_downbeats +1), `src/meter.rs:205` (accents +1), `src/meter.rs:288` (onset_levels) | no |
+| `Params::meter_min_beats` | chart-analyzer | `src/params.rs:91` | beats needed before a meter is estimated: `src/back.rs:239` (meter_and_downbeats) | no |
+| `Params::meters` | chart-analyzer | `src/params.rs:93` | candidate beats per bar and their priors: `src/back.rs:289` (meter_and_downbeats), `src/meter.rs:444` (search +1), `src/params.rs:615` (validate +1) | no |
+| `Params::downbeat_weights` | chart-analyzer | `src/params.rs:95` | weights of the four beat features in the downbeat score: `src/back.rs:295` (meter_and_downbeats), `src/meter.rs:220` (accents), `src/params.rs:628` (validate) | no |
+| `Params::meter_margin` | chart-analyzer | `src/params.rs:97` | score margin that gives the meter full confidence: `src/back.rs:310` (meter_and_downbeats), `src/meter.rs:779` (build), `src/params.rs:632` (validate) | no |
+| `Params::strength_full` | chart-analyzer | `src/params.rs:99` | onset strength at which a beat's strength reads 1: `src/back.rs:322` (meter_and_downbeats), `src/meter.rs:742` (build), `src/params.rs:633` (validate) | no |
+| `Params::percussive_sigma` | chart-analyzer | `src/params.rs:101` | smoothing of the percussive share curve: `src/back.rs:570` (percussive_curve), `src/params.rs:634` (validate) | no |
+| `Params::bright_low_percentile` | chart-analyzer | `src/params.rs:103` | low percentile that scales the brightness curve: `src/back.rs:599` (brightness_curve), `src/params.rs:635` (validate +1) | no |
+| `Params::bright_high_percentile` | chart-analyzer | `src/params.rs:104` | high percentile that scales the brightness curve: `src/back.rs:600` (brightness_curve), `src/params.rs:636` (validate +1) | no |
+| `Params::bright_sound` | chart-analyzer | `src/params.rs:106` | loudness above which a frame counts for the brightness scale: `src/back.rs:592` (brightness_curve), `src/params.rs:642` (validate) | no |
+| `Params::loud_top_percentile` | chart-analyzer | `src/params.rs:109` | top of the 0..1 loudness curve (percentile): `src/back.rs:158` (loudness01), `src/params.rs:643` (validate) | no |
+| `Params::loud_floor_percentile` | chart-analyzer | `src/params.rs:110` | floor of the 0..1 loudness curve (percentile): `src/back.rs:159` (loudness01), `src/params.rs:644` (validate) | no |
+| `Params::loud_range_db` | chart-analyzer | `src/params.rs:111` | widest span of the loudness curve in dB: `src/back.rs:159` (loudness01), `src/params.rs:645` (validate) | no |
+| `Params::multiples` | chart-analyzer | `src/params.rs:129` | tempo multiples scored against the autocorrelation, with their weights: `src/params.rs:657` (validate +1), `src/tempo.rs:47` (acf_lags), `src/tempo.rs:100` (tempo_scores) | no |
+| `Params::min_bpm` | chart-analyzer | `src/params.rs:130` | slowest tempo searched (the longest lag): `src/meter.rs:592` (plan), `src/params.rs:665` (validate +1), `src/prior.rs:106` (sanitize), `src/pulse.rs:70` (tempogram +1), `src/tempo.rs:48` (acf_lags +1), `src/tempo.rs:91` (tempo_lags) | no |
+| `Params::max_bpm` | chart-analyzer | `src/params.rs:131` | fastest tempo searched (the shortest lag): `src/meter.rs:593` (plan), `src/params.rs:666` (validate +2), `src/prior.rs:106` (sanitize), `src/pulse.rs:70` (tempogram), `src/tempo.rs:91` (tempo_lags) | no |
+| `Params::prior_bpm` | chart-analyzer | `src/params.rs:134` | centre of the log-tempo prior: `src/params.rs:675` (validate), `src/tempo.rs:288` (prior_challenger), `src/tempo.rs:321` (tempo_diag_with_prior) | no |
+| `Params::tempo_win` | chart-analyzer | `src/params.rs:136` | window of the tempo autocorrelation: `src/params.rs:677` (validate), `src/pulse.rs:68` (tempogram), `src/pulse.rs:147` (pulse), `src/tempo.rs:27` (tempo_window) | no |
+| `Params::tempo_step` | chart-analyzer | `src/params.rs:137` | step between tempo windows: `src/params.rs:682` (validate), `src/pulse.rs:69` (tempogram), `src/tempo.rs:63` (window_acfs) | no |
+| `Params::feel_win` | chart-analyzer | `src/params.rs:139` | window of the feel (modulation spectrum) measure: `src/params.rs:687` (validate), `src/tempo.rs:137` (feel) | no |
+| `Params::feel_step` | chart-analyzer | `src/params.rs:140` | step between feel windows: `src/params.rs:692` (validate), `src/tempo.rs:138` (feel) | no |
+| `Params::feel_band` | chart-analyzer | `src/params.rs:142` | modulation band (Hz) the feel is read from: `src/params.rs:696` (validate), `src/tempo.rs:143` (feel) | no |
+| `Params::feel_fast` | chart-analyzer | `src/params.rs:145` | feel (Hz) from which a song counts as fast in the octave choice: `src/params.rs:697` (validate), `src/tempo.rs:356` (tempo_diag_with_prior); examples only: `examples/diag_report.rs:222` (tau_report) | no |
+| `Params::fast_below` | chart-analyzer | `src/params.rs:146` | tempo under which a fast-feeling song is moved to the double octave: `src/params.rs:698` (validate), `src/tempo.rs:356` (tempo_diag_with_prior) | no |
+| `Params::double_tolerance` | chart-analyzer | `src/params.rs:148` | how near twice a tempo may be to count as its octave: `src/params.rs:699` (validate), `src/tempo.rs:284` (prior_challenger +1), `src/tempo.rs:364` (tempo_diag_with_prior), `src/tempo.rs:498` (octave_evidence +1) | no |
+| `Params::tempo_change` | chart-analyzer | `src/params.rs:151` | cost of a tempo change in the Viterbi tempo path: `src/params.rs:700` (validate), `src/tempo.rs:459` (tempo_path) | no |
+| `Params::anchor_width` | chart-analyzer | `src/params.rs:153` | width, in octaves, of the pull towards the home tempo in that path: `src/params.rs:701` (validate), `src/tempo.rs:438` (tempo_path) | no |
+| `Params::evidence_floor` | chart-analyzer | `src/params.rs:155` | floor of the evidence before its log in that path: `src/params.rs:703` (validate), `src/tempo.rs:452` (tempo_path) | no |
+| `Params::beat_tightness` | chart-analyzer | `src/params.rs:157` | tightness of the beat path's period penalty (dynamic programming): `src/back.rs:170` (find_beats), `src/meter.rs:406` (search), `src/params.rs:707` (validate); examples only: `examples/diag_measure.rs:315` (measure_front), `examples/diag_onset.rs:189` (measure), `examples/support/measure_report.rs:489` (sec_m2) | no |
+| `Params::loud_weight` | chart-analyzer | `src/params.rs:161` | weight of loudness against chroma and timbre in the section features: `src/params.rs:709` (validate), `src/sections.rs:77` (feature_stack) | no |
+| `Params::compare_seconds` | chart-analyzer | `src/params.rs:164` | length of the section novelty kernel in seconds: `src/params.rs:710` (validate), `src/sections.rs:220` (sections) | no |
+| `Params::min_kernel` | chart-analyzer | `src/params.rs:165` | smallest section novelty kernel in units: `src/params.rs:711` (validate), `src/sections.rs:219` (sections) | no |
+| `Params::section_seconds` | chart-analyzer | `src/params.rs:167` | shortest distance between section cuts in seconds: `src/params.rs:712` (validate), `src/sections.rs:223` (sections) | no |
+| `Params::min_section_units` | chart-analyzer | `src/params.rs:168` | shortest distance between section cuts in units: `src/params.rs:713` (validate), `src/sections.rs:222` (sections) | no |
+| `Params::section_threshold` | chart-analyzer | `src/params.rs:170` | novelty peak height that makes a section cut: `src/params.rs:714` (validate), `src/sections.rs:232` (sections) | no |
+| `Params::seconds_per_section` | chart-analyzer | `src/params.rs:172` | most section cuts: one per this many seconds of the song: `src/params.rs:715` (validate), `src/sections.rs:238` (sections) | no |
+| `Params::snap_confidence` | chart-analyzer | `src/params.rs:174` | meter confidence from which section cuts snap to downbeats: `src/params.rs:716` (validate), `src/sections.rs:243` (sections) | no |
+| `Params::half_second` | chart-analyzer | `src/params.rs:176` | section unit, in seconds, when the song has no beats: `src/params.rs:718` (validate), `src/sections.rs:205` (sections) | no |
+| `Params::same_section` | chart-analyzer | `src/params.rs:178` | similarity from which a section repeats an earlier one: `src/params.rs:723` (validate), `src/sections.rs:273` (sections) | no |
+| `Params::phrase_unit` | chart-analyzer | `src/params.rs:181` | unit, in seconds, of the phrase analysis: `src/params.rs:728` (validate), `src/sections.rs:343` (phrase_starts) | no |
+| `Params::phrase_kernel` | chart-analyzer | `src/params.rs:182` | novelty kernel width of the phrase starts: `src/params.rs:732` (validate), `src/sections.rs:349` (phrase_starts) | no |
+| `Params::phrase_radius` | chart-analyzer | `src/params.rs:183` | peak radius of the phrase starts: `src/sections.rs:350` (phrase_starts) | no |
+| `Params::phrase_threshold` | chart-analyzer | `src/params.rs:184` | peak height of a phrase start: `src/params.rs:733` (validate), `src/sections.rs:350` (phrase_starts) | no |
+| `Params::phrase_min_loudness` | chart-analyzer | `src/params.rs:185` | loudness under which a phrase start is dropped: `src/params.rs:734` (validate), `src/sections.rs:352` (phrase_starts) | no |
+| `Params::pick_gaps` | chart-analyzer | `src/params.rs:189` | least gap between picked onsets of the low, mid, high and harmonic streams: `src/back.rs:375` (rhythm_with_prior +1), `src/back.rs:726` (back_impl +4), `src/diag.rs:144` (diagnostics), `src/params.rs:736` (validate); examples only: `examples/diag_measure.rs:196` (weight_a), `examples/diag_measure.rs:232` (measure_front +5), `examples/diag_onset.rs:162` (measure +2) (and 2 more functions) | no |
+| `Params::pick_delta` | chart-analyzer | `src/params.rs:192` | how far a picked onset stands over the local mean: `src/params.rs:739` (validate), `src/streams.rs:26` (pick) | no |
+| `Params::pick_average` | chart-analyzer | `src/params.rs:193` | span of the local mean around a picked onset: `src/params.rs:741` (validate), `src/streams.rs:25` (pick) | no |
+| `Params::pick_floor` | chart-analyzer | `src/params.rs:194` | weakest onset kept by the picker and by the drum relabel: `src/drum.rs:219` (relabel), `src/params.rs:745` (validate), `src/streams.rs:26` (pick); examples only: `examples/diag_measure.rs:204` (kept), `examples/diag_pulse_report.rs:1453` (simulate), `examples/diag_pulse_report.rs:1523` (sec_relabel) (and 1 more functions) | no |
+| `Params::min_lead` | chart-analyzer | `src/params.rs:196` | shortest lead-stream span before it is merged: `src/params.rs:746` (validate), `src/streams.rs:132` (lead_stream) | no |
+| `Params::lead_step` | chart-analyzer | `src/params.rs:198` | time step of the lead stream: `src/params.rs:748` (validate), `src/streams.rs:98` (lead_stream) | no |
+| `Params::busy_sigma` | chart-analyzer | `src/params.rs:200` | smoothing of the activity that weighs a stream's share of the lead: `src/params.rs:752` (validate), `src/streams.rs:79` (lead_stream) | no |
+| `Params::busy_percentile` | chart-analyzer | `src/params.rs:202` | reference percentile of that activity: `src/params.rs:753` (validate), `src/streams.rs:84` (lead_stream) | no |
+| `Params::busy_ceiling` | chart-analyzer | `src/params.rs:203` | cap of that activity: `src/params.rs:754` (validate), `src/streams.rs:89` (lead_stream) | no |
+| `Params::share_sigma` | chart-analyzer | `src/params.rs:205` | smoothing of a stream's share of the onsets: `src/params.rs:755` (validate), `src/streams.rs:60` (lead_stream) | no |
+| `Params::share_power` | chart-analyzer | `src/params.rs:206` | exponent of a stream's share: `src/params.rs:756` (validate), `src/streams.rs:62` (lead_stream) | no |
+| `Params::share_base` | chart-analyzer | `src/params.rs:208` | floor of a stream's share: `src/params.rs:757` (validate), `src/streams.rs:88` (lead_stream) | no |
+| `Params::silence` | chart-analyzer | `src/params.rs:210` | loudness under which no stream leads: `src/params.rs:758` (validate), `src/streams.rs:104` (lead_stream) | no |
+| `Params::min_salience` | chart-analyzer | `src/params.rs:211` | lowest salience with which a stream can lead: `src/params.rs:759` (validate), `src/streams.rs:104` (lead_stream) | no |
+| `Params::takeover_ratio` | chart-analyzer | `src/params.rs:213` | how much a challenger must beat the lead stream by to take over: `src/params.rs:760` (validate), `src/streams.rs:107` (lead_stream) | no |
+| `Params::takeover_steps` | chart-analyzer | `src/params.rs:214` | steps in a row a challenger must lead to take over: `src/params.rs:761` (validate), `src/streams.rs:110` (lead_stream) | no |
+| `Params::lead_sound` | chart-analyzer | `src/params.rs:216` | loudness above which a frame counts for the lead stream: `src/params.rs:762` (validate), `src/streams.rs:72` (lead_stream) | no |
+| `tempo lag window` | chart-analyzer | `src/tempo.rs:48` | how long the autocorrelation is kept; `window_acfs` (tempo.rs, line 62) calls `acf_lags` at line 64: `src/tempo.rs:48` (acf_lags: the default window of 4 beats of the slowest tempo), `src/tempo.rs:47` (acf_lags: the 4 is the floor of the longest multiple) | no |
+| `multiple search half-width` | chart-analyzer | `src/tempo.rs:101` | how wide a search around a multiple m of the lag is: `src/tempo.rs:101` (tempo_scores: the search radius around a multiple of a lag), `src/tempo.rs:54` (acf_lags: the same radius for the room beyond the longest multiple) | no |
+| `clarity peak half-width` | chart-analyzer | `src/tempo.rs:398` | how a window's pulse clarity is read from its autocorrelation: `src/tempo.rs:398` (tempo_diag_with_prior: the best autocorrelation within 2 frames of the half, period and double) | no |
+| `beat tail` | chart-analyzer | `src/tempo.rs:562` | where the beat path ends: `src/tempo.rs:562` (dp_beats: the beat path ends at the best score in the last 2 periods) | no |
+| `spectral flux lag` | chart-analyzer | `src/front.rs:409` | the lag of the spectral flux that `feel` is measured from: `src/front.rs:401` (push_spectral_flux: the first 2 frames have no flux), `src/front.rs:409` (push_spectral_flux: each frame is compared with the one 2 before) | no |
+| `section smoothing` | chart-analyzer | `src/sections.rs:316` | how the section features are smoothed: `src/sections.rs:316` (smooth: uniform filter of 2 units over each feature; `smooth` is called from `sections`) | no |
+| `novelty taper` | chart-analyzer | `src/sections.rs:128` | the width of the novelty kernel's taper: `src/sections.rs:128` (novelty: the Gaussian taper of the checkerboard kernel; `novelty` is read by `sections` and `phrase_starts`) | no |
+| `pick minimum average window` | chart-analyzer | `src/streams.rs:25` | the smallest averaging window of the onset peak picker: `src/streams.rs:25` (pick: the averaging window of the peak picker is at least 3 frames) | no |
+| `HCDF silence guard` | chart-analyzer | `src/operators.rs:249` | what counts as digital silence for the harmonic change curve: `src/operators.rs:249` (tonal_centroid: a chroma whose L1 norm is under EPS32 has a zero centroid; reached through `curves::harmonic_change` (curves.rs, line 29)) | no |
+
+## G1
+
+Onset strength. Factors: `local_seconds`, `local_floor`. Objective: `beat_f`. Guards: `acc1`, `down_f`.
+
+Pre-registration: pending.
+
+## G2
+
+Tempo range. Factors: `min_bpm`, `max_bpm` (joint). Objective: `acc2`, then `acc1`. Guards: `beat_f`, CPU.
+
+Pre-registration: pending.
+
+## G3
+
+Octave. Factors: `prior_bpm`, `feel_fast`, `fast_below`. Objective: `acc1`. Guards: `acc2`, and owner rule C3 (no drum-tagged track moves to the slower octave).
+
+Pre-registration: pending.
+
+## G4
+
+Tempo windows. Factors: `tempo_win`, `tempo_step`, inline `tempo lag window`. Objective: `acc1`. Guards: `beat_f`, CPU.
+
+Pre-registration: pending.
+
+## G5
+
+Tempo path. Factors: `tempo_change`, `anchor_width`, `multiples`, `double_tolerance`, `evidence_floor`, `bpm_span`, inline `multiple search half-width`. Objective: `acc1`. Guards: `acc2`, `beat_f`.
+
+Pre-registration: pending.
+
+## G6
+
+Feel. Factors: `feel_win`, `feel_step`, `feel_band`. Objective: `acc1` through the octave stage. Guards: Spearman correlation of `feel` with the truth tempo.
+
+Pre-registration: pending.
+
+## G7
+
+Beat tracking. Factors: `beat_tightness`, `skipped_beat`, `half_beat_span`, `half_beat_min`, `near_frames`, inline `beat tail`. Objective: `beat_f`. Guards: `acc1`, CMLt, `down_f`.
+
+Pre-registration: pending.
+
+## G8
+
+Clarity. Factors: `clarity_from`, `clarity_range` (joint), inline `clarity peak half-width`. Objective: `ece_oof5`. Guards: `beat_f`.
+
+Pre-registration: pending.
+
+## G9
+
+Beat presence. Factors: `min_pulse`, `pulse_percentile`. Objective: the Youden-optimal OOF threshold against the fixed "usable grid" label. Guards: `beat_f` of the tracks that show beats; exempt from `same_beat_presence`.
+
+Pre-registration: pending.
+
+## G10
+
+Meter and downbeats. Factors: `downbeat_weights`, `meters`, `meter_min_beats`. Objective: `down_f`, `meter_acc`. Guards: `beat_f`.
+
+Pre-registration: pending.
+
+## G11
+
+Meter confidence. Factors: `meter_margin`. Objective: the ECE of `meter.confidence`. Guards: `beat_f`, `acc1`, `down_f`, `meter_acc`; every `slow_taken` flip is logged.
+
+Pre-registration: pending.

@@ -21,9 +21,9 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, compat_v1_file_rows, covers_every_frozen_id_once, delete, deletes,
-    dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, inline_rows,
-    is_class_for, mirrors_hold, pending, table_rows,
+    Dest, Disk, Env, Migration, audit_holds, compat_v1_file_rows, covers_every_frozen_id_once,
+    delete, deletes, dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds,
+    inline_rows, is_class_for, is_inline, mirrors_hold, pending, table_rows,
 };
 
 /// The files whose constants the ledger covers.
@@ -789,6 +789,27 @@ fn mirrors_are_defined_as_their_target() {
             .filter(|m| matches!(m.dest, Dest::Class(l) if l.starts_with("C (mirror:")))
             .count()
     );
+}
+
+#[test]
+fn audit_covers_every_frozen_id_once() {
+    // `P5-PARAMS.md#audit`: one row per frozen ID, its `declared at` and every consumer line
+    // holding the symbol.
+    let ids: Vec<String> = FROZEN_NONE.iter().map(|&(n, _)| n.to_string()).collect();
+    let inline_values: BTreeMap<String, String> = table_rows(&read("PARAMS.md"))
+        .into_iter()
+        .filter(|r| is_inline(&r.name))
+        .map(|r| (r.name, r.value))
+        .collect();
+    let disk = Disk::here();
+    audit_holds(
+        &read("P5-PARAMS.md"),
+        &ids,
+        &P5_MIGRATION,
+        &inline_values,
+        &disk,
+    )
+    .unwrap();
 }
 
 #[test]

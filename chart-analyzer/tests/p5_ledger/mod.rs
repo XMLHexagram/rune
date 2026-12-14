@@ -1834,4 +1834,88 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
             "not a label",
         );
     }
+
+    #[test]
+    fn the_audit_is_checked_row_by_row() {
+        let files = mem();
+        let table = [
+            pending("KEEP", "1"),
+            pending("CLS", "2"),
+            delete("GONE", "6.0", "x"),
+            pending("the clamp", ""),
+        ];
+        let ids: Vec<String> = ["KEEP", "CLS", "GONE", "the clamp"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let values: BTreeMap<String, String> =
+            [("the clamp".to_string(), "clamp(0.05, 1.0)".to_string())].into();
+        let head = "# P5\n\n## Audit\n\n| ID | crate | declared at | consumers | masked |\n|---|---|---|---|---|\n";
+        let good = format!(
+            "{head}| `KEEP` | c | `src/a.rs:1` | what it does: `src/a.rs:1` (f) | no |\n\
+             | `CLS` | c | `src/a.rs:2` | no consumer found | no |\n\
+             | `GONE` | c | deleted (was `src/a.rs:9`) | no consumer found | no |\n\
+             | `the clamp` | c | `src/a.rs:7` | the clamp: `src/a.rs:7` (other) | no |\n"
+        );
+        let check = |md: &str, ids: &[String]| audit_holds(md, ids, &table, &values, &files);
+        assert_eq!(check(&good, &ids), Ok(()));
+        // A missing row, a doubled row and a row for what is not frozen.
+        let short = good.replace(
+            "| `CLS` | c | `src/a.rs:2` | no consumer found | no |\n",
+            "",
+        );
+        assert!(
+            check(&short, &ids)
+                .unwrap_err()
+                .contains("exactly one row for CLS")
+        );
+        let twice = format!("{good}| `KEEP` | c | `src/a.rs:1` | no consumer found | no |\n");
+        assert!(
+            check(&twice, &ids)
+                .unwrap_err()
+                .contains("exactly one row for KEEP")
+        );
+        let extra = format!("{good}| `EXTRA` | c | `src/a.rs:1` | no consumer found | no |\n");
+        assert!(check(&extra, &ids).unwrap_err().contains("not a frozen ID"));
+        // A declared line that does not hold the name, a line that is not there, a file that is not.
+        let moved = good.replace("`src/a.rs:2` | no consumer", "`src/a.rs:3` | no consumer");
+        assert!(
+            check(&moved, &ids)
+                .unwrap_err()
+                .contains("does not hold it")
+        );
+        let far = good.replace("`src/a.rs:2` | no consumer", "`src/a.rs:99` | no consumer");
+        assert!(check(&far, &ids).unwrap_err().contains("has no line 99"));
+        let nofile = good.replace("`src/a.rs:2` | no consumer", "`src/zz.rs:2` | no consumer");
+        assert!(check(&nofile, &ids).unwrap_err().contains("does not exist"));
+        // A consumer that does not hold the name, and a row that names no consumer and no excuse.
+        let bad_consumer = good.replace("`src/a.rs:1` (f)", "`src/a.rs:2` (f)");
+        assert!(
+            check(&bad_consumer, &ids)
+                .unwrap_err()
+                .contains("does not hold it")
+        );
+        let silent = good.replace("what it does: `src/a.rs:1` (f)", "something");
+        assert!(
+            check(&silent, &ids)
+                .unwrap_err()
+                .contains("no consumer found")
+        );
+        // An inline row's lines hold a number of its value; a deleted ID says so.
+        let idle = good.replace("`src/a.rs:7` (other)", "`src/a.rs:5` (other)");
+        assert!(check(&idle, &ids).unwrap_err().contains("does not hold it"));
+        let alive = good.replace("deleted (was `src/a.rs:9`)", "`src/a.rs:1`");
+        assert!(check(&alive, &ids).unwrap_err().contains("says `deleted`"));
+        let nomask = good.replace("| no |\n| `CLS`", "|  |\n| `CLS`");
+        assert!(check(&nomask, &ids).is_err());
+        // The tokens of a cell.
+        assert_eq!(
+            place_tokens("`src/a.rs:3` (f +1), runtime.toml:12; examples/x.rs:5."),
+            [
+                ("src/a.rs".to_string(), 3),
+                ("runtime.toml".to_string(), 12),
+                ("examples/x.rs".to_string(), 5)
+            ]
+        );
+    }
 }

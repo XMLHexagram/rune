@@ -25,9 +25,9 @@ use std::path::Path;
 #[path = "../../chart-analyzer/tests/p5_ledger/mod.rs"]
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, cited_lines, covers_every_frozen_id_once, dest_of,
-    destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for, literals,
-    mirrors_hold, pending, table_rows,
+    Dest, Disk, Env, Migration, audit_holds, cited_lines, covers_every_frozen_id_once, dest_of,
+    destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for, is_inline,
+    literals, mirrors_hold, pending, table_rows,
 };
 
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
@@ -966,6 +966,27 @@ fn an_inline_class_d_row_without_a_protocol_file_that_exists_is_refused() {
 }
 
 // ---- Inline `file:line` cells (design §3.6.6) ----
+
+#[test]
+fn audit_covers_every_frozen_id_once() {
+    // `P5-PARAMS.md#audit`: one row per frozen ID, its `declared at` and every consumer line
+    // holding the symbol.
+    let ids: Vec<String> = frozen_pairs().into_iter().map(|(n, _)| n).collect();
+    let inline_values: BTreeMap<String, String> = table_rows(&read("PARAMS.md"))
+        .into_iter()
+        .filter(|r| is_inline(&r.name))
+        .map(|r| (r.name, r.value))
+        .collect();
+    let disk = Disk::here();
+    audit_holds(
+        &read("P5-PARAMS.md"),
+        &ids,
+        &P5_MIGRATION,
+        &inline_values,
+        &disk,
+    )
+    .unwrap();
+}
 
 #[test]
 fn inline_file_line_cells_hold_their_values() {
