@@ -10,8 +10,15 @@ use chart_analyzer::compat_v1::Extractor;
 use chart_analyzer::construction::{Counts, counts, reset};
 use chart_analyzer::decode::decode_source_with;
 use chart_analyzer::front::{CHOP, CN, HOP, N};
-use chart_analyzer::{analyze, analyze_bundle, analyze_source};
+use chart_analyzer::{
+    Params, analyze, analyze_bundle, analyze_bundle_with, analyze_bundle_with_prior, analyze_diag,
+    analyze_file, analyze_file_bundle, analyze_file_bundle_with, analyze_file_bundle_with_prior,
+    analyze_file_diag, analyze_file_with, analyze_file_with_prior, analyze_source,
+    analyze_source_bundle, analyze_with, analyze_with_prior, back, front,
+};
+use fsio::FsIo;
 use std::io::Cursor;
+use std::path::PathBuf;
 
 const RATE: u32 = 22050;
 
@@ -104,4 +111,117 @@ fn the_compat_extractor_runs_no_second_coarse_stft() {
     e.push(&tone(3));
     e.finish();
     assert_eq!(counts(), one_front(0));
+}
+
+/// Every PCM entry point: 0 decodes, one front end, its two STFTs and one HPSS, nothing else.
+#[test]
+fn every_pcm_entry_point_makes_one_front_and_no_decode() {
+    let x = tone(3);
+    let p = Params::default();
+    let prior = chart_analyzer::SemanticPrior::default();
+    let entries: Vec<(&str, Box<dyn Fn() + '_>)> = vec![
+        ("analyze", Box::new(|| drop(analyze(&x)))),
+        ("analyze_bundle", Box::new(|| drop(analyze_bundle(&x)))),
+        ("analyze_diag", Box::new(|| drop(analyze_diag(&x)))),
+        (
+            "analyze_with",
+            Box::new(|| drop(analyze_with(&x, &p).unwrap())),
+        ),
+        (
+            "analyze_bundle_with",
+            Box::new(|| drop(analyze_bundle_with(&x, &p).unwrap())),
+        ),
+        (
+            "analyze_with_prior",
+            Box::new(|| drop(analyze_with_prior(&x, Some(&prior), &p).unwrap())),
+        ),
+        (
+            "analyze_bundle_with_prior",
+            Box::new(|| drop(analyze_bundle_with_prior(&x, Some(&prior), &p).unwrap())),
+        ),
+        ("front_with", Box::new(|| drop(front::front_with(&x, &p)))),
+        (
+            "back_bundle_with (over one front_with)",
+            Box::new(|| {
+                let f = front::front_with(&x, &p);
+                drop(back::back_bundle_with(&f, None, &p));
+            }),
+        ),
+    ];
+    for (name, run) in entries {
+        reset();
+        run();
+        assert_eq!(counts(), one_front(0), "{name}");
+    }
+}
+
+/// A WAV file of the tone, in a folder of its own.
+fn wav_file(name: &str, seconds: usize) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("construction_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    std::fs::write(&path, wav(&tone(seconds))).unwrap();
+    path
+}
+
+/// Every file entry point: one decode, one front end and nothing more.
+#[test]
+fn every_file_entry_point_is_one_decode_and_one_front() {
+    let path = wav_file("files", 3);
+    let (fsio, no, p) = (FsIo::new(), AtomicBool::new(false), Params::default());
+    let prior = chart_analyzer::SemanticPrior::default();
+    let entries: Vec<(&str, Box<dyn Fn() + '_>)> = vec![
+        (
+            "analyze_file",
+            Box::new(|| drop(analyze_file(&fsio, &path, &no).unwrap())),
+        ),
+        (
+            "analyze_file_bundle",
+            Box::new(|| drop(analyze_file_bundle(&fsio, &path, &no).unwrap())),
+        ),
+        (
+            "analyze_file_with",
+            Box::new(|| drop(analyze_file_with(&fsio, &path, &no, &p).unwrap())),
+        ),
+        (
+            "analyze_file_bundle_with",
+            Box::new(|| drop(analyze_file_bundle_with(&fsio, &path, &no, &p).unwrap())),
+        ),
+        (
+            "analyze_file_with_prior",
+            Box::new(|| {
+                drop(analyze_file_with_prior(&fsio, &path, &no, Some(&prior), &p).unwrap())
+            }),
+        ),
+        (
+            "analyze_file_bundle_with_prior",
+            Box::new(|| {
+                drop(analyze_file_bundle_with_prior(&fsio, &path, &no, Some(&prior), &p).unwrap())
+            }),
+        ),
+        (
+            "analyze_file_diag",
+            Box::new(|| drop(analyze_file_diag(&fsio, &path, &no, &p).unwrap())),
+        ),
+        (
+            "analyze_source_bundle",
+            Box::new(|| {
+                drop(
+                    analyze_source_bundle(
+                        Box::new(Cursor::new(std::fs::read(&path).unwrap())),
+                        Some("wav"),
+                        "t",
+                        &no,
+                    )
+                    .unwrap(),
+                )
+            }),
+        ),
+    ];
+    for (name, run) in entries {
+        reset();
+        run();
+        assert_eq!(counts(), one_front(1), "{name}");
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
