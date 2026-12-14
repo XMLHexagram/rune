@@ -734,3 +734,169 @@ fn an_inline_class_d_row_without_a_protocol_file_that_exists_is_refused() {
             .contains("P9.md")
     );
 }
+
+// ---- Inline `file:line` cells (design §3.6.6) ----
+
+/// The numbers and the constant-like identifiers (`EPS32`: upper case, a letter first, at least
+/// three characters) that a piece of text names. Digits inside an identifier or a word are not
+/// numbers; `0..1` is the numbers 0 and 1.
+fn literals(text: &str) -> (Vec<f64>, Vec<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut numbers, mut idents) = (vec![], vec![]);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let constant_like = word.len() >= 3
+                && word.starts_with(|c: char| c.is_ascii_uppercase())
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            if constant_like {
+                idents.push(word);
+            }
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                i += 1;
+            }
+            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                i += 1;
+                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                    i += 1;
+                }
+            }
+            let word: String = chars[start..i].iter().filter(|c| **c != '_').collect();
+            if let Ok(n) = word.parse::<f64>() {
+                numbers.push(n);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    (numbers, idents)
+}
+
+/// The `(file, lines)` a `where` cell cites: `moments.rs:50/:51` is `("moments.rs", [50, 51])`.
+/// A cell with no line number (a function name, a bare file) cites none: `None`.
+fn cited_lines(place: &str) -> Option<(String, Vec<usize>)> {
+    let place = place.trim().trim_matches('`');
+    let colon = place
+        .char_indices()
+        .find(|(i, c)| *c == ':' && place[i + 1..].starts_with(|d: char| d.is_ascii_digit()))?
+        .0;
+    let lines: Vec<usize> = place[colon..]
+        .split('/')
+        .map(|part| part.trim_start_matches(':').parse::<usize>())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    Some((place[..colon].to_string(), lines))
+}
+
+/// Whether the value cell of an inline row holds at the lines its `where` cell cites: every
+/// number and identifier of the value cell is on one of the cited lines, and every cited line
+/// holds at least one of them. `source` gives the text of a file (under `src/`).
+fn inline_cell_holds(
+    place: &str,
+    value: &str,
+    source: &dyn Fn(&str) -> String,
+) -> Result<(), String> {
+    let Some((file, cited)) = cited_lines(place) else {
+        return Ok(());
+    };
+    let text = source(&file);
+    let all: Vec<&str> = text.lines().collect();
+    let (numbers, idents) = literals(value);
+    if numbers.is_empty() && idents.is_empty() {
+        return Err(format!(
+            "{place}: the value cell {value:?} names no number to check"
+        ));
+    }
+    let mut seen_numbers: Vec<f64> = vec![];
+    let mut seen_idents: Vec<String> = vec![];
+    for &n in &cited {
+        let line = n
+            .checked_sub(1)
+            .and_then(|i| all.get(i))
+            .ok_or_else(|| format!("{place}: {file} has no line {n}"))?;
+        let (line_numbers, line_idents) = literals(line);
+        let holds_one = numbers.iter().any(|v| line_numbers.contains(v))
+            || idents.iter().any(|v| line_idents.contains(v));
+        if !holds_one {
+            return Err(format!(
+                "{place}: line {n} of {file} holds none of the value {value:?}: {}",
+                line.trim()
+            ));
+        }
+        seen_numbers.extend(line_numbers);
+        seen_idents.extend(line_idents);
+    }
+    for v in &numbers {
+        if !seen_numbers.contains(v) {
+            return Err(format!(
+                "{place}: the number {v} of {value:?} is on none of the cited lines"
+            ));
+        }
+    }
+    for v in &idents {
+        if !seen_idents.contains(v) {
+            return Err(format!(
+                "{place}: {v} of {value:?} is on none of the cited lines"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inline_file_line_cells_hold_their_values() {
+    let md = read("PARAMS.md");
+    let mut checked = 0;
+    for row in inline_full_rows(&md) {
+        let source = |file: &str| read(&format!("src/{file}"));
+        if cited_lines(&row.place).is_some() {
+            checked += 1;
+        }
+        if let Err(e) = inline_cell_holds(&row.place, row.value.trim_matches('`'), &source) {
+            panic!("inline row {:?}: {e}", row.name);
+        }
+    }
+    assert!(
+        checked > 0,
+        "no inline row cites a line: the check ran on nothing"
+    );
+}
+
+#[test]
+fn the_inline_cell_checker_refuses_a_wrong_line_a_missing_number_and_an_idle_line() {
+    let file = "fn a() {\n    x.clamp(0.0, 1.0);\n    let k = 6.0 * EPS32;\n    y(0.4);\n    z(0.15);\n}\n";
+    let src = |_: &str| file.to_string();
+    assert!(inline_cell_holds("a.rs:2", "clamp(0.0, 1.0)", &src).is_ok());
+    assert!(inline_cell_holds("a.rs:4/:5", "strong 0.4, medium 0.15", &src).is_ok());
+    assert!(inline_cell_holds("a.rs:3", "EPS32", &src).is_ok());
+    assert!(inline_cell_holds("a.rs:3", "6 time constants", &src).is_ok());
+    // The line that moved.
+    assert!(inline_cell_holds("a.rs:1", "clamp(0.0, 1.0)", &src).is_err());
+    // A number that is on none of the cited lines.
+    assert!(inline_cell_holds("a.rs:4", "strong 0.4, medium 0.15", &src).is_err());
+    // A cited line that holds none of the value.
+    assert!(inline_cell_holds("a.rs:4/:1", "0.4", &src).is_err());
+    // An identifier that is not there; a line past the end of the file.
+    assert!(inline_cell_holds("a.rs:2", "EPS32", &src).is_err());
+    assert!(inline_cell_holds("a.rs:99", "0.4", &src).is_err());
+    // A cell with no line number is not checked.
+    assert!(inline_cell_holds("a.rs (`f`)", "anything", &src).is_ok());
+    assert_eq!(cited_lines("scene/signals.rs:313").unwrap().1, [313]);
+    assert_eq!(cited_lines("moments.rs:50/:51").unwrap().1, [50, 51]);
+    assert!(cited_lines("chart.rs (`ChartEvent::beat_is_silent`)").is_none());
+    assert_eq!(
+        literals("(feel - 3) / 4, clamped to 0..1").0,
+        [3.0, 4.0, 0.0, 1.0]
+    );
+    assert_eq!(literals("EPS32 and 1e").1, ["EPS32"]);
+}

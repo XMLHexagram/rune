@@ -545,7 +545,18 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
     let md = read("PARAMS.md");
     let candidate = none_rows(&md);
     none_is_within(&candidate, &frozen()).unwrap();
-    assert!(candidate.len() <= 122);
+    // Phase 5a deletes the unused `MIN_SECONDS` (frozen history keeps its entry): 121 are left.
+    assert_eq!(candidate.len(), 121);
+    assert!(
+        !candidate.iter().any(|(n, _)| n == "MIN_SECONDS"),
+        "MIN_SECONDS is deleted"
+    );
+    let src = read("src/back.rs");
+    assert!(!src.contains("MIN_SECONDS"), "the constant is gone from back.rs");
+    assert!(
+        md.contains("none 121**"),
+        "the counts line of PARAMS.md says none 121"
+    );
 }
 
 fn set(rows: &[(&str, &str)]) -> BTreeSet<(String, String)> {

@@ -224,8 +224,8 @@ fn bpm_from_beats(beats_t: &[f64], fallback: f64) -> f64 {
 }
 
 /// The rhythm half of `2527a29d3`'s `back()`, down to the tempo: the rounded bpm, pulse and feel
-/// of the first `nf` fine frames. A song of fewer fine frames than `tempo_window()` (8 s, not
-/// the 6 s of `back::MIN_SECONDS`) has no tempo: `(0, 0, 0)`.
+/// of the first `nf` fine frames. A song of fewer fine frames than `tempo_window()` (8 s) has no
+/// tempo: `(0, 0, 0)`.
 fn rhythm(f: &Front, odf: &[f64], nf: usize) -> (f64, f64, f64) {
     if nf < tempo_window() {
         return (0.0, 0.0, 0.0);

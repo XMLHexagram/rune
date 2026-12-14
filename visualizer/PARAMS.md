@@ -229,14 +229,14 @@ Numbers written inside functions, not named constants. Not checked by the ledger
 
 | name | where | value | in s or Hz | class | source | note |
 |---|---|---|---|---|---|---|
-| beat event strength | chart.rs:989 | clamp(0.0, 1.0) |  | C | derivation: the clamp to the 0 to 1 range the chart documents for a strength (`Beat.strength`) | Strength of a beat event, from the analyzer's `Beat.strength`. The floor of 0.1 this row once recorded is gone (since `611b97266`): a beat the semantic prior's beatless hint took to nothing reaches a scene as nothing (see `silent beat`). |
+| beat event strength | chart.rs:993 | clamp(0.0, 1.0) |  | C | derivation: the clamp to the 0 to 1 range the chart documents for a strength (`Beat.strength`) | Strength of a beat event, from the analyzer's `Beat.strength`. The floor of 0.1 this row once recorded is gone (since `611b97266`): a beat the semantic prior's beatless hint took to nothing reaches a scene as nothing (see `silent beat`). |
 | silent beat | chart.rs (`ChartEvent::beat_is_silent`) | `strength < 0.02` |  | E (pending hand test) | editorial: a beat the hint has taken to nothing; `Chart::events_in` hands a beat's strength as the chart has it (0 to 1, no floor), so the attenuated beat reaches the scene as it is. A chart of no prior has 0.5 % of its beats under 0.1 (443 of 87,826 in the 864-dev charts), which these scenes now play at that strength (a kick under 0.02 is dropped) | `Aquarium` and `Endless Subway` make no kick of a beat whose strength is gone; a real low onset is a kick at any strength. |
-| onset event strength | chart.rs:1008 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
-| section accent strength | chart.rs:1021 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
-| envelope cut-off | chart.rs:1264 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |
+| onset event strength | chart.rs:1012 | clamp(0.05, 1.0) |  | none | none | Strength of a low, mid or high onset event. No record. |
+| section accent strength | chart.rs:1025 | clamp(0.5, 1.0) |  | none | none | Strength of a section start's accent, from its energy. No record. |
+| envelope cut-off | chart.rs:1272 | 6 time constants | e^-6 = 0.25 % | C | derivation: an onset older than 6 decays has faded below 0.25 % and is left out of the envelope | Performance cut-off, no visible effect. |
 | feel to tempo, 3 Hz and 7 Hz | scene/signals.rs:313 | (feel - 3) / 4, clamped to 0..1 | 3 Hz is slow, 7 Hz is fast | none | none | The `feel` values that `TEMPO_FEEL_SLOW` and `TEMPO_FEEL_FAST` stand for. The analyzer's own measurements are 3 to 4 Hz for ballads and classical and 6 to 7.4 for drum and bass, dubstep, hardcore and metal (TASK-4.7). A detection-side mapping, open to a later class-D sweep. |
-| effect chances, default | moments.rs:50 | strong 0.4, medium 0.15 | 40 % of strong moments, 15 % of medium ones | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::Default`: about two effects in a song. |
-| effect chances, more | moments.rs:54 | strong 0.6, medium 0.3 | 60 % and 30 % | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::More`. |
+| effect chances, default | moments.rs:50/:51 | strong 0.4, medium 0.15 | 40 % of strong moments, 15 % of medium ones | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::Default`: about two effects in a song. |
+| effect chances, more | moments.rs:54/:55 | strong 0.6, medium 0.3 | 60 % and 30 % | E (pending hand test) | the owner's hand test, pending (the value is today's behaviour) | `EffectLevel::More`. |
 
 ## Out of scope (live tracker), ledger only
 

@@ -761,8 +761,8 @@ impl Chart {
     /// bundle whose segments cannot be used reads as one meter of quarter-note beats, as
     /// [`Chart::from_analysis`] does.
     ///
-    /// The chart's anticipation is the bundle's own curve where the bundle is valid and the curve
-    /// has a value for each frame of the loudness; else it is made from the sections, as
+    /// The chart's anticipation is the bundle's own curve where the bundle is valid, has at least
+    /// two sections, and the curve has a value for each frame of the loudness; else it is made from the sections, as
     /// [`Chart::from_analysis`] does.
     pub fn from_bundle(bundle: &chart_analyzer::AnalysisBundle) -> Self {
         let mut chart = Self::from_analysis(bundle.to_chart());
@@ -785,7 +785,9 @@ impl Chart {
             chart.meter_segments = fallback;
         }
         let curve = &bundle.curves.anticipation;
-        if valid && curve.len() == chart.curves.loudness.len() {
+        // A song with fewer than two sections has nothing to announce: the bundle's curve is not
+        // taken (`check_anticipation` would refuse it), and the one made from the sections is.
+        if valid && chart.sections.len() >= 2 && curve.len() == chart.curves.loudness.len() {
             chart.anticipation.clone_from(curve);
         }
         chart.finish()
@@ -2364,6 +2366,37 @@ mod tests {
         let chart = Chart::from_bundle(&bundle);
         assert_eq!(chart.anticipation, synthesized(&chart));
         assert_eq!(chart.anticipation.len(), chart.curves.loudness.len());
+    }
+
+    #[test]
+    fn chart_from_bundle_with_fewer_than_two_sections() {
+        for keep in [0usize, 1] {
+            let mut bundle = bundle_of_a_song();
+            bundle.structure.sections.truncate(keep);
+            bundle.structure.section_stats.truncate(keep);
+            let nc = bundle.curves.loudness.len();
+            // A curve of the bundle's own that is not 0, as a bundle of one section may carry.
+            bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
+            let chart = Chart::from_bundle(&bundle);
+            assert_eq!(chart.sections.len(), keep);
+            // The bundle's curve is not taken: the chart's own is the one made from its sections.
+            assert_eq!(chart.anticipation, synthesized(&chart));
+            assert!(chart.anticipation.iter().all(|&v| v == 0.0));
+            assert_eq!(chart.anticipation.len(), nc);
+            for t in [0.0, 0.5, 3.0, 29.0] {
+                assert_eq!(chart.at(t).anticipation, 0.0);
+            }
+            // It is a chart that the decoder accepts.
+            assert!(Chart::decode(&chart.encode().unwrap()).is_ok());
+        }
+        // Two sections are enough to take the bundle's curve.
+        let mut bundle = bundle_of_a_song();
+        bundle.structure.sections.truncate(2);
+        bundle.structure.section_stats.truncate(2);
+        let nc = bundle.curves.loudness.len();
+        bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.anticipation, bundle.curves.anticipation);
     }
 
     #[test]

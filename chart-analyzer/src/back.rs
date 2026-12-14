@@ -21,9 +21,6 @@ use crate::streams::{lead_stream, pick};
 use crate::tempo::{OctaveEvidence, dp_beats, feel, near_max, tempo_diag_with_prior, tempo_window};
 use std::cmp::Ordering;
 
-/// A prefix shorter than this is too short for the tempo windows (8 s, see `window_acfs`).
-pub const MIN_SECONDS: f64 = 6.0;
-
 /// How many fine and coarse frames of a front-end result lie wholly inside the first `samples`
 /// samples (all of them for the whole song), so that no frame has heard past the cut. Returns
 /// the samples, the fine frames and the coarse frames.

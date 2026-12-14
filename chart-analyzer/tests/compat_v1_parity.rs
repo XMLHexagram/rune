@@ -317,8 +317,8 @@ fn the_tempo_window_decides_the_early_return() {
     let (s, e) = (extract(&short.pcm, None), extract(&edge.pcm, None));
     assert_eq!(s.front.flux.len(), window - 1);
     assert_eq!(e.front.flux.len(), window);
-    // One frame short: no tempo, no pulse, no feel (`nf < tempo_window()`, 8 s: not the 6 s of
-    // `back::MIN_SECONDS`). At the window: a tempo.
+    // One frame short: no tempo, no pulse, no feel (`nf < tempo_window()`, 8 s). At the window: a
+    // tempo.
     assert_eq!((s.bpm, s.bpm_confidence, s.feel_hz), (0.0, 0.0, 0.0));
     assert!(e.bpm > 100.0 && e.bpm_confidence > 0.0 && e.feel_hz > 0.0);
 }
