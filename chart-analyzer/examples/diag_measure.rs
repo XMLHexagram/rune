@@ -38,6 +38,9 @@ mod metrics;
 #[path = "support/params_set.rs"]
 mod params_set;
 #[allow(dead_code)]
+#[path = "support/pulse.rs"]
+mod pulse;
+#[allow(dead_code)]
 #[path = "support/runtime.rs"]
 mod runtime;
 
@@ -59,12 +62,12 @@ use chart_analyzer::drum::{drum_weight, song_measure};
 use chart_analyzer::front::{BLOCK, FPS, Front, FrontBuilder, SR};
 use chart_analyzer::np::{interp, median};
 use chart_analyzer::onset_diag::{CandidateCurves, unit_std};
-use chart_analyzer::pulse::tempogram;
 use chart_analyzer::streams::pick;
 use chart_analyzer::tempo::{dp_beats, tempo_diag, tempo_window};
 use chart_analyzer::{Params, analyze_file_with};
 use data::{GtzanFilter, Track, Truth, assign_splits, load_corpus, load_manifest};
 use fsio::FsIo;
+use pulse::tempogram;
 use serde_json::{Value, json};
 
 const DEFAULT_MANIFEST: &str = "/Volumes/SSD2T2/rune-eval-data/manifest.json";

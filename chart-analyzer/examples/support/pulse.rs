@@ -18,9 +18,9 @@
 
 use std::f64::consts::TAU;
 
-use crate::front::FPS;
-use crate::np::{hanning, mean};
-use crate::params::Params;
+use chart_analyzer::front::FPS;
+use chart_analyzer::np::{hanning, mean};
+use chart_analyzer::params::Params;
 
 /// The tempo grid's step (bpm): whole bpm (plan-v4 7.6).
 pub const BPM_STEP: f64 = 1.0;

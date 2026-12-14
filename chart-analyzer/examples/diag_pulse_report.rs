@@ -17,6 +17,9 @@
 mod data;
 #[path = "support/metrics.rs"]
 mod metrics;
+#[allow(dead_code)]
+#[path = "support/pulse.rs"]
+mod pulse;
 #[path = "support/pulse_dump.rs"]
 mod pulse_dump;
 
@@ -31,7 +34,7 @@ use std::thread;
 use anyhow::{Context, Result, bail};
 use chart_analyzer::Params;
 use chart_analyzer::front::FPS;
-use chart_analyzer::pulse::tempogram;
+use pulse::tempogram;
 use pulse_dump::Dump;
 use serde_json::Value;
 

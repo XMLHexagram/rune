@@ -24,11 +24,11 @@ use p5_ledger::{
     Dest, Disk, Env, Migration, audit_holds, class, compat_v1_file_rows,
     covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold,
     evidence_and_labels_hold, inline_cell_holds, inline_rows, is_class_for, is_inline,
-    mirrors_hold, pending, table_rows,
+    mirrors_hold, pending, relocate, table_rows,
 };
 
 /// The files whose constants the ledger covers.
-const SOURCES: [&str; 16] = [
+const SOURCES: [&str; 15] = [
     "back.rs",
     "drum.rs",
     "tempo.rs",
@@ -38,7 +38,6 @@ const SOURCES: [&str; 16] = [
     "ndimage.rs",
     "decode.rs",
     "onset_diag.rs",
-    "pulse.rs",
     "loudness.rs",
     "curves.rs",
     "operators.rs",
@@ -568,8 +567,18 @@ const P5_MIGRATION: [Migration; 122] = [
         "24",
         "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
     ),
-    pending("BPM_STEP", "1.0"),
-    pending("HARMONICS", "3"),
+    relocate(
+        "BPM_STEP",
+        "examples/support/pulse.rs",
+        "1.0",
+        "doc:examples/support/pulse.rs:26",
+    ),
+    relocate(
+        "HARMONICS",
+        "examples/support/pulse.rs",
+        "3",
+        "doc:examples/support/pulse.rs:29",
+    ),
     class(
         "TIMBRE_COEFFS",
         "C (contract: compat_v1)",

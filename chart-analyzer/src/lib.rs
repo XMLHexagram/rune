@@ -28,7 +28,6 @@ pub mod params;
 pub mod prior;
 #[cfg(test)]
 mod probe;
-pub mod pulse;
 pub mod sections;
 pub mod streams;
 pub mod tempo;

@@ -19,6 +19,9 @@
 mod data;
 #[path = "support/metrics.rs"]
 mod metrics;
+#[allow(dead_code)]
+#[path = "support/pulse.rs"]
+mod pulse;
 #[path = "support/pulse_dump.rs"]
 mod pulse_dump;
 
@@ -37,10 +40,10 @@ use chart_analyzer::chart::Chart;
 use chart_analyzer::diag::Diagnostics;
 use chart_analyzer::front::{FPS, Front, FrontBuilder, front_with};
 use chart_analyzer::np::round_to;
-use chart_analyzer::pulse::tempogram;
 use chart_analyzer::{Params, decode};
 use data::{GtzanFilter, Track, Truth, assign_splits, load_corpus, load_manifest};
 use fsio::FsIo;
+use pulse::tempogram;
 use pulse_dump::{Dump, Events, GridMeter, OctaveSums};
 
 const DEFAULT_MANIFEST: &str = "/Volumes/SSD2T2/rune-eval-data/manifest.json";
