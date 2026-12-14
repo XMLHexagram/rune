@@ -790,7 +790,7 @@ const P5_MIGRATION: [Migration; 122] = [
     ),
     keep_none(
         "Params::min_pulse",
-        "swept, gated out",
+        "swept, unstable: OOF Youden threshold 0.95 in 5/5 folds rejected by the hard drum-beatless gate, 56 drum-tagged tracks drop to beatless",
         "0.3",
         "anchor:P5-PARAMS.md#g9",
     ),

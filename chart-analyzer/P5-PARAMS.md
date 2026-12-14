@@ -1470,7 +1470,7 @@ Verdicts:
 | param | label | why |
 |---|---|---|
 | `Params::pulse_percentile` | none (underpowered) | the OOF Youden objective has a half-width above 0.005 for every percentile |
-| `Params::min_pulse` | none (swept, gated out) | the OOF Youden threshold is 0.95 in 5 of 5 folds (the song pulse is clamped to 1), but the run at 0.95 sends 56 drum-tagged tracks to no beat and changes the tempo class of 56 drum tracks: the drum-track gate rejects it |
+| `Params::min_pulse` | none (swept, unstable: OOF Youden threshold 0.95 in 5/5 folds rejected by the hard drum-beatless gate, 56 drum-tagged tracks drop to beatless) | the OOF Youden threshold is 0.95 in 5 of 5 folds (the song pulse is clamped to 1), but the run at 0.95 sends 56 drum-tagged tracks to no beat and changes the tempo class of 56 drum tracks: the drum-track gate rejects it |
 
 
 ## G10
