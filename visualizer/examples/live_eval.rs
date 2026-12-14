@@ -1,0 +1,254 @@
+//! The live harness (design §5.4, Phase 5a): dev tracks through the player's own live path
+//! ([`visualizer::LiveReplay`]) at both sample rates, three frame rates and a backlog and an
+//! empty-frame pattern, and what that path gave, frame by frame, as digests.
+//!
+//! ```text
+//! live_eval run     --split dev --split-file F --manifest M --tracks LIST [--count N] --out rows.json
+//! live_eval compare BASE.json NEW.json
+//! ```
+//!
+//! For each track and setting `run` records the SHA-256 of
+//! - `raw`: the tracker's own rhythm (`bpm`, `beat`, `confidence`, `kick`, `snare`, `hat`,
+//!   `energy`, as bits) after every frame;
+//! - `masked`: the rhythm the scene is given (`trusted_rhythm`, here with no chart);
+//! - `music`: the `hits` and `notes` counts, their envelopes and the energy of every frame;
+//!
+//! and the totals of hits and notes. It also checks, frame by frame, that `raw` is what a
+//! `BeatTracker` fed the same frames gives (the equivalence of design §5.4: the harness adds
+//! nothing to the tracker); a difference is an error of the run.
+//!
+//! `compare` fails (exit 1) when any row differs from the other file's or one has a row the
+//! other has not: the zero-diff check for a change that must not move the live path.
+
+#[path = "../../chart-analyzer/examples/support/guard.rs"]
+#[allow(dead_code)]
+mod guard;
+#[path = "support/replay.rs"]
+#[allow(dead_code)]
+mod replay;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use visualizer::{BeatTracker, LiveReplay, Rhythm};
+
+use replay::{Setting, decode_track, frames, resample, settings};
+
+fn rhythm_bits(r: &Rhythm) -> [u64; 7] {
+    [
+        r.bpm.to_bits(),
+        r.beat.to_bits(),
+        r.confidence.to_bits(),
+        r.kick.to_bits(),
+        r.snare.to_bits(),
+        r.hat.to_bits(),
+        r.energy.to_bits(),
+    ]
+}
+
+fn hex(h: Sha256) -> String {
+    format!("{:x}", h.finalize())
+}
+
+/// The row of one track at one setting.
+fn replay_track(x: &[f32], setting: Setting) -> Result<Value> {
+    let mut live = LiveReplay::new(setting.rate, 1);
+    let mut tracker = BeatTracker::new(setting.rate);
+    let (mut raw, mut masked, mut music) = (Sha256::new(), Sha256::new(), Sha256::new());
+    let (mut hits, mut notes, mut n) = (0u64, 0u64, 0usize);
+    let dt = 1.0 / f64::from(setting.fps);
+    for (i, r) in frames(x.len(), setting).into_iter().enumerate() {
+        tracker.push(&x[r.clone()], 1);
+        let f = live.frame(&x[r], dt, None, (i as f64 * dt, true));
+        if rhythm_bits(&f.raw) != rhythm_bits(&tracker.rhythm()) {
+            bail!("frame {i}: the replay's raw rhythm is not the tracker's own");
+        }
+        for b in rhythm_bits(&f.raw) {
+            raw.update(b.to_le_bytes());
+        }
+        for b in rhythm_bits(&f.rhythm) {
+            masked.update(b.to_le_bytes());
+        }
+        let m = &f.music;
+        music.update(m.hits.to_le_bytes());
+        music.update(m.notes.to_le_bytes());
+        music.update(m.energy.to_bits().to_le_bytes());
+        hits += u64::from(m.hits);
+        notes += u64::from(m.notes);
+        n += 1;
+    }
+    Ok(json!({
+        "frames": n,
+        "raw": hex(raw),
+        "masked": hex(masked),
+        "music": hex(music),
+        "hits": hits,
+        "notes": notes,
+    }))
+}
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let pinned = guard::open(
+        flag(args, "--split"),
+        flag(args, "--split-file").map(Path::new),
+        flag(args, "--manifest").map(Path::new),
+    )?;
+    let list = fs::read_to_string(flag(args, "--tracks").context("--tracks LIST")?)?;
+    let count: usize = flag(args, "--count").map_or(Ok(usize::MAX), str::parse)?;
+    let out = flag(args, "--out").context("--out FILE")?;
+    let paths: Vec<&str> = list
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .take(count)
+        .collect();
+    pinned.check_rows(paths.iter().copied(), false)?;
+    let mut rows = serde_json::Map::new();
+    for p in &paths {
+        let x = decode_track(&PathBuf::from(p))?;
+        for setting in settings() {
+            let at_rate = resample(&x, setting.rate);
+            let row = replay_track(&at_rate, setting)
+                .with_context(|| format!("{p} {}", setting.key()))?;
+            rows.insert(format!("{p}|{}", setting.key()), row);
+        }
+        eprintln!("done {p}");
+    }
+    let doc = json!({"identity": pinned.identity(), "rows": rows});
+    fs::write(out, serde_json::to_string_pretty(&doc)? + "\n")?;
+    Ok(())
+}
+
+fn rows_of(path: &str) -> Result<BTreeMap<String, Value>> {
+    let doc: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    Ok(doc["rows"]
+        .as_object()
+        .context("no rows")?
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect())
+}
+
+/// The keys whose rows differ or that only one side has.
+fn differences(a: &BTreeMap<String, Value>, b: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut out = vec![];
+    for (k, v) in a {
+        match b.get(k) {
+            None => out.push(format!("only in BASE: {k}")),
+            Some(w) if w != v => out.push(format!("differs: {k}")),
+            _ => {}
+        }
+    }
+    out.extend(
+        b.keys()
+            .filter(|k| !a.contains_key(*k))
+            .map(|k| format!("only in NEW: {k}")),
+    );
+    out
+}
+
+fn compare(args: &[String]) -> Result<bool> {
+    let [base, new] = args else {
+        bail!("live_eval compare BASE.json NEW.json");
+    };
+    let (a, b) = (rows_of(base)?, rows_of(new)?);
+    let diffs = differences(&a, &b);
+    for d in diffs.iter().take(40) {
+        println!("DIFF {d}");
+    }
+    println!(
+        "{} rows, {} differ\nRESULT: {}",
+        a.len(),
+        diffs.len(),
+        if diffs.is_empty() && !a.is_empty() {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    );
+    Ok(diffs.is_empty() && !a.is_empty())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("run") => run(&args[1..]),
+        Some("compare") => {
+            if !compare(&args[1..])? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        _ => bail!("live_eval run|compare (see the head of the file)"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay::Pattern;
+
+    fn clicks(rate: u32, seconds: f64) -> Vec<f32> {
+        (0..(seconds * f64::from(rate)) as usize)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                if t % 0.5 < 0.02 {
+                    (t * 6000.0).sin() as f32 * 0.7
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_replay_is_the_trackers_own_and_the_same_each_time() {
+        for pattern in [Pattern::Steady, Pattern::Backlog, Pattern::Empty] {
+            let s = Setting {
+                rate: 44_100,
+                fps: 60,
+                pattern,
+            };
+            let x = clicks(44_100, 6.0);
+            let a = replay_track(&x, s).unwrap();
+            let b = replay_track(&x, s).unwrap();
+            assert_eq!(a, b);
+            assert!(a["frames"].as_u64().unwrap() > 100);
+        }
+        let s = Setting {
+            rate: 44_100,
+            fps: 60,
+            pattern: Pattern::Steady,
+        };
+        let other = Setting { fps: 30, ..s };
+        let x = clicks(44_100, 4.0);
+        assert_ne!(
+            replay_track(&x, s).unwrap()["raw"],
+            replay_track(&x, other).unwrap()["raw"]
+        );
+    }
+
+    #[test]
+    fn compare_names_a_changed_and_a_missing_row() {
+        let a = BTreeMap::from([
+            ("x".to_string(), json!({"raw": "1"})),
+            ("y".to_string(), json!(1)),
+        ]);
+        let mut b = a.clone();
+        assert!(differences(&a, &b).is_empty());
+        b.insert("x".into(), json!({"raw": "2"}));
+        b.remove("y");
+        b.insert("z".into(), json!(0));
+        assert_eq!(differences(&a, &b).len(), 3);
+    }
+}

@@ -1398,10 +1398,10 @@ fn run(options: &Options) -> Result<()> {
         });
     }
     let mut identity = run_identity(&items, options)?;
-    if let (Some(pinned), Some(object)) = (&pinned, identity.as_object_mut()) {
-        if let Some(fields) = pinned.identity().as_object() {
-            object.extend(fields.clone());
-        }
+    if let (Some(pinned), Some(object)) = (&pinned, identity.as_object_mut())
+        && let Some(fields) = pinned.identity().as_object()
+    {
+        object.extend(fields.clone());
     }
     let series_dir = options.out.as_ref().map(|d| d.join("series"));
     if let Some(dir) = &series_dir {

@@ -18,6 +18,15 @@ test = true
 name = "plan_eval"
 test = true
 
+# The live path replayed over dev tracks, and what it costs; their tests use synthetic samples.
+[[example]]
+name = "live_eval"
+test = true
+
+[[example]]
+name = "rhythm_bench"
+test = true
+
 [dependencies]
 anyhow = "1.0.98"
 chart_analyzer = { path = "../chart-analyzer" }

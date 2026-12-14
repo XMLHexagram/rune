@@ -113,6 +113,8 @@ impl LiveReplay {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::TAU;
+
     use super::*;
 
     /// A steady 4/4 click track at 120 bpm with a low and a high band in it, `seconds` long,
@@ -127,7 +129,7 @@ mod tests {
                 let t = i as f64 / f64::from(rate);
                 let in_beat = t % 0.5;
                 let kick = if in_beat < 0.05 {
-                    (std::f64::consts::TAU * 60.0 * t).sin() as f32 * (1.0 - in_beat as f32 * 20.0)
+                    (TAU * 60.0 * t).sin() as f32 * (1.0 - in_beat as f32 * 20.0)
                 } else {
                     0.0
                 };
