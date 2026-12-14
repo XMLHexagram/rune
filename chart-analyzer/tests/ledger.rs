@@ -711,8 +711,9 @@ fn the_protocol_reference_check_sees_what_is_there() {
 /// analysis reads), the file of `Params` itself, whose fields have rows of their own, and `np.rs`,
 /// a port of numpy's own routines (its `BLOCK` is numpy's pairwise-sum block size, a local
 /// constant of the port, which the numbers must match to the last bit).
-const EXEMPT: [(&str, &[&str]); 6] = [
+const EXEMPT: [(&str, &[&str]); 7] = [
     ("lib.rs", &[]),
+    ("construction.rs", &[]),
     ("chart.rs", &["ANALYZER", "CHART_VERSION"]),
     ("params.rs", &[]),
     ("np.rs", &["BLOCK"]),

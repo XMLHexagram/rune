@@ -8,6 +8,8 @@ pub mod back;
 pub mod bundle;
 pub mod chart;
 pub mod compat_v1;
+#[cfg(feature = "count-construction")]
+pub mod construction;
 pub mod curves;
 pub mod decode;
 pub mod diag;

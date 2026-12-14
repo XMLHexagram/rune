@@ -70,7 +70,7 @@ the tuning history is TASK-4.7 (read only); both are in the outer repository.
 | `CHUNK` | `decode.rs:46` | `4096` | 4096 frames | none | none (structural: an array length or a buffer size) | Frames the resampler takes at a time. Changes buffering only. |
 | `MIN_SAMPLE_RATE` | `decode.rs:49` | `1000` | 1000 Hz | none | none (a guard, not an analysis number) | The lowest sample rate taken, so that a few frames are not resampled up to a huge number of samples. A guard. |
 | `MAX_SAMPLE_MAGNITUDE` | `decode.rs:52` | `1.0e12` | 1e12 | none | none (a guard, not an analysis number) | A decoded sample above this makes the file rejected. A guard against non-finite or absurd samples. |
-| `HELD` | `decode.rs:260` | `2 * CHUNK` | 2 x CHUNK; 8192 samples held back | none | none (structural: an array length or a buffer size) | Output held back until more has come, so that the end of the resampled signal can be trimmed. Buffering only. |
+| `HELD` | `decode.rs:262` | `2 * CHUNK` | 2 x CHUNK; 8192 samples held back | none | none (structural: an array length or a buffer size) | Output held back until more has come, so that the end of the resampled signal can be trimmed. Buffering only. |
 | `FEATURES` | `sections.rs:23` | `25` | 25 | C | derivation: 12 chroma + 12 timbre + 1 loudness | Length of a section feature. Structural. |
 | `LABELS` | `sections.rs:27` | `26` | 26 | C | derivation: the letters A to Z | Section labels cycle through the alphabet. |
 | `LEAD_NAMES` | `streams.rs:33` | `["low", "mid", "high", "harmonic"]` | 4 names | C | derivation: the four streams of `Front` | The streams the lead chooses between, in the order of `Front`'s four. |

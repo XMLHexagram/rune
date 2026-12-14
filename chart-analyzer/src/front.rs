@@ -145,6 +145,8 @@ fn cached_stft_plan(n: usize) -> RealFftPlan {
 
 impl Stft {
     pub fn new(n: usize, hop: usize) -> Stft {
+        #[cfg(feature = "count-construction")]
+        crate::construction::stft(n, hop);
         let fft = cached_stft_plan(n);
         Stft {
             n,
@@ -519,6 +521,8 @@ struct Hpss {
 
 impl Hpss {
     fn new(block: usize, params: &Params) -> Hpss {
+        #[cfg(feature = "count-construction")]
+        crate::construction::hpss();
         let bins = N / 2 + 1;
         let new_flux = |band: &FluxBand| Superflux::new(band, params.flux_max_size);
         let bands = [
@@ -944,6 +948,8 @@ impl FrontBuilder {
 
     /// A builder that works as `with_block` does, with `params` in place of the defaults.
     pub fn with_params(block: usize, params: &Params) -> FrontBuilder {
+        #[cfg(feature = "count-construction")]
+        crate::construction::front();
         FrontBuilder {
             fine: Stft::new(N, HOP),
             coarse: Stft::new(CN, CHOP),

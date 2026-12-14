@@ -8,6 +8,11 @@ publish = false
 name = "chart_analyzer"
 path = "src/lib.rs"
 
+[features]
+# Counts what an analysis builds (decodes, STFTs, HPSS, fronts), per thread, so that a test can say
+# that every entry point builds each of them once (design §6.3). Off in the player.
+count-construction = []
+
 [dependencies]
 anyhow = "1.0.98"
 fsio = { path = "../fsio" }

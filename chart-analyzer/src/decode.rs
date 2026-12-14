@@ -103,6 +103,8 @@ pub fn decode_source_with(
     cancel: &AtomicBool,
     sink: &mut dyn FnMut(&[f32]),
 ) -> Result<()> {
+    #[cfg(feature = "count-construction")]
+    crate::construction::decode();
     let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = extension {
