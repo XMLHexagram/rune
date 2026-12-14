@@ -20,12 +20,12 @@
 //! # Streaming
 //!
 //! [`Extractor`] takes the samples in any chunks: `new`, `push` each chunk, `finish`. One pass
-//! feeds the front end and the coarse spectrum (`Stft(CN, CHOP)`) the feature bank needs. The
-//! caller keeps its own 22,050 Hz sample buffer.
+//! feeds the front end, whose own coarse spectrum (`Stft(CN, CHOP)`) the feature bank also needs
+//! (`FrontBuilder::with_coarse_rows`; no second STFT). The caller keeps its own 22,050 Hz sample buffer.
 
 mod tempo;
 
-use crate::front::{BLOCK, CHOP, CN, EPS, FPS, Front, FrontBuilder, Stft};
+use crate::front::{BLOCK, EPS, FPS, Front, FrontBuilder};
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{interp, mean, median, percentile, round_to, std};
 use crate::params::Params;
@@ -77,11 +77,11 @@ pub struct SemanticToneExtract {
     pub coarse_mag: Vec<Vec<f32>>,
 }
 
-/// Makes a [`SemanticToneExtract`] as the samples come.
+/// Makes a [`SemanticToneExtract`] as the samples come. The coarse spectrum is the front end's
+/// own (`FrontBuilder::with_coarse_rows`: the same `Stft(CN, CHOP)` it runs for the timbre and
+/// the chroma), not a second one over the same samples.
 pub struct Extractor {
     front: FrontBuilder,
-    coarse: Stft,
-    coarse_mag: Vec<Vec<f32>>,
 }
 
 impl Default for Extractor {
@@ -93,25 +93,18 @@ impl Default for Extractor {
 impl Extractor {
     pub fn new() -> Extractor {
         Extractor {
-            front: FrontBuilder::with_params(BLOCK, &Params::v1_frozen()),
-            coarse: Stft::new(CN, CHOP),
-            coarse_mag: Vec::new(),
+            front: FrontBuilder::with_params(BLOCK, &Params::v1_frozen()).with_coarse_rows(),
         }
     }
 
     /// The next samples of the song: mono, 22050 Hz, in chunks of any size.
     pub fn push(&mut self, samples: &[f32]) {
         self.front.push(samples);
-        let rows = &mut self.coarse_mag;
-        self.coarse
-            .push(samples, &mut |row| rows.push(row.to_vec()));
     }
 
     /// The song is over: what the feature bank takes of it.
-    pub fn finish(mut self) -> SemanticToneExtract {
-        let rows = &mut self.coarse_mag;
-        self.coarse.finish(&mut |row| rows.push(row.to_vec()));
-        let front = self.front.finish();
+    pub fn finish(self) -> SemanticToneExtract {
+        let (front, coarse_mag) = self.front.finish_with_coarse();
         let nf = front.flux.len();
         let onset_strength = onset_strength(&front, nf);
         let (bpm, bpm_confidence, feel_hz) = rhythm(&front, &onset_strength, nf);
@@ -121,7 +114,7 @@ impl Extractor {
             bpm,
             bpm_confidence,
             feel_hz,
-            coarse_mag: self.coarse_mag,
+            coarse_mag,
         }
     }
 }

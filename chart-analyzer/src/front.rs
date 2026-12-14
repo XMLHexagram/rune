@@ -916,6 +916,10 @@ pub struct FrontBuilder {
     timbre: ChromaTimbreStage,
     k_power: crate::loudness::KPower,
     samples: usize,
+    /// The coarse spectrum's rows, kept as they come when asked for (`with_coarse_rows`): the
+    /// rows of the builder's own coarse `Stft`, one `CN / 2 + 1` magnitudes per frame, the last
+    /// ones over the zeros past the end. `None` on the normal path, which keeps none.
+    coarse_rows: Option<Vec<Vec<f32>>>,
     /// The diagnostics' candidate onset curves, made beside the front end; `None` on the normal
     /// path, which then runs nothing of them.
     candidates: Option<crate::onset_diag::CandidateStage>,
@@ -947,8 +951,17 @@ impl FrontBuilder {
             timbre: ChromaTimbreStage::new(params),
             k_power: crate::loudness::KPower::new(),
             samples: 0,
+            coarse_rows: None,
             candidates: None,
         }
+    }
+
+    /// The builder also keeps the rows of its coarse spectrum (`finish_with_coarse` gives them),
+    /// which `compat_v1` needs and would otherwise make with a second STFT of the same samples.
+    /// The `Front` it makes is the same one.
+    pub fn with_coarse_rows(mut self) -> FrontBuilder {
+        self.coarse_rows = Some(Vec::new());
+        self
     }
 
     /// A builder that works as `with_params` does and also makes the candidate onset curves of
@@ -976,8 +989,12 @@ impl FrontBuilder {
                 c.push(spectrum);
             }),
         }
-        self.coarse
-            .push_flat(x, &mut |row, _, flat| self.timbre.push(row, flat));
+        self.coarse.push_flat(x, &mut |row, _, flat| {
+            self.timbre.push(row, flat);
+            if let Some(rows) = &mut self.coarse_rows {
+                rows.push(row.to_vec());
+            }
+        });
         self.k_power.push(x);
     }
 
@@ -986,9 +1003,28 @@ impl FrontBuilder {
         self.finish_with_candidates().0
     }
 
+    /// The song is over: its `Front` and the rows of its coarse spectrum (none for a builder that
+    /// was not made `with_coarse_rows`).
+    pub fn finish_with_coarse(self) -> (Front, Vec<Vec<f32>>) {
+        let (front, _, rows) = self.finish_all();
+        (front, rows.unwrap_or_default())
+    }
+
     /// The song is over: its `Front` and, for a builder made by `with_candidates`, the candidate
     /// curves.
-    pub fn finish_with_candidates(mut self) -> (Front, Option<crate::onset_diag::CandidateCurves>) {
+    pub fn finish_with_candidates(self) -> (Front, Option<crate::onset_diag::CandidateCurves>) {
+        let (front, curves, _) = self.finish_all();
+        (front, curves)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn finish_all(
+        mut self,
+    ) -> (
+        Front,
+        Option<crate::onset_diag::CandidateCurves>,
+        Option<Vec<Vec<f32>>>,
+    ) {
         match &mut self.candidates {
             None => self.fine.finish(&mut |row| self.hpss.push(row)),
             Some(c) => self.fine.finish_complex(&mut |row, spectrum| {
@@ -996,8 +1032,12 @@ impl FrontBuilder {
                 c.push(spectrum);
             }),
         }
-        self.coarse
-            .finish_flat(&mut |row, _, flat| self.timbre.push(row, flat));
+        self.coarse.finish_flat(&mut |row, _, flat| {
+            self.timbre.push(row, flat);
+            if let Some(rows) = &mut self.coarse_rows {
+                rows.push(row.to_vec());
+            }
+        });
         self.hpss.run(true);
         let mut curves = self
             .candidates
@@ -1035,7 +1075,7 @@ impl FrontBuilder {
             band6: c.band6,
             band12: c.band12,
         };
-        (front, curves)
+        (front, curves, self.coarse_rows)
     }
 }
 
@@ -1257,6 +1297,51 @@ mod tests {
         let mut plain = FrontBuilder::with_block(256);
         plain.push(&x);
         assert!(plain.finish_with_candidates().1.is_none());
+    }
+
+    #[test]
+    fn compat_coarse_rows_equal_the_own_stft() {
+        // The rows the builder keeps are the ones a second `Stft(CN, CHOP)` over the same samples
+        // makes, bit for bit: the last frames over the zeros past the end too. Songs of no sample,
+        // of less than a frame and of whole and part frames, pushed in chunks of all sizes.
+        let params = Params::default();
+        let long = signal(2.5);
+        for len in [
+            0usize,
+            1,
+            100,
+            CN / 2 - 1,
+            CN / 2,
+            CN,
+            CHOP,
+            CHOP + 1,
+            12_345,
+            long.len(),
+        ] {
+            let x = &long[..len];
+            let mut own: Vec<Vec<f32>> = vec![];
+            let mut stft = Stft::new(CN, CHOP);
+            stft.push(x, &mut |row| own.push(row.to_vec()));
+            stft.finish(&mut |row| own.push(row.to_vec()));
+            for chunk in [1usize, 137, 4099, PUSH, PUSH + 1, 100_000] {
+                let mut b = FrontBuilder::with_params(BLOCK, &params).with_coarse_rows();
+                x.chunks(chunk).for_each(|p| b.push(p));
+                let (front, rows) = b.finish_with_coarse();
+                assert_eq!(rows.len(), own.len(), "length {len}, chunk {chunk}");
+                for (i, (a, b)) in rows.iter().zip(&own).enumerate() {
+                    let bits = |r: &[f32]| r.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(a), bits(b), "length {len}, chunk {chunk}, row {i}");
+                }
+                // Keeping the rows changes nothing in the front.
+                let mut plain = FrontBuilder::with_params(BLOCK, &params);
+                x.chunks(chunk).for_each(|p| plain.push(p));
+                assert_same(&front, &plain.finish());
+            }
+        }
+        // A builder not asked to keep them keeps none.
+        let mut b = FrontBuilder::with_params(BLOCK, &params);
+        b.push(&long[..5000]);
+        assert!(b.finish_with_coarse().1.is_empty());
     }
 
     #[test]
