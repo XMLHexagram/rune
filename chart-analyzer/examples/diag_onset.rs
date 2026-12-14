@@ -32,6 +32,9 @@
 #[allow(dead_code)]
 #[path = "support/data.rs"]
 mod data;
+#[allow(dead_code)]
+#[path = "support/guard.rs"]
+mod guard;
 #[path = "support/metrics.rs"]
 mod metrics;
 #[path = "support/params_set.rs"]

@@ -3,14 +3,20 @@
 //! (and the exit code says the same).
 //!
 //! ```text
-//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
+//! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev]
 //!                       [--out FILE] [--no-charts] [--pool]
-//! eval compare BASE NEW --strict [--base-charts DIR --new-charts DIR]
-//!                       [--base-bundles DIR --new-bundles DIR]
+//! eval compare BASE NEW --strict --split dev --split-file FILE --manifest FILE
+//!                       [--base-charts DIR --new-charts DIR] [--base-bundles DIR --new-bundles DIR]
 //! ```
 //!
+//! Both modes read dev and nothing else (`support/guard.rs`): `--subset` is `dev` (the default; `test`
+//! and `all` are refused), both runs must carry the pinned identity in their `run_meta.json`, and a
+//! comparison with no paired track is a FAIL.
+//!
 //! `--strict` is the zero-diff gate of a refactor ([`strict`]): every row, `chart_fnv`,
-//! `bundle_fnv` and dump file equal to the byte, and no metric reading.
+//! `bundle_fnv` and dump file equal to the byte, and no metric reading. It also needs the pinned
+//! split (the rows of each run are exactly the dev tracks), non-empty `chart_fnv` and
+//! `bundle_fnv` on every row, and both folders or neither of each pair of folders.
 //!
 //! `--pool` gates the small cells together with the cell they join ([`POOLED_CELLS`]: the stage P
 //! design R2-5); they are reported on their own and do not gate on their own.
@@ -23,7 +29,7 @@
 //!    otherwise raise the means by leaving.) A track of a drum-tagged cell that got no beat in NEW
 //!    while BASE had some is a FAIL too. On other cells that is no FAIL (stages 1b and 2 are meant
 //!    to take false beats off pads and free rhythm) but is listed, per cell, with the tracks.
-//!    `--subset` defaults to `test` (acceptance is read on test; sweeps read dev).
+//!    `--subset` is `dev` (the default; no other subset is read in this phase).
 //! 2. **Drum cells** (cells tagged with drums, [`DRUM_CELL_RULES`]): the tempo class is the same
 //!    on every track, the beat agreement (beat F of the new beats against BASE's beats, from
 //!    `--dump-charts`) is at least 0.98 on every track, and the lower bound of the paired
@@ -53,6 +59,7 @@ use anyhow::{Result, bail};
 use chart_analyzer::chart::Chart;
 use serde_json::Value;
 
+use super::guard;
 use super::metrics;
 use super::{
     BOOTSTRAP_REPS, Bin, ECE_BINS, drums_of, field, group_keys, hash_of, read_rows, row_bins,
@@ -468,15 +475,38 @@ impl Report {
     }
 }
 
+/// Only the dev subset is read in this phase.
+fn check_subset(subset: &str) -> Result<()> {
+    if subset != "dev" {
+        bail!("--subset {subset} is refused: a comparison reads dev only");
+    }
+    Ok(())
+}
+
+/// The guard of a comparison (without `--strict` too): only the dev subset, and two runs of the
+/// pinned split and manifest (each `run_meta.json` carries their hashes).
+pub fn check_inputs(base: &Path, new: &Path, subset: &str) -> Result<()> {
+    check_subset(subset)?;
+    for (name, file) in [("BASE", base), ("NEW", new)] {
+        guard::check_identity(guard::meta_beside(file).as_ref(), true)
+            .map_err(|e| anyhow::anyhow!("{name} {}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
 /// The Markdown report, and whether it passes.
 pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
+    check_inputs(base, new, &o.subset)?;
     let r = report(base, new, o)?;
     let pass = r.pass();
     Ok((r.text, pass))
 }
 
-/// [`compare`] with the FAIL lines kept apart (a caller may waive some by name).
+/// [`compare`] with the FAIL lines kept apart (a caller may waive some by name). It refuses a
+/// subset other than dev; the identity of the runs is [`compare`]'s check (`select` makes its own
+/// runs).
 pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
+    check_subset(&o.subset)?;
     let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
     let by_audio: BTreeMap<&str, &Value> =
         rows_n.iter().map(|r| (str_field(r, "audio"), r)).collect();
@@ -523,6 +553,12 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
                 pairs.push((b, n));
             }
         }
+    }
+    if pairs.is_empty() {
+        fails.push(format!(
+            "FAIL (all cells): 0 paired tracks in subset `{}`: nothing was compared",
+            o.subset
+        ));
     }
     for (what, list) in [
         ("tracks of BASE missing in NEW", &missing),
@@ -926,16 +962,30 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
 
 /// `eval compare --strict`: the two runs are the same analysis to the byte. Every row of BASE has
 /// the one row of NEW with the same audio and no other, none failed, every row is of the dev
-/// split, `chart_fnv` and `bundle_fnv` are equal, and, with the folders, the dump of each track
-/// (`<hash>.json`) is byte for byte the same. The run identity (`run_meta.json`) must match in
-/// the split and manifest hashes and the prior. Returns the report and whether nothing differs.
+/// split, `chart_fnv` and `bundle_fnv` are equal and non-empty, and, with the folders, the dump of
+/// each track (`<hash>.json`) is byte for byte the same. A folder given for one run and not the
+/// other is refused. The rows of each run are exactly the dev tracks of `pinned`, each once, and a
+/// track that failed in both runs is a difference, not an equal row. The run identity
+/// (`run_meta.json`) must be the pinned one and match in the prior. Returns the report and whether
+/// nothing differs.
 pub fn strict(
     base: &Path,
     new: &Path,
     folders: &[(&str, Option<PathBuf>, Option<PathBuf>)],
+    pinned: &guard::Pinned,
 ) -> Result<(String, bool)> {
+    for (what, b, n) in folders {
+        if b.is_some() != n.is_some() {
+            bail!("the {what} folder is given for one run only: give both or neither");
+        }
+    }
     let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
     let mut diffs: Vec<String> = vec![];
+    for (name, rows) in [("BASE", &rows_b), ("NEW", &rows_n)] {
+        if let Err(e) = pinned.check_rows(rows.iter().map(|r| str_field(r, "audio")), true) {
+            diffs.push(format!("{name}: {e}"));
+        }
+    }
     let by_audio = |rows: &[Value]| -> BTreeMap<String, Value> {
         rows.iter()
             .map(|r| (str_field(r, "audio").to_string(), r.clone()))
@@ -947,6 +997,14 @@ pub fn strict(
     }
     for (name, rows) in [("BASE", &mb), ("NEW", &mn)] {
         for (audio, r) in rows {
+            for key in ["chart_fnv", "bundle_fnv"] {
+                if r.get(key)
+                    .and_then(Value::as_str)
+                    .is_none_or(|v| v.is_empty())
+                {
+                    diffs.push(format!("{name}: `{audio}` has no {key}"));
+                }
+            }
             if r.get("error").is_some() {
                 diffs.push(format!("{name}: `{audio}` failed"));
             }
@@ -991,11 +1049,14 @@ pub fn strict(
         }
     }
     // The identity of the two runs: the same pinned files and prior.
-    let identity = |file: &Path| -> Option<Value> {
-        let dir = file.parent()?;
-        let text = fs::read_to_string(dir.join("run_meta.json")).ok()?;
-        serde_json::from_str(&text).ok()
-    };
+    let identity = |file: &Path| guard::meta_beside(file);
+    for (name, file) in [("BASE", base), ("NEW", new)] {
+        if let Some(meta) = identity(file)
+            && let Err(e) = guard::check_identity(Some(&meta), true)
+        {
+            diffs.push(format!("{name}: {e}"));
+        }
+    }
     match (identity(base), identity(new)) {
         (Some(x), Some(y)) => {
             for key in [
@@ -1055,10 +1116,15 @@ pub fn run(args: &[String]) -> Result<bool> {
     }
     let [base, new] = files.as_slice() else {
         bail!(
-            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all] [--out FILE] [--no-charts] [--pool]\n       eval compare BASE NEW --strict [--base-charts DIR --new-charts DIR] [--base-bundles DIR --new-bundles DIR]"
+            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev] [--out FILE] [--no-charts] [--pool]\n       eval compare BASE NEW --strict --split dev --split-file FILE --manifest FILE [--base-charts DIR --new-charts DIR] [--base-bundles DIR --new-bundles DIR]"
         );
     };
     if args.iter().any(|a| a == "--strict") {
+        let pinned = guard::open(
+            flag("--split").as_deref().and_then(Path::to_str),
+            flag("--split-file").as_deref(),
+            flag("--manifest").as_deref(),
+        )?;
         let (text, pass) = strict(
             base,
             new,
@@ -1066,6 +1132,7 @@ pub fn run(args: &[String]) -> Result<bool> {
                 ("chart", flag("--base-charts"), flag("--new-charts")),
                 ("bundle", flag("--base-bundles"), flag("--new-bundles")),
             ],
+            &pinned,
         )?;
         if let Some(o) = flag("--out") {
             fs::write(o, &text)?;
@@ -1075,10 +1142,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     }
     let subset = flag("--subset")
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "test".into());
-    if !["dev", "test", "all"].contains(&subset.as_str()) {
-        bail!("--subset is dev, test or all");
-    }
+        .unwrap_or_else(|| "dev".into());
     let options = Options {
         charts: (flag("--base-charts"), flag("--new-charts")),
         subset,
@@ -1101,9 +1165,14 @@ mod tests {
     /// A row of a track with the three stream rates `rates` and drum tag `drums`.
     fn row(audio: &str, cell: &str, drums: &str, rates: [f64; 3]) -> Value {
         json!({
-            "audio": audio, "cell": cell, "dataset": "test", "split": "test", "drums": drums,
+            "audio": audio, "cell": cell, "dataset": "test", "split": "dev", "drums": drums,
             "n_beats": 10, "rate_low": rates[0], "rate_mid": rates[1], "rate_high": rates[2],
         })
+    }
+
+    /// The identity of a run of the pinned split and manifest.
+    fn pinned_meta() -> Value {
+        json!({"split": "dev", "split_sha256": guard::SPLIT_SHA256, "manifest_sha256": guard::MANIFEST_SHA256, "prior_mode": "none", "priors_sha256": null})
     }
 
     /// `compare` of one base and one new row, written to a scratch folder.
@@ -1115,9 +1184,10 @@ mod tests {
             fs::write(&p, format!("{v}\n")).expect("rows");
             p
         };
+        fs::write(dir.join("run_meta.json"), pinned_meta().to_string()).expect("meta");
         let options = Options {
             charts: (None, None),
-            subset: "all".into(),
+            subset: "dev".into(),
             waive_charts: true,
             pool: false,
         };
@@ -1234,8 +1304,9 @@ mod tests {
         assert!(!text.contains("kept less than"), "{text}");
     }
 
-    /// A run folder with the rows `rows` and a chart dump of each, for `strict`.
-    fn strict_run(name: &str, rows: &[(&str, &str, &str)]) -> PathBuf {
+    /// A run folder with the rows `rows` and a chart dump of each, for `strict`. `meta` is the
+    /// `run_meta.json`; a row of `(audio, chart_fnv, dump)`.
+    fn strict_run_with(name: &str, rows: &[(&str, &str, &str)], meta: &Value) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("eval_strict_{name}_{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("charts")).unwrap();
@@ -1253,26 +1324,38 @@ mod tests {
             })
             .collect();
         fs::write(dir.join("tracks.jsonl"), lines.join("\n")).unwrap();
-        fs::write(
-            dir.join("run_meta.json"),
-            json!({"split_sha256": "s", "manifest_sha256": "m", "prior_mode": "none", "priors_sha256": null}).to_string(),
-        )
-        .unwrap();
+        fs::write(dir.join("run_meta.json"), meta.to_string()).unwrap();
         dir
+    }
+
+    fn strict_run(name: &str, rows: &[(&str, &str, &str)]) -> PathBuf {
+        strict_run_with(name, rows, &pinned_meta())
+    }
+
+    fn pinned_ab() -> guard::Pinned {
+        guard::Pinned::of_dev_tracks(&["a.wav", "b.wav"])
+    }
+
+    fn strict_of(x: &Path, y: &Path) -> Result<(String, bool)> {
+        strict(
+            &x.join("tracks.jsonl"),
+            &y.join("tracks.jsonl"),
+            &[("chart", Some(x.join("charts")), Some(y.join("charts")))],
+            &pinned_ab(),
+        )
+    }
+
+    fn cleanup(dirs: &[PathBuf]) {
+        for d in dirs {
+            fs::remove_dir_all(d).ok();
+        }
     }
 
     #[test]
     fn strict_passes_equal_runs_and_fails_a_byte_a_hash_or_a_track() {
         let one = strict_run("one", &[("a.wav", "1", "{}"), ("b.wav", "2", "{}")]);
         let same = strict_run("same", &[("b.wav", "2", "{}"), ("a.wav", "1", "{}")]);
-        let run = |x: &Path, y: &Path| {
-            strict(
-                &x.join("tracks.jsonl"),
-                &y.join("tracks.jsonl"),
-                &[("chart", Some(x.join("charts")), Some(y.join("charts")))],
-            )
-            .unwrap()
-        };
+        let run = |x: &Path, y: &Path| strict_of(x, y).unwrap();
         assert!(run(&one, &same).1);
         let hash = strict_run("hash", &[("a.wav", "1", "{}"), ("b.wav", "3", "{}")]);
         assert!(!run(&one, &hash).1);
@@ -1281,8 +1364,183 @@ mod tests {
         assert!(!pass && text.contains("file differs"), "{text}");
         let fewer = strict_run("fewer", &[("a.wav", "1", "{}")]);
         assert!(!run(&one, &fewer).1);
-        for d in [one, same, hash, bytes, fewer] {
-            fs::remove_dir_all(d).ok();
+        cleanup(&[one, same, hash, bytes, fewer]);
+    }
+
+    #[test]
+    fn strict_wants_the_complete_pinned_dev_set_on_both_sides() {
+        let full = strict_run("set-full", &[("a.wav", "1", "{}"), ("b.wav", "2", "{}")]);
+        // Two equal runs that both lack a dev track are equal, and still refused.
+        let short1 = strict_run("set-short1", &[("a.wav", "1", "{}")]);
+        let short2 = strict_run("set-short2", &[("a.wav", "1", "{}")]);
+        let (text, pass) = strict_of(&short1, &short2).unwrap();
+        assert!(!pass && text.contains("no row"), "{text}");
+        // A track that is not a dev track of the split (both runs alike).
+        let odd1 = strict_run("set-odd1", &[("a.wav", "1", "{}"), ("z.wav", "2", "{}")]);
+        let odd2 = strict_run("set-odd2", &[("a.wav", "1", "{}"), ("z.wav", "2", "{}")]);
+        assert!(!strict_of(&odd1, &odd2).unwrap().1);
+        assert!(strict_of(&full, &full).unwrap().1);
+        cleanup(&[full, short1, short2, odd1, odd2]);
+    }
+
+    #[test]
+    fn strict_refuses_empty_hashes_even_when_equal() {
+        let rows = |f: &'static str| [("a.wav", "1", "{}"), ("b.wav", f, "{}")];
+        let ok = strict_run("fnv-ok", &rows("2"));
+        let empty1 = strict_run("fnv-e1", &rows(""));
+        let empty2 = strict_run("fnv-e2", &rows(""));
+        let (text, pass) = strict_of(&empty1, &empty2).unwrap();
+        assert!(!pass && text.contains("has no chart_fnv"), "{text}");
+        // A row without the key at all, in both.
+        for name in ["fnv-n1", "fnv-n2"] {
+            let d = strict_run(name, &rows("2"));
+            let text = fs::read_to_string(d.join("tracks.jsonl")).unwrap();
+            let stripped: Vec<String> = text
+                .lines()
+                .map(|l| {
+                    let mut v: Value = serde_json::from_str(l).unwrap();
+                    v.as_object_mut().unwrap().remove("bundle_fnv");
+                    v.to_string()
+                })
+                .collect();
+            fs::write(d.join("tracks.jsonl"), stripped.join("\n")).unwrap();
         }
+        let n1 = std::env::temp_dir().join(format!("eval_strict_fnv-n1_{}", std::process::id()));
+        let n2 = std::env::temp_dir().join(format!("eval_strict_fnv-n2_{}", std::process::id()));
+        let (text, pass) = strict_of(&n1, &n2).unwrap();
+        assert!(!pass && text.contains("has no bundle_fnv"), "{text}");
+        assert!(strict_of(&ok, &ok).unwrap().1);
+        cleanup(&[ok, empty1, empty2, n1, n2]);
+    }
+
+    #[test]
+    fn strict_refuses_a_one_sided_folder() {
+        let one = strict_run("side", &[("a.wav", "1", "{}"), ("b.wav", "2", "{}")]);
+        let t = one.join("tracks.jsonl");
+        for (b, n) in [
+            (Some(one.join("charts")), None),
+            (None, Some(one.join("charts"))),
+        ] {
+            let e = strict(&t, &t, &[("chart", b, n)], &pinned_ab())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("one run only"), "{e}");
+        }
+        // Neither folder is allowed (rows and hashes only).
+        assert!(
+            strict(&t, &t, &[("chart", None, None)], &pinned_ab())
+                .unwrap()
+                .1
+        );
+        cleanup(&[one]);
+    }
+
+    #[test]
+    fn strict_refuses_a_run_of_another_identity_or_none() {
+        let rows = [("a.wav", "1", "{}"), ("b.wav", "2", "{}")];
+        let ok = strict_run("id-ok", &rows);
+        let mut other = pinned_meta();
+        other["manifest_sha256"] = json!("0");
+        let bad1 = strict_run_with("id-bad1", &rows, &other);
+        let bad2 = strict_run_with("id-bad2", &rows, &other);
+        let (text, pass) = strict_of(&bad1, &bad2).unwrap();
+        assert!(!pass && text.contains("another manifest_sha256"), "{text}");
+        // The fake hashes of a hand-made run_meta are not the pinned ones.
+        let fake = json!({"split_sha256": "s", "manifest_sha256": "m", "prior_mode": "none", "priors_sha256": null});
+        let f1 = strict_run_with("id-f1", &rows, &fake);
+        let f2 = strict_run_with("id-f2", &rows, &fake);
+        assert!(!strict_of(&f1, &f2).unwrap().1);
+        assert!(!strict_of(&ok, &bad1).unwrap().1);
+        cleanup(&[ok, bad1, bad2, f1, f2]);
+    }
+
+    #[test]
+    fn strict_does_not_take_two_failed_rows_for_equal() {
+        let rows = [("a.wav", "1", "{}"), ("b.wav", "2", "{}")];
+        let failed = |name: &str| {
+            let d = strict_run(name, &rows);
+            let lines: Vec<String> = fs::read_to_string(d.join("tracks.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|l| {
+                    let mut v: Value = serde_json::from_str(l).unwrap();
+                    if v["audio"] == "b.wav" {
+                        v["error"] = json!("decode failed");
+                    }
+                    v.to_string()
+                })
+                .collect();
+            fs::write(d.join("tracks.jsonl"), lines.join("\n")).unwrap();
+            d
+        };
+        let (x, y) = (failed("fail1"), failed("fail2"));
+        let (text, pass) = strict_of(&x, &y).unwrap();
+        assert!(!pass && text.contains("`b.wav` failed"), "{text}");
+        cleanup(&[x, y]);
+    }
+
+    /// A folder of two rows of `split`, the pinned identity beside them when `meta`.
+    fn plain_run(name: &str, split: &str, meta: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("compare-guard-{name}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        let rows: Vec<String> = ["a.wav", "b.wav"]
+            .iter()
+            .map(|a| row(a, "smd/piano-onsets", "no", [1.0, 1.0, 1.0]))
+            .map(|mut r| {
+                r["split"] = json!(split);
+                r.to_string()
+            })
+            .collect();
+        fs::write(dir.join("tracks.jsonl"), rows.join("\n")).unwrap();
+        if meta {
+            fs::write(dir.join("run_meta.json"), pinned_meta().to_string()).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_comparison_reads_dev_only_with_the_pinned_identity() {
+        let ok = plain_run("ok", "dev", true);
+        let nometa = plain_run("nometa", "dev", false);
+        let (t, n) = (ok.join("tracks.jsonl"), nometa.join("tracks.jsonl"));
+        assert!(check_inputs(&t, &t, "dev").is_ok());
+        for subset in ["test", "all", ""] {
+            let e = check_inputs(&t, &t, subset).unwrap_err().to_string();
+            assert!(e.contains("refused"), "{subset}: {e}");
+        }
+        for (b, nw) in [(&n, &t), (&t, &n)] {
+            let e = check_inputs(b, nw, "dev").unwrap_err().to_string();
+            assert!(e.contains("no identity"), "{e}");
+        }
+        // The report refuses another subset by itself (`select` calls it, not `compare`).
+        let o = |subset: &str| Options {
+            charts: (None, None),
+            subset: subset.into(),
+            waive_charts: true,
+            pool: false,
+        };
+        assert!(report(&t, &t, &o("test")).is_err());
+        assert!(compare(&t, &n, &o("dev")).is_err());
+        assert!(compare(&n, &t, &o("dev")).is_err());
+        assert!(compare(&t, &t, &o("dev")).unwrap().1);
+        cleanup(&[ok, nometa]);
+    }
+
+    #[test]
+    fn a_comparison_with_no_paired_track_fails() {
+        // Rows of the test split: the dev subset pairs none of them.
+        let test_rows = plain_run("zero", "test", true);
+        let t = test_rows.join("tracks.jsonl");
+        let o = Options {
+            charts: (None, None),
+            subset: "dev".into(),
+            waive_charts: true,
+            pool: false,
+        };
+        let r = report(&t, &t, &o).unwrap();
+        assert!(!r.pass(), "{}", r.text);
+        assert!(r.text.contains("0 paired tracks"), "{}", r.text);
+        cleanup(&[test_rows]);
     }
 }

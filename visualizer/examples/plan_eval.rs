@@ -1371,7 +1371,16 @@ fn run(options: &Options) -> Result<()> {
         guard::check_identity(guard::meta_beside(tracks).as_ref(), false)
             .with_context(|| format!("{}", tracks.display()))?;
         items = load_tracks(tracks, charts, options.manifest.as_deref())?;
-        items.retain(|i| i.split == "dev");
+        // A row of another split is an error, never dropped quietly (the list was not made by a
+        // dev run).
+        if let Some(i) = items.iter().find(|i| i.split != "dev") {
+            bail!(
+                "{} is of split `{}` in {}: only dev rows are read",
+                i.audio,
+                i.split,
+                tracks.display()
+            );
+        }
         open.check_rows(items.iter().map(|i| i.audio.as_str()), false)?;
         pinned = Some(open);
     }
@@ -1663,6 +1672,15 @@ fn write_series(path: &Path, series: &[(&str, Vec<f32>)]) -> Result<()> {
 
 fn read_series(path: &Path) -> Result<BTreeMap<String, Vec<f32>>> {
     let bytes = fs::read(path).with_context(|| path.display().to_string())?;
+    parse_series(&bytes)
+}
+
+/// The names of the columns of a series file's bytes.
+fn series_columns(bytes: &[u8]) -> Result<BTreeSet<String>> {
+    Ok(parse_series(bytes)?.into_keys().collect())
+}
+
+fn parse_series(bytes: &[u8]) -> Result<BTreeMap<String, Vec<f32>>> {
     anyhow::ensure!(
         bytes.get(..4) == Some(&SERIES_MAGIC[..]),
         "not a series file"
@@ -2397,6 +2415,12 @@ fn strict_compare(base: &Path, new: &Path) -> Result<String> {
         Ok(rows)
     };
     let (b, n) = (lines(base)?, lines(new)?);
+    anyhow::ensure!(
+        !b.is_empty() && !n.is_empty(),
+        "STRICT FAIL: a run has no rows ({} in BASE, {} in NEW): nothing was compared",
+        b.len(),
+        n.len()
+    );
     let mut diffs: Vec<String> = Vec::new();
     for key in b.keys().chain(n.keys()).collect::<BTreeSet<_>>() {
         match (b.get(key), n.get(key)) {
@@ -2404,8 +2428,35 @@ fn strict_compare(base: &Path, new: &Path) -> Result<String> {
             (Some(_), Some(_)) => diffs.push(format!("{key}: the rows differ")),
             _ => diffs.push(format!("{key}: in one run only")),
         }
+        // Both series files must be there and readable, with every kept column: a file missing on
+        // both sides is not "equal".
         let series = |dir: &Path| fs::read(dir.join("series").join(format!("{key}.bin"))).ok();
-        if series(base) != series(new) {
+        let (sb, sn) = (series(base), series(new));
+        for (name, bytes) in [("BASE", &sb), ("NEW", &sn)] {
+            let Some(bytes) = bytes else {
+                diffs.push(format!("{key}: the series file is missing in {name}"));
+                continue;
+            };
+            match series_columns(bytes) {
+                Ok(have) => {
+                    let lacking: Vec<&str> = KEPT
+                        .iter()
+                        .copied()
+                        .filter(|c| !have.contains(*c))
+                        .collect();
+                    if !lacking.is_empty() {
+                        diffs.push(format!(
+                            "{key}: the series file of {name} lacks the columns {}",
+                            lacking.join(", ")
+                        ));
+                    }
+                }
+                Err(e) => diffs.push(format!(
+                    "{key}: the series file of {name} is unreadable: {e}"
+                )),
+            }
+        }
+        if sb != sn {
             diffs.push(format!("{key}: the series files differ"));
         }
     }
@@ -3095,6 +3146,92 @@ mod tests {
         for split in [None, Some("test"), Some("excluded"), Some("all")] {
             assert!(require_dev(split).is_err(), "{split:?}");
         }
+    }
+
+    #[test]
+    fn strict_compare_refuses_empty_runs_missing_series_and_missing_columns() {
+        let dir = scratch("strict-gaps");
+        let charts = [("/a/steady.wav", synthetic(&SECTIONS, 100.0))];
+        let base = run_in(&dir, "base", &charts, "1");
+        let key = format!("{:016x}", fnv1a(b"/a/steady.wav"));
+        let series = |run: &Path| run.join("series").join(format!("{key}.bin"));
+        // A copy of the run is equal.
+        let copy = |name: &str| {
+            let to = dir.join(name);
+            fs::create_dir_all(to.join("series")).unwrap();
+            fs::copy(base.join("plan.jsonl"), to.join("plan.jsonl")).unwrap();
+            fs::copy(series(&base), series(&to)).unwrap();
+            to
+        };
+        let (x, y) = (copy("x"), copy("y"));
+        assert!(strict_compare(&x, &y).is_ok());
+        // No row on either side: nothing was compared.
+        let (e1, e2) = (dir.join("e1"), dir.join("e2"));
+        for d in [&e1, &e2] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("plan.jsonl"), "").unwrap();
+        }
+        let e = strict_compare(&e1, &e2).unwrap_err().to_string();
+        assert!(e.contains("no rows"), "{e}");
+        // The series file is missing on both sides: equal by absence, and refused.
+        fs::remove_file(series(&x)).unwrap();
+        fs::remove_file(series(&y)).unwrap();
+        let e = strict_compare(&x, &y).unwrap_err().to_string();
+        assert!(e.contains("series file is missing"), "{e}");
+        // Missing on one side only, and unreadable on both.
+        let z = copy("z");
+        assert!(strict_compare(&x, &z).is_err());
+        fs::write(series(&x), b"garbage").unwrap();
+        fs::write(series(&y), b"garbage").unwrap();
+        let e = strict_compare(&x, &y).unwrap_err().to_string();
+        assert!(e.contains("unreadable"), "{e}");
+        // The same file without one of the kept columns, on both sides.
+        let kept = read_series(&series(&base)).unwrap();
+        let fewer: Vec<(&str, Vec<f32>)> = KEPT
+            .iter()
+            .filter(|c| **c != "notes")
+            .map(|c| (*c, kept[*c].clone()))
+            .collect();
+        write_series(&series(&x), &fewer).unwrap();
+        write_series(&series(&y), &fewer).unwrap();
+        let e = strict_compare(&x, &y).unwrap_err().to_string();
+        assert!(e.contains("lacks the columns notes"), "{e}");
+    }
+
+    #[test]
+    fn a_track_list_with_a_row_of_another_split_is_an_error() {
+        let dir = scratch("nondev");
+        let chart_dir = dir.join("charts");
+        fs::create_dir_all(&chart_dir).unwrap();
+        let list = dir.join("tracks.jsonl");
+        let rows = [("/a/one.wav", "dev"), ("/a/two.wav", "test")];
+        let text: Vec<String> = rows
+            .iter()
+            .map(|(a, s)| {
+                json!({"audio": a, "cell": "c", "dataset": "t", "split": s, "drums": "unknown"})
+                    .to_string()
+            })
+            .collect();
+        fs::write(&list, text.join("\n")).unwrap();
+        let args = [
+            "--split",
+            "dev",
+            "--tracks",
+            list.to_str().unwrap(),
+            "--charts",
+            chart_dir.to_str().unwrap(),
+            "--out",
+            dir.join("out").to_str().unwrap(),
+            "--summary-only",
+        ]
+        .map(String::from);
+        let mut options = parse_args(args).unwrap();
+        options.test_pinned = Some(guard::Pinned::of_dev_tracks(&["/a/one.wav", "/a/two.wav"]));
+        let e = run(&options).unwrap_err().to_string();
+        assert!(
+            e.contains("/a/two.wav") && e.contains("only dev rows"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -9,7 +9,9 @@
 //! dump_semantic_tone --mode priors --raw RAW --priors-out PRIORS
 //! dump_semantic_tone --mode quant  --manifest M --split-file S --split dev --model W --out OUT --sample N
 //! dump_semantic_tone --mode bench  --bench pure|tier1|tier2 --raw RAW --sample N [--model W]
+//!     --manifest M --split-file S --split dev
 //! dump_semantic_tone --mode bench  --bench e2e-tier1 --raw RAW --sample N [--reps R]
+//!     --manifest M --split-file S --split dev
 //! ```
 //!
 //! `extract` runs, per track, the pipeline the library scan runs (`analysis::analyze_audio(1024,
@@ -838,9 +840,21 @@ fn bench_e2e_tier1(a: &Args, raw: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// The audio of every line of a raw file must be in the frozen dev list: checked before any audio
+/// is read (the `split` label of a line is the file's own word, the pinned split file is not).
+fn check_raw_in_pinned_dev(pinned: &guard::Pinned, rows: &[Value]) -> Result<()> {
+    pinned.check_rows(rows.iter().filter_map(|r| r["audio"].as_str()), false)
+}
+
 fn bench(a: &Args) -> Result<()> {
     let raw = lines(a.raw.as_deref().context("--raw")?)?;
     check_raw_is_dev(&raw)?;
+    let pinned = guard::open(
+        a.split.as_deref(),
+        a.split_file.as_deref(),
+        a.manifest.as_deref(),
+    )?;
+    check_raw_in_pinned_dev(&pinned, &raw)?;
     let raw = sample(raw, a.sample.unwrap_or(0));
     if a.bench == "e2e-tier1" {
         return bench_e2e_tier1(a, &raw);
@@ -923,6 +937,22 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bench_line_must_be_a_track_of_the_frozen_dev_list() {
+        let pinned = guard::Pinned::of_dev_tracks(&["/a.wav", "/b.wav"]);
+        let line = |audio: &str| json!({"audio": audio, "split": "dev"});
+        assert!(check_raw_in_pinned_dev(&pinned, &[line("/a.wav"), line("/b.wav")]).is_ok());
+        // The line says dev and the pinned split does not list the track.
+        let e = check_raw_in_pinned_dev(&pinned, &[line("/a.wav"), line("/z.wav")]);
+        assert!(
+            e.unwrap_err()
+                .to_string()
+                .contains("not in the pinned split")
+        );
+        // A line twice.
+        assert!(check_raw_in_pinned_dev(&pinned, &[line("/a.wav"), line("/a.wav")]).is_err());
+    }
 
     #[test]
     fn two_features_files_are_equal_only_when_every_hash_is() {

@@ -129,8 +129,11 @@ fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The rows of a result file. `compare` reads only files of the pinned split and manifest: the
+/// identity in the head is required.
 fn rows_of(path: &str) -> Result<BTreeMap<String, Value>> {
     let doc: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    guard::check_identity(doc.get("identity"), true).with_context(|| path.to_string())?;
     Ok(doc["rows"]
         .as_object()
         .context("no rows")?
@@ -236,6 +239,33 @@ mod tests {
             replay_track(&x, s).unwrap()["raw"],
             replay_track(&x, other).unwrap()["raw"]
         );
+    }
+
+    #[test]
+    fn compare_reads_only_files_of_the_pinned_identity() {
+        let dir = std::env::temp_dir().join(format!("live_eval-guard-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let rows = json!({"x": {"raw": "1"}});
+        let pinned = json!({"split": "dev", "split_sha256": guard::SPLIT_SHA256, "manifest_sha256": guard::MANIFEST_SHA256});
+        let write = |name: &str, doc: Value| {
+            let path = dir.join(name);
+            fs::write(&path, doc.to_string()).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let ok = write("ok.json", json!({"identity": pinned, "rows": rows}));
+        let none = write("none.json", json!({"rows": rows}));
+        let mut other = pinned.clone();
+        other["split_sha256"] = json!("0");
+        let moved = write("moved.json", json!({"identity": other, "rows": rows}));
+        let mut test = pinned.clone();
+        test["split"] = json!("test");
+        let on_test = write("test.json", json!({"identity": test, "rows": rows}));
+        assert!(compare(&[ok.clone(), ok.clone()]).unwrap());
+        for bad in [&none, &moved, &on_test] {
+            assert!(compare(&[ok.clone(), bad.clone()]).is_err(), "{bad}");
+            assert!(compare(&[bad.clone(), ok.clone()]).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

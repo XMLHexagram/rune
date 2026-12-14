@@ -17,6 +17,7 @@ use chart_analyzer::analyze_file_with;
 use fsio::FsIo;
 use serde_json::{Value, json};
 
+use super::guard;
 use super::metrics;
 use super::params_set;
 
@@ -57,12 +58,50 @@ fn values(args: &[String], name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `eval one FILE [--set name=value]...`: one JSON line on stdout.
+/// The one argument that is no flag and no flag's value.
+fn positional(args: &[String]) -> Option<&String> {
+    let mut skip = false;
+    args.iter().find(|a| {
+        if skip {
+            skip = false;
+            false
+        } else if a.starts_with("--") {
+            skip = true;
+            false
+        } else {
+            true
+        }
+    })
+}
+
+/// The flags that open the pinned split, as `eval one` and `eval ab` take them.
+const GUARD_FLAGS: [&str; 3] = ["--split", "--split-file", "--manifest"];
+
+/// The guard of the runtime tools (design §2.1): the pinned split opened from `--split dev
+/// --split-file FILE --manifest FILE` (all three), and every `file` a dev track of it, by the
+/// path the split file spells. Nothing is read before this passes.
+fn dev_only(args: &[String], files: &[&str]) -> Result<()> {
+    let first = |name: &str| values(args, name).into_iter().next();
+    let pinned = guard::open(
+        first("--split").as_deref(),
+        first("--split-file").as_deref().map(Path::new),
+        first("--manifest").as_deref().map(Path::new),
+    )?;
+    check_files(&pinned, files)
+}
+
+/// Every file is a dev track of the split.
+fn check_files(pinned: &guard::Pinned, files: &[&str]) -> Result<()> {
+    pinned.check_rows(files.iter().copied(), false)
+}
+
+/// `eval one FILE [--set name=value]... --split dev --split-file FILE --manifest FILE`: one JSON
+/// line on stdout.
 pub fn one(args: &[String]) -> Result<()> {
-    let file = args
-        .iter()
-        .find(|a| !a.starts_with("--") && !a.contains('='))
-        .context("usage: eval one FILE [--set name=value]...")?;
+    let file = positional(args).context(
+        "usage: eval one FILE [--set name=value]... --split dev --split-file FILE --manifest FILE",
+    )?;
+    dev_only(args, &[file])?;
     let params = params_set::with_sets(&values(args, "--set"))?;
     let (cpu0, wall0) = (thread_cpu_seconds(), Instant::now());
     let chart = analyze_file_with(
@@ -89,9 +128,10 @@ pub fn one(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn run_arm(bin: &Path, file: &str) -> Result<Value> {
+fn run_arm(bin: &Path, file: &str, guard_args: &[String]) -> Result<Value> {
     let out = Command::new(bin)
         .args(["one", file])
+        .args(guard_args)
         .output()
         .with_context(|| bin.display().to_string())?;
     if !out.status.success() {
@@ -104,7 +144,8 @@ fn run_arm(bin: &Path, file: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
-/// `eval ab BIN_A BIN_B (--audio FILE)... [--rounds N] [--out FILE]`.
+/// `eval ab BIN_A BIN_B (--audio FILE)... [--rounds N] [--out FILE] --split dev --split-file FILE
+/// --manifest FILE`. The files must be dev tracks; the arms get the same flags.
 pub fn ab(args: &[String]) -> Result<()> {
     let bins: Vec<PathBuf> = args
         .iter()
@@ -112,12 +153,25 @@ pub fn ab(args: &[String]) -> Result<()> {
         .map(PathBuf::from)
         .collect();
     let [a, b] = bins.as_slice() else {
-        bail!("usage: eval ab BIN_A BIN_B (--audio FILE)... [--rounds N] [--out FILE]");
+        bail!(
+            "usage: eval ab BIN_A BIN_B (--audio FILE)... [--rounds N] [--out FILE] --split dev --split-file FILE --manifest FILE"
+        );
     };
     let audio = values(args, "--audio");
     if audio.is_empty() {
         bail!("give at least one --audio FILE");
     }
+    dev_only(args, &audio.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let guard_args: Vec<String> = GUARD_FLAGS
+        .iter()
+        .flat_map(|f| {
+            values(args, f)
+                .into_iter()
+                .next()
+                .map(|v| [f.to_string(), v])
+        })
+        .flatten()
+        .collect();
     let rounds: usize = values(args, "--rounds")
         .first()
         .map_or(Ok(2), |r| r.parse())?;
@@ -132,7 +186,7 @@ pub fn ab(args: &[String]) -> Result<()> {
             // A B, then B A, ...: which goes first alternates.
             let order = if r % 2 == 0 { [0, 1] } else { [1, 0] };
             for arm in order {
-                let v = run_arm(if arm == 0 { a } else { b }, file)?;
+                let v = run_arm(if arm == 0 { a } else { b }, file, &guard_args)?;
                 cpu[arm].push(v["cpu_seconds"].as_f64().unwrap_or(f64::NAN));
                 rss[arm].push(v["max_rss_mib"].as_f64().unwrap_or(f64::NAN));
                 duration = v["duration"].as_f64().unwrap_or(0.0);
@@ -165,4 +219,94 @@ pub fn ab(args: &[String]) -> Result<()> {
     }
     print!("{out}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_file_of_one_is_the_one_argument_that_is_no_flag_or_value() {
+        let a = args(&[
+            "--split",
+            "dev",
+            "x.wav",
+            "--set",
+            "a=1",
+            "--manifest",
+            "m.json",
+        ]);
+        assert_eq!(positional(&a).map(String::as_str), Some("x.wav"));
+        assert!(positional(&args(&["--split", "dev"])).is_none());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_dev_track_is_refused() {
+        let p = guard::Pinned::of_dev_tracks(&["/a.wav"]);
+        assert!(check_files(&p, &["/a.wav"]).is_ok());
+        assert!(check_files(&p, &["/b.wav"]).is_err());
+        assert!(check_files(&p, &["/a.wav", "/b.wav"]).is_err());
+    }
+
+    #[test]
+    fn one_and_ab_refuse_without_the_pinned_dev_split() {
+        // No flag at all, another split, a missing split file or manifest: each is refused before
+        // any audio is read (the file does not exist, and the error is not about it).
+        for list in [
+            vec!["/nonexistent/x.wav"],
+            vec![
+                "/nonexistent/x.wav",
+                "--split",
+                "test",
+                "--split-file",
+                "/s",
+                "--manifest",
+                "/m",
+            ],
+            vec![
+                "/nonexistent/x.wav",
+                "--split",
+                "all",
+                "--split-file",
+                "/s",
+                "--manifest",
+                "/m",
+            ],
+            vec!["/nonexistent/x.wav", "--split", "dev", "--manifest", "/m"],
+            vec!["/nonexistent/x.wav", "--split", "dev", "--split-file", "/s"],
+        ] {
+            let a = args(&list);
+            let e = one(&a).unwrap_err().to_string();
+            assert!(
+                e.contains("--split") || e.contains("--manifest") || e.contains("refused"),
+                "{list:?}: {e}"
+            );
+            let mut ab_args = args(&["/bin/true", "/bin/true", "--audio"]);
+            ab_args.extend(a);
+            let e = ab(&ab_args).unwrap_err().to_string();
+            assert!(!e.contains("failed on"), "{list:?}: {e}");
+        }
+        // Hash-checked files: neither is the frozen one.
+        let dir = std::env::temp_dir().join(format!("runtime-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (m, s) = (dir.join("manifest.json"), dir.join("split.json"));
+        std::fs::write(&m, "[]").unwrap();
+        std::fs::write(&s, r#"{"assignments": {"/a.wav": "dev"}}"#).unwrap();
+        let a = args(&[
+            "/a.wav",
+            "--split",
+            "dev",
+            "--split-file",
+            s.to_str().unwrap(),
+            "--manifest",
+            m.to_str().unwrap(),
+        ]);
+        let e = one(&a).unwrap_err().to_string();
+        assert!(e.contains("not the frozen manifest"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

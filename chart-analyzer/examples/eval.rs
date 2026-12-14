@@ -888,8 +888,9 @@ fn run_meta(a: &Args, params: &Params) -> Result<Value> {
 
 /// Whether a run with identity `new` may write into a folder whose `existing` identity is given
 /// (`None`: no `run_meta.json`) and that `has_rows`. A fresh run (not `resume`) starts the rows
-/// again and may take any folder; a resume must match, and a folder with rows and no identity is
-/// refused when the new run has a prior (nothing says its rows had none).
+/// again and may take any folder; a resume must match, the identity of the folder must be the
+/// pinned one (`guard::check_identity`), and a folder with rows and no identity is refused (nothing
+/// says what split, manifest or prior its rows were made with).
 fn reconcile_meta(
     existing: Option<&Value>,
     new: &Value,
@@ -898,6 +899,10 @@ fn reconcile_meta(
 ) -> Result<()> {
     if !resume {
         return Ok(());
+    }
+    if let Some(old) = existing {
+        guard::check_identity(Some(old), true)
+            .context("--resume into a folder of another identity")?;
     }
     match existing {
         Some(old) if old == new => Ok(()),
@@ -916,13 +921,20 @@ fn reconcile_meta(
                 new
             )
         }
-        None if has_rows && new["prior_mode"] != "none" => {
+        None if has_rows => {
             bail!(
-                "--resume into a folder with rows and no run_meta.json, with --priors: its rows may have been made with no prior"
+                "--resume into a folder with rows and no run_meta.json: nothing says which split, manifest or prior its rows were made with"
             )
         }
         None => Ok(()),
     }
+}
+
+/// The rows a `--resume` keeps must be dev tracks of the pinned split, each once.
+fn check_resumed_rows(pinned: &guard::Pinned, rows: &[Value]) -> Result<()> {
+    pinned
+        .check_rows(rows.iter().map(|r| str_field(r, "audio")), false)
+        .context("--resume: the rows already in the folder are not a dev run")
 }
 
 fn write_run_meta(a: &Args, params: &Params, out: &Path) -> Result<()> {
@@ -1159,6 +1171,9 @@ fn run_once(
     let mut rows = vec![];
     if a.resume && jsonl_path.exists() {
         rows = read_rows(&jsonl_path)?;
+        if let Some(pinned) = &a.pinned {
+            check_resumed_rows(pinned, &rows)?;
+        }
         let done: HashSet<String> = rows
             .iter()
             .map(|r| str_field(r, "audio").to_string())
@@ -1509,7 +1524,7 @@ mod tests {
 
     #[test]
     fn a_resume_must_match_the_folders_identity() {
-        let meta = |mode: &str, sha: Option<&str>| json!({"prior_mode": mode, "priors_sha256": sha, "config_hash": "a"});
+        let meta = |mode: &str, sha: Option<&str>| json!({"prior_mode": mode, "priors_sha256": sha, "config_hash": "a", "split": "dev", "split_sha256": guard::SPLIT_SHA256, "manifest_sha256": guard::MANIFEST_SHA256});
         let none = meta("none", None);
         let some = meta("priors", Some("abc"));
         // A fresh run takes any folder; a resume of the same run is fine.
@@ -1528,10 +1543,48 @@ mod tests {
         let mut other = none.clone();
         other["config_hash"] = json!("b");
         assert!(reconcile_meta(Some(&none), &other, true, true).is_err());
-        // A folder that has rows and no identity is refused for a priors run only.
+        // A folder that has rows and no identity is refused, with a prior or without.
         assert!(reconcile_meta(None, &some, true, true).is_err());
         assert!(reconcile_meta(None, &some, true, false).is_ok());
-        assert!(reconcile_meta(None, &none, true, true).is_ok());
+        assert!(reconcile_meta(None, &none, true, true).is_err());
+        assert!(reconcile_meta(None, &none, true, false).is_ok());
+    }
+
+    #[test]
+    fn a_resume_refuses_a_folder_of_another_split_or_manifest() {
+        let ok = json!({"prior_mode": "none", "priors_sha256": null, "config_hash": "a", "split": "dev", "split_sha256": guard::SPLIT_SHA256, "manifest_sha256": guard::MANIFEST_SHA256});
+        assert!(reconcile_meta(Some(&ok), &ok, true, true).is_ok());
+        // The folder and this run agree, and neither is the pinned identity.
+        for (key, value) in [
+            ("split_sha256", json!("0")),
+            ("manifest_sha256", json!("0")),
+            ("split", json!("test")),
+            ("split_sha256", Value::Null),
+        ] {
+            let mut other = ok.clone();
+            other[key] = value;
+            let e = reconcile_meta(Some(&other), &other, true, true)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("another identity"), "{key}: {e}");
+        }
+        // A fresh run starts the rows again and may take any folder.
+        let mut other = ok.clone();
+        other["split_sha256"] = json!("0");
+        assert!(reconcile_meta(Some(&other), &ok, false, true).is_ok());
+    }
+
+    #[test]
+    fn a_resume_keeps_only_dev_rows_each_once() {
+        let pinned = guard::Pinned::of_dev_tracks(&["a.wav", "b.wav"]);
+        let row = |audio: &str| json!({"audio": audio, "split": "dev"});
+        assert!(check_resumed_rows(&pinned, &[row("a.wav"), row("b.wav")]).is_ok());
+        assert!(check_resumed_rows(&pinned, &[]).is_ok());
+        // Two rows of a track, and a track that is not in the split.
+        let e = check_resumed_rows(&pinned, &[row("a.wav"), row("a.wav")]);
+        assert!(format!("{:#}", e.unwrap_err()).contains("two rows"));
+        let e = check_resumed_rows(&pinned, &[row("a.wav"), row("z.wav")]);
+        assert!(format!("{:#}", e.unwrap_err()).contains("not in the pinned split"));
     }
 
     #[test]
