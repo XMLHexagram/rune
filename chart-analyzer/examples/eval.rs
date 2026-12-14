@@ -146,6 +146,109 @@ fn opt(v: Option<f64>) -> Value {
 /// `meter_ece_bins` (the meter confidence read as P(the Ballroom style's meter)).
 static AUX: AtomicBool = AtomicBool::new(false);
 
+/// `--beat-features DIR` (Phase 5c, G10): for each beat-annotated track, write `DIR/<hash>.json` with the
+/// beats the analysis found, the four z-scored beat features that `back::meter_and_downbeats` scores
+/// the downbeat phase with (harmony change, kick, snare, loudness rise) and, per beat, whether a truth
+/// downbeat lies within [`BEAT_WINDOW`]: the table `downbeat_weights` is fitted on.
+static BEAT_FEATURES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The tolerance of a beat to a truth downbeat (the beat F window of `metrics`: 70 ms).
+const BEAT_WINDOW: f64 = 0.07;
+
+/// The table of [`BEAT_FEATURES`] for one track: the features are those of `back::meter_and_downbeats`,
+/// computed again from the same `Rhythm` (the fit checks them by reproducing the chart's meter).
+fn dump_beat_features(
+    front: &Front,
+    params: &Params,
+    t: &Track,
+    dir: &Path,
+    name: &str,
+) -> Result<()> {
+    use chart_analyzer::np::{mean, searchsorted, std};
+    let truth = match &t.truth {
+        Truth::BeatsFile(p) => read_beats_file(p)?,
+        _ => return Ok(()),
+    };
+    let (_, nf, nc) = back::cut(front, None);
+    let r = back::rhythm(front, nf, nc, params);
+    let beats = &r.beats_t;
+    if beats.len() <= params.meter_min_beats {
+        return Ok(());
+    }
+    let ctimes = &r.ctimes;
+    let bi: Vec<usize> = beats
+        .iter()
+        .map(|&t| searchsorted(ctimes, t).min(ctimes.len() - 1))
+        .collect();
+    let chroma = &front.chroma[..nc];
+    let mut bchroma: Vec<[f64; 12]> = Vec::with_capacity(bi.len());
+    for (i, &a) in bi.iter().enumerate() {
+        let c = bi.get(i + 1).copied().unwrap_or(ctimes.len());
+        let frames = &chroma[a..c.max(a + 1)];
+        let mut v = [0.0; 12];
+        for fr in frames {
+            v.iter_mut().zip(fr).for_each(|(x, y)| *x += y);
+        }
+        v.iter_mut().for_each(|x| *x /= frames.len() as f64);
+        let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt() + chart_analyzer::front::EPS;
+        bchroma.push(v.map(|x| x / norm));
+    }
+    let n = bi.len();
+    let change: Vec<f64> = (0..n)
+        .map(|i| {
+            if i == 0 {
+                0.0
+            } else {
+                1.0 - bchroma[i]
+                    .iter()
+                    .zip(&bchroma[i - 1])
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>()
+            }
+        })
+        .collect();
+    let fi: Vec<usize> = beats
+        .iter()
+        .map(|&t| (t * chart_analyzer::front::FPS) as usize)
+        .collect();
+    let kick = chart_analyzer::tempo::near_max(&r.odfs.low, &fi, params.near_frames);
+    let snare = chart_analyzer::tempo::near_max(&r.odfs.mid, &fi, params.near_frames);
+    let bl: Vec<f64> = bi.iter().map(|&i| r.loud01[i]).collect();
+    let rise: Vec<f64> = (0..n)
+        .map(|i| {
+            if i == 0 {
+                0.0
+            } else {
+                (bl[i] - bl[i - 1]).max(0.0)
+            }
+        })
+        .collect();
+    let z = |c: &Vec<f64>| -> Vec<f64> {
+        let (m, s) = (mean(c), std(c) + chart_analyzer::front::EPS);
+        c.iter().map(|v| (v - m) / s).collect()
+    };
+    let feats: Vec<Vec<f64>> = [change, kick, snare, rise].iter().map(z).collect();
+    let y: Vec<f64> = beats
+        .iter()
+        .map(|&b| {
+            f64::from(
+                truth
+                    .downbeats
+                    .iter()
+                    .any(|&d| (d - b).abs() <= BEAT_WINDOW),
+            )
+        })
+        .collect();
+    fs::write(
+        dir.join(format!("{name}.json")),
+        serde_json::to_vec(
+            &json!({"audio": t.audio.display().to_string(), "t": beats, "f": feats, "y": y,
+            "meter": r.meter.beats_per_bar, "n_truth_downbeats": truth.downbeats.len()}),
+        )?,
+    )?;
+    Ok(())
+}
+
 /// The beat F that makes a forced grid "usable" (design 5.2, G9).
 const USABLE_GRID_F: f64 = 0.5;
 
@@ -357,6 +460,9 @@ fn chart_through_cache(
         let (chart, diag) = back::back_with_diag(&front, None, params);
         if measure {
             record_measure(row, &diag, params);
+        }
+        if let Some(dir) = BEAT_FEATURES.get() {
+            dump_beat_features(&front, params, t, dir, &name)?;
         }
         if AUX.load(Ordering::Relaxed) {
             if let Some(o) = &diag.octave {
@@ -1101,6 +1207,11 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--charts-in-run" => a.charts_in_run = true,
             "--drum-measure" => a.drum_measure = true,
             "--aux" => AUX.store(true, Ordering::Relaxed),
+            "--beat-features" => {
+                let dir: PathBuf = val("a directory")?.into();
+                fs::create_dir_all(&dir)?;
+                BEAT_FEATURES.set(dir).ok();
+            }
             "--check-bundle" => a.check_bundle = true,
             "--priors" => a.priors = Some(val("a file")?.into()),
             "--split-file" => a.split_file = Some(val("a file")?.into()),
