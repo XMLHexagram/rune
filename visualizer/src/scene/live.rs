@@ -240,12 +240,7 @@ mod tests {
             assert_eq!((r.bpm, r.beat, r.confidence), (0.0, 0.0, 0.0), "frame {i}");
             assert_eq!(
                 (r.kick, r.snare, r.hat, r.energy),
-                (
-                    got.raw.kick,
-                    got.raw.snare,
-                    got.raw.hat,
-                    got.raw.energy
-                ),
+                (got.raw.kick, got.raw.snare, got.raw.hat, got.raw.energy),
                 "frame {i}"
             );
             // The music values read the masked rhythm.

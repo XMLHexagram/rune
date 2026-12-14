@@ -1,8 +1,11 @@
 //! Offline Semantic Tone 285-D extraction for the prior evaluation (viz-arch phase 3b).
 //!
 //! ```text
-//! dump_semantic_tone --mode extract --manifest M --split-file S --split dev|test --model W --out RAW
+//! dump_semantic_tone --mode extract --manifest M --split-file S --split dev --model W --out RAW
 //!     [--priors-out PRIORS] [--threads N] [--limit N]
+//! dump_semantic_tone --mode features --manifest M --split-file S --split dev --out FEATURES
+//!     [--threads N] [--limit N]
+//! dump_semantic_tone --mode features-diff --a FEATURES --b FEATURES
 //! dump_semantic_tone --mode priors --raw RAW --priors-out PRIORS
 //! dump_semantic_tone --mode quant  --manifest M --split-file S --split dev --model W --out OUT --sample N
 //! dump_semantic_tone --mode bench  --bench pure|tier1|tier2 --raw RAW --sample N [--model W]
@@ -21,6 +24,14 @@
 //! `resolve_semantic_prior` plus `analyze_file_with_prior` against the pure analysis, the two
 //! interleaved per track; it exits non-zero when Tier 1 costs more than 2 %.
 //!
+//! `features` (Phase 5a, design §6.4) writes, for each dev track in the order of the audio path, the
+//! SHA-256 of its 285-D `f32` vector (little-endian bytes), the one the model reads: what the
+//! scan makes from `analysis::analyze_audio` and `compat_v1` over `decode`. It needs no model.
+//! Beside the vector it hashes the decoded 22050 Hz PCM and the 61 values, so a difference says
+//! where it came from. `features-diff` says whether two such files are equal for every track
+//! (`864/864`), and exits non-zero when not. Every mode that reads tracks takes `--split dev`, the
+//! pinned `--split-file` and the frozen `--manifest` (`support/guard.rs`, design §2.1).
+//!
 //! The raw lines are read as strictly as the database path reads a row (`semantic_prior_from_json`):
 //! `probs` and `tones` must be JSON objects of numbers (`{}` is a valid empty map; a missing field, a
 //! `null` or a non-number value is a rejected row, as it is online). A resumed `extract` checks the
@@ -29,6 +40,10 @@
 //!
 //! The tracks are the assignments of `split.json` with the given split; the manifest names the
 //! dataset of the ones it knows (the prototype corpus is not in it).
+
+#[path = "../../chart-analyzer/examples/support/guard.rs"]
+#[allow(dead_code)]
+mod guard;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -76,6 +91,8 @@ struct Args {
     sample: Option<usize>,
     reps: usize,
     bench: String,
+    a: Option<PathBuf>,
+    b: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -102,6 +119,8 @@ fn parse_args() -> Result<Args> {
             "--sample" => a.sample = Some(val()?.parse()?),
             "--reps" => a.reps = val()?.parse()?,
             "--bench" => a.bench = val()?,
+            "--a" => a.a = Some(val()?.into()),
+            "--b" => a.b = Some(val()?.into()),
             other => bail!("unknown flag {other}"),
         }
     }
@@ -115,6 +134,8 @@ struct Track {
 
 /// The tracks of `split` in `split.json`, sorted by path, with the dataset the manifest gives.
 fn load_tracks(manifest: &Path, split_file: &Path, split: &str) -> Result<Vec<Track>> {
+    // Only the pinned dev split, from the frozen manifest and split file (`guard.rs`).
+    guard::open(Some(split), Some(split_file), Some(manifest))?;
     let m: Vec<Value> = serde_json::from_slice(&fs::read(manifest)?)?;
     let dataset: HashMap<String, String> = m
         .iter()
@@ -163,6 +184,21 @@ fn lines(path: &Path) -> Result<Vec<Value>> {
         .filter(|l| !l.trim().is_empty())
         .map(|l| Ok(serde_json::from_str(l)?))
         .collect()
+}
+
+/// A raw file may only hold dev tracks, each once: a line of another split, or with none, is refused.
+fn check_raw_is_dev(rows: &[Value]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for r in rows {
+        let audio = r["audio"].as_str().context("a line has no audio")?;
+        if r["split"].as_str() != Some("dev") {
+            bail!("{audio} is of split {}, not dev", r["split"]);
+        }
+        if !seen.insert(audio) {
+            bail!("{audio} is there twice");
+        }
+    }
+    Ok(())
 }
 
 /// A field of a raw line as a map of numbers, as strictly as the row of the database is read
@@ -219,6 +255,149 @@ fn extract_one(
         "second_pass_ms": second_ms,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1e3,
     }))
+}
+
+/// The SHA-256 of `f32` values as little-endian bytes, in hex.
+fn sha256_f32(values: &[f32]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for v in values {
+        h.update(v.to_le_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// One dev track's 285-D vector, hashed: `analysis::analyze_audio` for the 61 values, then
+/// `decode` into the 22050 Hz PCM and `compat_v1` over it, as `decode_and_predict_285` does, up to
+/// the vector (no model).
+fn features_one(fsio: &FsIo, t: &Track) -> Result<Value> {
+    let raw = analyze_audio(fsio, &t.audio, 1024, 512, None)?.context("analyze_audio None")?;
+    let rune_61 = to_rune_61(&normalize_analysis_result(&raw));
+    let cancel = AtomicBool::new(false);
+    let mut extractor = compat_v1::Extractor::new();
+    let mut pcm_22k: Vec<f32> = Vec::new();
+    decode::decode_with(fsio, Path::new(&t.audio), &cancel, &mut |s| {
+        pcm_22k.extend_from_slice(s);
+        extractor.push(s);
+    })?;
+    let extract = extractor.finish();
+    let out = assemble_285_from_extract(&rune_61, &pcm_22k, &extract);
+    anyhow::ensure!(is_finite_285(&out.vector), "non-finite 285-D vector");
+    Ok(json!({
+        "audio": t.audio,
+        "dataset": t.dataset,
+        "features_len": out.vector.len(),
+        "features_sha256": sha256_f32(&out.vector),
+        "pcm_samples": pcm_22k.len(),
+        "pcm_sha256": sha256_f32(&pcm_22k),
+        "rune_61_sha256": sha256_f32(&rune_61),
+    }))
+}
+
+fn features(a: &Args) -> Result<()> {
+    let (manifest, split_file, split, out) = (
+        a.manifest.as_deref().context("--manifest")?,
+        a.split_file.as_deref().context("--split-file")?,
+        a.split.as_deref().context("--split dev")?,
+        a.out.as_deref().context("--out")?,
+    );
+    let mut tracks = load_tracks(manifest, split_file, split)?;
+    let whole = a.limit.is_none();
+    if let Some(n) = a.limit {
+        tracks.truncate(n);
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(a.threads.max(1))
+        .build()?;
+    let counter = AtomicUsize::new(0);
+    let total = tracks.len();
+    let rows: Vec<Result<Value>> = pool.install(|| {
+        tracks
+            .par_iter()
+            .map(|t| {
+                let row =
+                    features_one(&FsIo::new(), t).with_context(|| format!("{}: features", t.audio));
+                let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+                if n.is_multiple_of(25) {
+                    eprintln!("{n}/{total}");
+                }
+                row
+            })
+            .collect()
+    });
+    let rows: Vec<Value> = rows.into_iter().collect::<Result<_>>()?;
+    let pinned = guard::open(Some(split), Some(split_file), Some(manifest))?;
+    pinned.check_rows(rows.iter().filter_map(|r| r["audio"].as_str()), whole)?;
+    let mut w = BufWriter::new(File::create(out)?);
+    // The first line is the identity of the file; the rows follow in the order of the audio path
+    // (the order of `load_tracks`), one line each.
+    writeln!(w, "{}", json!({"identity": pinned.identity()}))?;
+    for r in &rows {
+        writeln!(w, "{r}")?;
+    }
+    w.flush()?;
+    eprintln!("{} tracks hashed in {}", rows.len(), out.display());
+    Ok(())
+}
+
+/// The `(identity, rows by audio)` of a `features` file; refuses another split or manifest, a
+/// track twice, and a track that is not a dev one is caught by `features` itself.
+fn read_features(path: &Path) -> Result<BTreeMap<String, Value>> {
+    let all = lines(path)?;
+    let (head, rows) = all.split_first().context("an empty features file")?;
+    guard::check_identity(head.get("identity"), true)
+        .with_context(|| path.display().to_string())?;
+    let mut by_audio = BTreeMap::new();
+    for r in rows {
+        let audio = r["audio"]
+            .as_str()
+            .context("a row has no audio")?
+            .to_owned();
+        if by_audio.insert(audio.clone(), r.clone()).is_some() {
+            bail!("{}: {audio} is there twice", path.display());
+        }
+    }
+    Ok(by_audio)
+}
+
+/// Whether two `features` files are equal for every track: the verdict line, and an error if not.
+fn features_diff(a: &Path, b: &Path) -> Result<String> {
+    let (x, y) = (read_features(a)?, read_features(b)?);
+    if x.keys().ne(y.keys()) {
+        bail!(
+            "the files have different tracks: {} and {}",
+            x.len(),
+            y.len()
+        );
+    }
+    let mut differ: Vec<String> = vec![];
+    for (audio, r) in &x {
+        if r != &y[audio] {
+            differ.push(format!(
+                "{audio}: features {}, pcm {}, rune_61 {}",
+                r["features_sha256"] == y[audio]["features_sha256"],
+                r["pcm_sha256"] == y[audio]["pcm_sha256"],
+                r["rune_61_sha256"] == y[audio]["rune_61_sha256"]
+            ));
+        }
+    }
+    if !differ.is_empty() {
+        bail!(
+            "FEATURES DIFFER: {}/{} tracks equal; first differences: {}",
+            x.len() - differ.len(),
+            x.len(),
+            differ
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+    Ok(format!(
+        "FEATURES EQUAL: {n}/{n} tracks, 285-D vector, decoded PCM and 61 values bit for bit",
+        n = x.len()
+    ))
 }
 
 fn extract(a: &Args) -> Result<()> {
@@ -334,7 +513,9 @@ fn extract(a: &Args) -> Result<()> {
 
 fn write_priors(raw: &Path, out: &Path) -> Result<()> {
     let mut rows: BTreeMap<String, String> = BTreeMap::new();
-    for r in lines(raw)? {
+    let raw_lines = lines(raw)?;
+    check_raw_is_dev(&raw_lines).with_context(|| raw.display().to_string())?;
+    for r in raw_lines {
         let audio = r["audio"].as_str().context("audio")?.to_owned();
         let prior =
             row_prior(&r).with_context(|| format!("{audio}: the database would reject it"))?;
@@ -659,6 +840,7 @@ fn bench_e2e_tier1(a: &Args, raw: &[Value]) -> Result<()> {
 
 fn bench(a: &Args) -> Result<()> {
     let raw = lines(a.raw.as_deref().context("--raw")?)?;
+    check_raw_is_dev(&raw)?;
     let raw = sample(raw, a.sample.unwrap_or(0));
     if a.bench == "e2e-tier1" {
         return bench_e2e_tier1(a, &raw);
@@ -725,13 +907,63 @@ fn main() -> Result<()> {
         ),
         "quant" => quant(&a),
         "bench" => bench(&a),
-        other => bail!("--mode extract|priors|quant|bench, not {other:?}"),
+        "features" => features(&a),
+        "features-diff" => {
+            let verdict = features_diff(
+                a.a.as_deref().context("--a")?,
+                a.b.as_deref().context("--b")?,
+            )?;
+            println!("{verdict}");
+            Ok(())
+        }
+        other => bail!("--mode extract|priors|quant|bench|features|features-diff, not {other:?}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_features_files_are_equal_only_when_every_hash_is() {
+        let dir = std::env::temp_dir().join(format!("features-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let identity = json!({"identity": {"split": "dev", "split_sha256": guard::SPLIT_SHA256,
+            "manifest_sha256": guard::MANIFEST_SHA256}});
+        let row = |audio: &str, f: &str| json!({"audio": audio, "features_sha256": f, "pcm_sha256": "p", "rune_61_sha256": "r"});
+        let write = |name: &str, head: &Value, rows: &[Value]| {
+            let path = dir.join(name);
+            let mut text = format!("{head}\n");
+            for r in rows {
+                text += &format!("{r}\n");
+            }
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let rows = [row("a", "1"), row("b", "2")];
+        let a = write("a", &identity, &rows);
+        let same = write("same", &identity, &rows);
+        assert!(features_diff(&a, &same).unwrap().contains("2/2"));
+        let changed = write("changed", &identity, &[row("a", "1"), row("b", "3")]);
+        assert!(
+            features_diff(&a, &changed)
+                .unwrap_err()
+                .to_string()
+                .contains("1/2")
+        );
+        let fewer = write("fewer", &identity, &rows[..1]);
+        assert!(features_diff(&a, &fewer).is_err());
+        let twice = write("twice", &identity, &[row("a", "1"), row("a", "1")]);
+        assert!(features_diff(&twice, &twice).is_err());
+        // A file of another split or manifest, or with no identity, is refused.
+        let other = json!({"identity": {"split": "dev", "split_sha256": "0",
+            "manifest_sha256": guard::MANIFEST_SHA256}});
+        assert!(features_diff(&write("other", &other, &rows), &a).is_err());
+        assert!(features_diff(&write("none", &json!({}), &rows), &a).is_err());
+        assert_eq!(sha256_f32(&[]), sha256_f32(&[]));
+        assert_ne!(sha256_f32(&[0.0]), sha256_f32(&[-0.0]));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn pv(v: f64) -> Option<PriorValue> {
         Some(PriorValue {
@@ -818,8 +1050,8 @@ mod tests {
     fn priors_mode_fails_on_a_line_the_database_would_reject() {
         let dir = tmp("priors");
         let raw = dir.join("raw.jsonl");
-        let ok = json!({"audio": "a.wav", "probs": {"instrument:piano": 0.9}, "tones": {"acousticness": 0.5}});
-        let bad = json!({"audio": "b.wav", "probs": {"instrument:piano": null}, "tones": {"acousticness": 0.5}});
+        let ok = json!({"audio": "a.wav", "split": "dev", "probs": {"instrument:piano": 0.9}, "tones": {"acousticness": 0.5}});
+        let bad = json!({"audio": "b.wav", "split": "dev", "probs": {"instrument:piano": null}, "tones": {"acousticness": 0.5}});
         fs::write(&raw, format!("{ok}\n{bad}\n")).unwrap();
         let err = write_priors(&raw, &dir.join("p.jsonl")).unwrap_err();
         assert!(format!("{err:#}").contains("b.wav"), "{err:#}");

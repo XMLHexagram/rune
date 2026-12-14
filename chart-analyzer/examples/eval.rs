@@ -1,10 +1,9 @@
 //! `eval`: runs the analyzer over a manifest (and the prototype corpus) and scores every track.
 //!
 //! ```text
-//! eval --out DIR [--manifest FILE] [--corpus DIR] [--dataset D]... [--cell C]...
-//!      [--subset dev|test|all] [--workers N] [--limit N] [--resume] [--dump-charts DIR]
-//!      [--dump-diagnostics DIR] [--check-bundle]
-//!      [--priors FILE] [--split-file FILE | --allow-unpinned-split]
+//! eval --out DIR --split dev --split-file FILE --manifest FILE [--corpus DIR] [--dataset D]...
+//!      [--cell C]... [--workers N] [--limit N] [--resume] [--dump-charts DIR]
+//!      [--dump-bundles DIR] [--dump-diagnostics DIR] [--check-bundle] [--priors FILE]
 //! eval --out DIR --from-jsonl FILE        # only the summary, from an earlier tracks.jsonl
 //! eval --make-split FILE [--manifest FILE] [--corpus DIR]
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
@@ -50,6 +49,15 @@
 //! events). It analyses a second time with `analyze_file_diag`, and a chart that is not
 //! byte-identical to the normal one is an error of that track. `diag_report` reads them.
 //!
+//! A run takes `--split dev`, the pinned `--split-file` and the frozen `--manifest`, all three
+//! (`support/guard.rs`, design §2.1): another split, a file whose SHA-256 is not the frozen one, a
+//! track twice, or a resume into a folder made with other files is an error. The hashes go into
+//! `run_meta.json`.
+//!
+//! `--dump-bundles DIR` writes each track's `AnalysisBundle` as `DIR/<hash>.json` with
+//! `analysis_seconds` set to 0 (a second analysis, through `analyze_file_bundle_with_prior`);
+//! every row has `bundle_fnv`. With `--dump-charts` it is what `eval compare --strict` compares.
+//!
 //! `--dump-charts DIR` also writes each chart as `DIR/<hash>.json` (the hash is that of
 //! `library_diff`: FNV-1a 64 of the audio path, in hex) with `analysis_seconds` set to 0, so that
 //! two runs of the same analyzer give the same bytes; every row has `chart_fnv`, the FNV-1a 64 of
@@ -70,6 +78,9 @@ mod compare;
 mod data;
 #[path = "support/front_cache.rs"]
 mod front_cache;
+#[path = "support/guard.rs"]
+#[allow(dead_code)]
+mod guard;
 #[path = "support/metrics.rs"]
 mod metrics;
 #[path = "support/params_set.rs"]
@@ -445,6 +456,24 @@ fn run_track(
         if let Some(dir) = dump.charts {
             fs::write(dir.join(format!("{name}.json")), &bytes)?;
         }
+        if let Some(dir) = dump.bundles {
+            // The bundle of the file, as the player's own entry point makes it, without its
+            // timing. Its `to_chart()` is the chart above but for `analysis_seconds`.
+            let mut bundle = chart_analyzer::analyze_file_bundle_with_prior(
+                fsio,
+                &t.audio,
+                &AtomicBool::new(false),
+                prior,
+                params,
+            )?;
+            bundle.analysis_seconds = 0.0;
+            let bytes = serde_json::to_vec(&bundle)?;
+            row.insert(
+                "bundle_fnv".into(),
+                json!(format!("{:016x}", metrics::fnv1a(&bytes))),
+            );
+            fs::write(dir.join(format!("{name}.json")), &bytes)?;
+        }
         if let Some(dir) = dump.diagnostics {
             // The diagnostics' own analysis: its chart must be the normal one, byte for byte.
             let (mut again, diag) =
@@ -479,6 +508,7 @@ fn run_track(
 #[derive(Clone, Copy)]
 struct Dumps<'a> {
     charts: Option<&'a Path>,
+    bundles: Option<&'a Path>,
     diagnostics: Option<&'a Path>,
 }
 
@@ -840,6 +870,9 @@ fn run_meta(a: &Args, params: &Params) -> Result<Value> {
         "prior_mode": if a.priors.is_some() { "priors" } else { "none" },
         "priors_sha256": priors_sha,
         "split_file": a.split_file.as_ref().map(|p| p.display().to_string()),
+        "split": a.split,
+        "split_sha256": a.pinned.as_ref().map(|_| guard::SPLIT_SHA256),
+        "manifest_sha256": a.pinned.as_ref().map(|_| guard::MANIFEST_SHA256),
         "subset": a.subset,
         "datasets": a.datasets,
         "cells": a.cells,
@@ -950,6 +983,12 @@ struct Args {
     split_file: Option<PathBuf>,
     /// `--allow-unpinned-split`: a priors run without `--split-file`.
     allow_unpinned: bool,
+    /// `--split dev`: the only split a run may read.
+    split: Option<String>,
+    /// `--dump-bundles DIR`: each track's bundle, with its timing zeroed.
+    dump_bundles: Option<PathBuf>,
+    /// The pinned split, once opened (every run of the analysis opens it).
+    pinned: Option<guard::Pinned>,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -986,6 +1025,8 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--priors" => a.priors = Some(val("a file")?.into()),
             "--split-file" => a.split_file = Some(val("a file")?.into()),
             "--allow-unpinned-split" => a.allow_unpinned = true,
+            "--split" => a.split = Some(val("dev")?),
+            "--dump-bundles" => a.dump_bundles = Some(val("a directory")?.into()),
             other => bail!("unknown argument {other}; see the top of eval.rs"),
         }
     }
@@ -1078,7 +1119,10 @@ fn run_once(
     } else {
         dump
     };
-    for d in [dump.charts, dump.diagnostics].into_iter().flatten() {
+    for d in [dump.charts, dump.bundles, dump.diagnostics]
+        .into_iter()
+        .flatten()
+    {
         fs::create_dir_all(d)?;
     }
     let mut tracks: Vec<Track> = tracks
@@ -1094,6 +1138,16 @@ fn run_once(
         .collect();
     if let Some(n) = a.limit {
         tracks.truncate(n);
+    }
+    // The rows to be made: dev tracks of the pinned split, each once; a run with no filter covers
+    // the whole of dev.
+    if let Some(pinned) = &a.pinned {
+        let whole = a.datasets.is_empty()
+            && a.cells.is_empty()
+            && a.limit.is_none()
+            && !a.resume
+            && a.corpus.is_some();
+        pinned.check_rows(tracks.iter().filter_map(|t| t.audio.to_str()), whole)?;
     }
     let jsonl_path = out.join("tracks.jsonl");
     let mut rows = vec![];
@@ -1212,7 +1266,7 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    let a = parse_args(&argv)?;
+    let mut a = parse_args(&argv)?;
     if let Some(jsonl) = &a.from_jsonl {
         let out = a.out.clone().context("--out is needed")?;
         fs::create_dir_all(&out)?;
@@ -1243,6 +1297,23 @@ fn main() -> Result<()> {
             Some(FrontCache::open(dir, &base)?)
         }
     };
+    // Every analysis run is on the pinned dev split and nothing else (`support/guard.rs`).
+    if a.make_split.is_none() {
+        a.pinned = Some(guard::open(
+            a.split.as_deref(),
+            a.split_file.as_deref(),
+            a.manifest.as_deref(),
+        )?);
+        match a.subset.as_deref() {
+            None | Some("dev") => a.subset = Some("dev".into()),
+            Some(other) => bail!("--subset {other} is refused: a run reads dev only"),
+        }
+        if a.dump_bundles.is_some() && (a.front_cache.is_some() || a.synthetic.is_some()) {
+            bail!("--dump-bundles does not go with --front-cache or --synthetic");
+        }
+    } else if a.split.is_some() || a.dump_bundles.is_some() {
+        bail!("--make-split takes neither --split nor --dump-bundles");
+    }
     let (tracks, gtzan_lists) = load_tracks(&a)?;
     if a.priors.is_some() && (a.drum_measure || a.dump_diagnostics.is_some()) {
         bail!("--priors does not go with --drum-measure or --dump-diagnostics");
@@ -1283,6 +1354,7 @@ fn main() -> Result<()> {
             &out,
             Dumps {
                 charts: a.dump_charts.as_deref(),
+                bundles: a.dump_bundles.as_deref(),
                 diagnostics: a.dump_diagnostics.as_deref(),
             },
             cache.as_ref(),
@@ -1298,6 +1370,7 @@ fn main() -> Result<()> {
         }
         let folder = point_name(&point);
         let charts = a.dump_charts.as_ref().map(|d| d.join(&folder));
+        let bundles = a.dump_bundles.as_ref().map(|d| d.join(&folder));
         let diagnostics = a.dump_diagnostics.as_ref().map(|d| d.join(&folder));
         run_once(
             &a,
@@ -1307,6 +1380,7 @@ fn main() -> Result<()> {
             &out.join(&folder),
             Dumps {
                 charts: charts.as_deref(),
+                bundles: bundles.as_deref(),
                 diagnostics: diagnostics.as_deref(),
             },
             cache.as_ref(),

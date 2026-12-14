@@ -54,6 +54,10 @@
 //! - `--jsonl PATH`: one JSON object per track. `--md PATH`: the summary (default: standard
 //!   output).
 
+#[path = "../../chart-analyzer/examples/support/guard.rs"]
+#[allow(dead_code)]
+mod guard;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -389,7 +393,7 @@ fn loudness_at(loudness: &[f64], hop: f64, t: f64) -> f64 {
 }
 
 /// The series a run keeps of each track, for `compare`: the lab's columns of these names.
-const KEPT: [&str; 10] = [
+const KEPT: [&str; 13] = [
     "tempo",
     "beat_tempo",
     "locked",
@@ -400,6 +404,10 @@ const KEPT: [&str; 10] = [
     "build",
     "dynamics",
     "cues",
+    // The event columns of the signals (Phase 5a): what `--strict` also holds equal.
+    "hits",
+    "impacts",
+    "notes",
 ];
 
 /// A ramp of `build` ends within this many buckets (1/20 s each) of the bucket of a cue: one plan
@@ -990,6 +998,8 @@ struct Item {
     /// What the run's files are named by: the hash of the audio path in a track list, else the
     /// chart's file stem.
     key: String,
+    /// The audio path as the track list has it (empty for a chart given by path).
+    audio: String,
     name: String,
     chart: PathBuf,
     cell: String,
@@ -1048,6 +1058,7 @@ fn load_tracks(tracks: &Path, charts: &Path, manifest: Option<&Path>) -> Result<
         items.push(Item {
             name: stem(Path::new(audio)),
             chart: charts.join(format!("{key}.json")),
+            audio: audio.to_string(),
             key,
             cell: text("cell"),
             split: text("split"),
@@ -1068,8 +1079,13 @@ struct Options {
     tracks: Option<PathBuf>,
     chart_dir: Option<PathBuf>,
     manifest: Option<PathBuf>,
-    /// Only the tracks of this split (`dev` or `test`), when set.
+    /// The split of a track list: `dev`, the only one a run may read (`--split dev`).
     split: Option<String>,
+    /// The pinned split file (`--split-file`), with the frozen manifest (`--manifest`).
+    split_file: Option<PathBuf>,
+    /// The tests' stand-in for the pinned split.
+    #[cfg(test)]
+    test_pinned: Option<guard::Pinned>,
     /// How many seeds a plan is made with, from `setup.seed` up: the first gives the row, all of
     /// them the spread of the rates that depend on chance.
     seeds: u32,
@@ -1083,10 +1099,10 @@ struct Options {
 const USAGE: &str = "usage:
   plan_eval [--seed N] [--seeds K] [--scene NAME] [--effects default|more|always] [--workers N]
             [--cells FILE] [--truth-dir DIR] [--jsonl PATH] [--md PATH] CHART.json...
-  plan_eval --tracks tracks.jsonl --charts DIR [--manifest FILE] [--split dev|test] [--summary-only]
-            --out DIR [same options]
-  plan_eval compare BASE_DIR NEW_DIR --base-charts DIR --new-charts DIR [--split dev|test|excluded] [--md PATH]
-  plan_eval tolerances RUN_DIR [--split dev|test|excluded] [--md PATH]";
+  plan_eval --tracks tracks.jsonl --charts DIR --manifest FILE --split dev --split-file FILE
+            [--summary-only] --out DIR [same options]
+  plan_eval compare BASE_DIR NEW_DIR --base-charts DIR --new-charts DIR --split dev [--strict] [--md PATH]
+  plan_eval tolerances RUN_DIR --split dev [--md PATH]";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut options = Options {
@@ -1098,6 +1114,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
         chart_dir: None,
         manifest: None,
         split: None,
+        split_file: None,
+        #[cfg(test)]
+        test_pinned: None,
         seeds: 1,
         workers: 1,
         summary_only: false,
@@ -1135,6 +1154,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
                 let split = value("dev, test or excluded")?;
                 options.split = Some(check_split(split)?);
             }
+            "--split-file" => options.split_file = Some(value("a file")?.into()),
             "--summary-only" => options.summary_only = true,
             "--out" => options.out = Some(value("a directory")?.into()),
             "--jsonl" => options.jsonl = Some(value("a path")?.into()),
@@ -1333,11 +1353,27 @@ fn check_identities(
 
 fn run(options: &Options) -> Result<()> {
     let mut items: Vec<Item> = Vec::new();
+    let mut pinned = None;
     if let (Some(tracks), Some(charts)) = (&options.tracks, &options.chart_dir) {
+        // A track list is read on the pinned dev split only (`guard.rs`, design §2.1).
+        #[cfg(test)]
+        let stand_in = options.test_pinned.as_ref();
+        #[cfg(not(test))]
+        let stand_in: Option<&guard::Pinned> = None;
+        let open = match stand_in {
+            Some(p) => p.clone(),
+            None => guard::open(
+                options.split.as_deref(),
+                options.split_file.as_deref(),
+                options.manifest.as_deref(),
+            )?,
+        };
+        guard::check_identity(guard::meta_beside(tracks).as_ref(), false)
+            .with_context(|| format!("{}", tracks.display()))?;
         items = load_tracks(tracks, charts, options.manifest.as_deref())?;
-        if let Some(split) = &options.split {
-            items.retain(|i| &i.split == split);
-        }
+        items.retain(|i| i.split == "dev");
+        open.check_rows(items.iter().map(|i| i.audio.as_str()), false)?;
+        pinned = Some(open);
     }
     for path in &options.charts {
         let name = stem(path);
@@ -1348,6 +1384,7 @@ fn run(options: &Options) -> Result<()> {
         });
         items.push(Item {
             key: name.clone(),
+            audio: String::new(),
             truth: options.truth_dir.as_ref().map_or(TruthSource::None, |d| {
                 TruthSource::Json(d.join(format!("{name}.json")))
             }),
@@ -1360,7 +1397,12 @@ fn run(options: &Options) -> Result<()> {
             prior_mode: "none".to_string(),
         });
     }
-    let identity = run_identity(&items, options)?;
+    let mut identity = run_identity(&items, options)?;
+    if let (Some(pinned), Some(object)) = (&pinned, identity.as_object_mut()) {
+        if let Some(fields) = pinned.identity().as_object() {
+            object.extend(fields.clone());
+        }
+    }
     let series_dir = options.out.as_ref().map(|d| d.join("series"));
     if let Some(dir) = &series_dir {
         fs::create_dir_all(dir)?;
@@ -1497,6 +1539,10 @@ fn stats_command(args: impl IntoIterator<Item = String>) -> Result<()> {
             other => bail!("unknown option {other}"),
         }
     }
+    anyhow::ensure!(
+        split == "dev",
+        "stats reads --split dev only, not {split:?}"
+    );
     let field = field.context("stats needs --field (lra)")?;
     anyhow::ensure!(field == "lra", "stats reads --field lra, not {field:?}");
     let (tracks, charts) = (
@@ -2166,9 +2212,11 @@ fn compare_runs(
 fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     let (mut dirs, mut split, mut md) = (Vec::new(), None, None);
     let (mut base_charts, mut new_charts) = (None, None);
+    let mut strict = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--strict" => strict = true,
             "--split" => {
                 split = Some(check_split(
                     args.next().context("--split needs dev, test or excluded")?,
@@ -2192,9 +2240,19 @@ fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     let [base, new] = dirs.as_slice() else {
         bail!("{USAGE}")
     };
+    require_dev(split.as_deref())?;
+    // The two runs are of the pinned split and manifest (a strict comparison wants it recorded).
+    for dir in [base, new] {
+        guard::check_identity(load_identity(dir)?.as_ref(), strict)
+            .with_context(|| dir.display().to_string())?;
+    }
     let (Some(base_charts), Some(new_charts)) = (base_charts, new_charts) else {
         bail!("compare needs --base-charts and --new-charts: the grid beats decide the tempo gate")
     };
+    if strict {
+        let report = strict_compare(base, new)?;
+        println!("{report}");
+    }
     let result = compare_runs(base, new, split.as_deref(), (&base_charts, &new_charts))?;
     match md {
         Some(path) => fs::write(&path, &result.md).with_context(|| path.display().to_string())?,
@@ -2306,6 +2364,63 @@ fn tolerances_markdown(rows: &[Value]) -> String {
     md
 }
 
+/// `--split` of a command that reads runs: `dev`, and given (never defaulted).
+fn require_dev(split: Option<&str>) -> Result<()> {
+    match split {
+        Some("dev") => Ok(()),
+        Some(other) => bail!("--split {other} is refused: only dev may be read in this phase"),
+        None => bail!("--split dev is needed"),
+    }
+}
+
+/// `compare --strict`: the two runs are equal to the byte. The same tracks; every row of
+/// `plan.jsonl` is the same text (every number of it, so every column the row reports); every
+/// series file (all the columns kept in `KEPT`, with `hits`, `impacts` and `notes`) has the same
+/// bytes. The error names the first differences. Returns the line to print when they are equal.
+fn strict_compare(base: &Path, new: &Path) -> Result<String> {
+    let lines = |dir: &Path| -> Result<BTreeMap<String, String>> {
+        let path = dir.join("plan.jsonl");
+        let mut rows = BTreeMap::new();
+        for line in fs::read_to_string(&path)
+            .with_context(|| path.display().to_string())?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+        {
+            let row: Value = serde_json::from_str(line)?;
+            let key = row["key"].as_str().context("a row has no key")?.to_string();
+            anyhow::ensure!(
+                rows.insert(key.clone(), line.to_string()).is_none(),
+                "{} has the key {key} twice",
+                path.display()
+            );
+        }
+        Ok(rows)
+    };
+    let (b, n) = (lines(base)?, lines(new)?);
+    let mut diffs: Vec<String> = Vec::new();
+    for key in b.keys().chain(n.keys()).collect::<BTreeSet<_>>() {
+        match (b.get(key), n.get(key)) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(_), Some(_)) => diffs.push(format!("{key}: the rows differ")),
+            _ => diffs.push(format!("{key}: in one run only")),
+        }
+        let series = |dir: &Path| fs::read(dir.join("series").join(format!("{key}.bin"))).ok();
+        if series(base) != series(new) {
+            diffs.push(format!("{key}: the series files differ"));
+        }
+    }
+    anyhow::ensure!(
+        diffs.is_empty(),
+        "STRICT FAIL: {} differences, the first ones: {}",
+        diffs.len(),
+        diffs.iter().take(8).cloned().collect::<Vec<_>>().join("; ")
+    );
+    Ok(format!(
+        "STRICT PASS: {} tracks, every row and every series file equal to the byte",
+        b.len()
+    ))
+}
+
 fn tolerances_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     let (mut dirs, mut md, mut split) = (Vec::new(), None, None);
     let mut args = args.into_iter();
@@ -2324,6 +2439,7 @@ fn tolerances_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     let [dir] = dirs.as_slice() else {
         bail!("{USAGE}")
     };
+    require_dev(split.as_deref())?;
     let rows: Vec<Value> = load_run(dir)?
         .into_values()
         .filter(|r| {
@@ -2918,7 +3034,9 @@ mod tests {
         fs::write(&list, tracks).unwrap();
         let out = dir.join(out);
         let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let options = parse_args(args(&[
+        let mut options = parse_args(args(&[
+            "--split",
+            "dev",
             "--tracks",
             list.to_str().unwrap(),
             "--charts",
@@ -2932,8 +3050,51 @@ mod tests {
             "--summary-only",
         ]))
         .unwrap();
+        options.test_pinned = Some(guard::Pinned::of_dev_tracks(
+            &charts.iter().map(|c| c.0).collect::<Vec<_>>(),
+        ));
         run(&options).unwrap();
         out
+    }
+
+    #[test]
+    fn strict_compare_holds_a_run_to_the_byte_and_a_command_reads_dev_only() {
+        let dir = scratch("strict");
+        let charts = [("/a/steady.wav", synthetic(&SECTIONS, 100.0))];
+        let base = run_in(&dir, "base", &charts, "1");
+        // The kept series name the event columns of the signals.
+        let key = format!("{:016x}", fnv1a(b"/a/steady.wav"));
+        let kept = read_series(&base.join("series").join(format!("{key}.bin"))).unwrap();
+        for name in ["hits", "impacts", "notes"] {
+            assert!(kept.contains_key(name), "{name}");
+        }
+        // The same run again is equal to the byte.
+        let again = run_in(&dir, "again", &charts, "1");
+        assert!(
+            strict_compare(&base, &again)
+                .unwrap()
+                .starts_with("STRICT PASS")
+        );
+        // A run with another chart is not; neither is one byte of a series file.
+        let other = run_in(
+            &dir,
+            "other",
+            &[("/a/steady.wav", synthetic(&SECTIONS, 140.0))],
+            "1",
+        );
+        assert!(strict_compare(&base, &other).is_err());
+        let file = again.join("series").join(format!("{key}.bin"));
+        let mut bytes = fs::read(&file).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(&file, bytes).unwrap();
+        let e = strict_compare(&base, &again).unwrap_err().to_string();
+        assert!(e.contains("series files differ"), "{e}");
+        // The identity a run writes is the pinned one, never another split.
+        assert!(require_dev(Some("dev")).is_ok());
+        for split in [None, Some("test"), Some("excluded"), Some("all")] {
+            assert!(require_dev(split).is_err(), "{split:?}");
+        }
     }
 
     #[test]
@@ -3252,6 +3413,7 @@ mod tests {
         let options = parse_args(["a.json".to_string()]).unwrap();
         let item = |key: &str, mode: &str| Item {
             key: key.into(),
+            audio: String::new(),
             truth: TruthSource::None,
             name: key.into(),
             chart: PathBuf::from("a.json"),

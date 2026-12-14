@@ -5,7 +5,12 @@
 //! ```text
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset test|dev|all]
 //!                       [--out FILE] [--no-charts] [--pool]
+//! eval compare BASE NEW --strict [--base-charts DIR --new-charts DIR]
+//!                       [--base-bundles DIR --new-bundles DIR]
 //! ```
+//!
+//! `--strict` is the zero-diff gate of a refactor ([`strict`]): every row, `chart_fnv`,
+//! `bundle_fnv` and dump file equal to the byte, and no metric reading.
 //!
 //! `--pool` gates the small cells together with the cell they join ([`POOLED_CELLS`]: the stage P
 //! design R2-5); they are reported on their own and do not gate on their own.
@@ -919,6 +924,115 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
     Ok(Report { text: out, fails })
 }
 
+/// `eval compare --strict`: the two runs are the same analysis to the byte. Every row of BASE has
+/// the one row of NEW with the same audio and no other, none failed, every row is of the dev
+/// split, `chart_fnv` and `bundle_fnv` are equal, and, with the folders, the dump of each track
+/// (`<hash>.json`) is byte for byte the same. The run identity (`run_meta.json`) must match in
+/// the split and manifest hashes and the prior. Returns the report and whether nothing differs.
+pub fn strict(
+    base: &Path,
+    new: &Path,
+    folders: &[(&str, Option<PathBuf>, Option<PathBuf>)],
+) -> Result<(String, bool)> {
+    let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
+    let mut diffs: Vec<String> = vec![];
+    let by_audio = |rows: &[Value]| -> BTreeMap<String, Value> {
+        rows.iter()
+            .map(|r| (str_field(r, "audio").to_string(), r.clone()))
+            .collect()
+    };
+    let (mb, mn) = (by_audio(&rows_b), by_audio(&rows_n));
+    if mb.len() != rows_b.len() || mn.len() != rows_n.len() {
+        diffs.push("a track appears twice in a run".into());
+    }
+    for (name, rows) in [("BASE", &mb), ("NEW", &mn)] {
+        for (audio, r) in rows {
+            if r.get("error").is_some() {
+                diffs.push(format!("{name}: `{audio}` failed"));
+            }
+            if str_field(r, "split") != "dev" {
+                diffs.push(format!("{name}: `{audio}` is not of the dev split"));
+            }
+        }
+    }
+    for audio in mb.keys().filter(|a| !mn.contains_key(*a)) {
+        diffs.push(format!("missing in NEW: `{audio}`"));
+    }
+    for audio in mn.keys().filter(|a| !mb.contains_key(*a)) {
+        diffs.push(format!("extra in NEW: `{audio}`"));
+    }
+    let mut equal = 0usize;
+    for (audio, b) in &mb {
+        let Some(n) = mn.get(audio) else { continue };
+        let before = diffs.len();
+        for key in ["chart_fnv", "bundle_fnv"] {
+            if b.get(key) != n.get(key) {
+                diffs.push(format!(
+                    "`{audio}`: {key} {} vs {}",
+                    b.get(key).unwrap_or(&Value::Null),
+                    n.get(key).unwrap_or(&Value::Null)
+                ));
+            }
+        }
+        let hash = super::hash_of(audio);
+        for (what, base_dir, new_dir) in folders {
+            let (Some(bd), Some(nd)) = (base_dir, new_dir) else {
+                continue;
+            };
+            let file = format!("{hash}.json");
+            match (fs::read(bd.join(&file)), fs::read(nd.join(&file))) {
+                (Ok(x), Ok(y)) if x == y => {}
+                (Ok(_), Ok(_)) => diffs.push(format!("`{audio}`: the {what} file differs")),
+                _ => diffs.push(format!("`{audio}`: the {what} file is missing in a folder")),
+            }
+        }
+        if diffs.len() == before {
+            equal += 1;
+        }
+    }
+    // The identity of the two runs: the same pinned files and prior.
+    let identity = |file: &Path| -> Option<Value> {
+        let dir = file.parent()?;
+        let text = fs::read_to_string(dir.join("run_meta.json")).ok()?;
+        serde_json::from_str(&text).ok()
+    };
+    match (identity(base), identity(new)) {
+        (Some(x), Some(y)) => {
+            for key in [
+                "split_sha256",
+                "manifest_sha256",
+                "prior_mode",
+                "priors_sha256",
+            ] {
+                if x.get(key) != y.get(key) {
+                    diffs.push(format!("run_meta {key} {} vs {}", x[key], y[key]));
+                }
+            }
+        }
+        _ => diffs.push("a run has no run_meta.json".into()),
+    }
+    let mut out = format!(
+        "# eval compare --strict\n\nBASE `{}` ({} tracks), NEW `{}` ({} tracks): {equal} tracks equal to the byte.\n\n",
+        base.display(),
+        mb.len(),
+        new.display(),
+        mn.len()
+    );
+    for d in diffs.iter().take(50) {
+        out.push_str(&format!("- DIFF {d}\n"));
+    }
+    if diffs.len() > 50 {
+        out.push_str(&format!("- ... and {} more\n", diffs.len() - 50));
+    }
+    let pass = diffs.is_empty() && !mb.is_empty();
+    out.push_str(if pass {
+        "\nRESULT: PASS\n"
+    } else {
+        "\nRESULT: FAIL\n"
+    });
+    Ok((out, pass))
+}
+
 /// `eval compare ...` (the arguments after `compare`).
 pub fn run(args: &[String]) -> Result<bool> {
     let flag = |n: &str| {
@@ -932,7 +1046,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     for a in args {
         if skip {
             skip = false;
-        } else if a == "--no-charts" || a == "--pool" {
+        } else if a == "--no-charts" || a == "--pool" || a == "--strict" {
         } else if a.starts_with("--") {
             skip = true;
         } else {
@@ -941,9 +1055,24 @@ pub fn run(args: &[String]) -> Result<bool> {
     }
     let [base, new] = files.as_slice() else {
         bail!(
-            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all] [--out FILE] [--no-charts] [--pool]"
+            "usage: eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev|test|all] [--out FILE] [--no-charts] [--pool]\n       eval compare BASE NEW --strict [--base-charts DIR --new-charts DIR] [--base-bundles DIR --new-bundles DIR]"
         );
     };
+    if args.iter().any(|a| a == "--strict") {
+        let (text, pass) = strict(
+            base,
+            new,
+            &[
+                ("chart", flag("--base-charts"), flag("--new-charts")),
+                ("bundle", flag("--base-bundles"), flag("--new-bundles")),
+            ],
+        )?;
+        if let Some(o) = flag("--out") {
+            fs::write(o, &text)?;
+        }
+        print!("{text}");
+        return Ok(pass);
+    }
     let subset = flag("--subset")
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "test".into());
@@ -1103,5 +1232,57 @@ mod tests {
         );
         assert!(pass, "{text}");
         assert!(!text.contains("kept less than"), "{text}");
+    }
+
+    /// A run folder with the rows `rows` and a chart dump of each, for `strict`.
+    fn strict_run(name: &str, rows: &[(&str, &str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("eval_strict_{name}_{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("charts")).unwrap();
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|(audio, fnv, dump)| {
+                fs::write(
+                    dir.join("charts")
+                        .join(format!("{}.json", super::super::hash_of(audio))),
+                    dump,
+                )
+                .unwrap();
+                json!({"audio": audio, "split": "dev", "chart_fnv": fnv, "bundle_fnv": "b"})
+                    .to_string()
+            })
+            .collect();
+        fs::write(dir.join("tracks.jsonl"), lines.join("\n")).unwrap();
+        fs::write(
+            dir.join("run_meta.json"),
+            json!({"split_sha256": "s", "manifest_sha256": "m", "prior_mode": "none", "priors_sha256": null}).to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn strict_passes_equal_runs_and_fails_a_byte_a_hash_or_a_track() {
+        let one = strict_run("one", &[("a.wav", "1", "{}"), ("b.wav", "2", "{}")]);
+        let same = strict_run("same", &[("b.wav", "2", "{}"), ("a.wav", "1", "{}")]);
+        let run = |x: &Path, y: &Path| {
+            strict(
+                &x.join("tracks.jsonl"),
+                &y.join("tracks.jsonl"),
+                &[("chart", Some(x.join("charts")), Some(y.join("charts")))],
+            )
+            .unwrap()
+        };
+        assert!(run(&one, &same).1);
+        let hash = strict_run("hash", &[("a.wav", "1", "{}"), ("b.wav", "3", "{}")]);
+        assert!(!run(&one, &hash).1);
+        let bytes = strict_run("bytes", &[("a.wav", "1", "{}"), ("b.wav", "2", "{ }")]);
+        let (text, pass) = run(&one, &bytes);
+        assert!(!pass && text.contains("file differs"), "{text}");
+        let fewer = strict_run("fewer", &[("a.wav", "1", "{}")]);
+        assert!(!run(&one, &fewer).1);
+        for d in [one, same, hash, bytes, fewer] {
+            fs::remove_dir_all(d).ok();
+        }
     }
 }

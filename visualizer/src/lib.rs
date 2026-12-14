@@ -67,8 +67,8 @@ pub use presets::{Location, PresetInfo, PresetLoadError, VisualizerInputs};
 use presets::{Preset, PresetList};
 pub use rhythm::{BeatTracker, Rhythm};
 pub use scene::SceneInputs;
-pub use scene::{LiveFrame, LiveReplay};
 pub use scene::{CUE_GAP, DYNAMICS_UNKNOWN, DeviceTier, LRA_HALF, ShotSize, Tier};
+pub use scene::{LiveFrame, LiveReplay};
 pub use transition::{CutInStyle, TransitionUniforms};
 use transition::{Durations, Transition};
 
