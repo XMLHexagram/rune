@@ -192,7 +192,12 @@ fn read(path: &str) -> String {
 /// `none` for now (`pending`). The frozen lists above are history and are never edited.
 /// `chart-analyzer/tests/p5_ledger/mod.rs` has the checks.
 const P5_MIGRATION: [Migration; 102] = [
-    keep_none("SEEK_THRESHOLD", "no truth: clock control", "0.3", "anchor:P5-PARAMS.md#residual"),
+    keep_none(
+        "SEEK_THRESHOLD",
+        "no truth: clock control",
+        "0.3",
+        "anchor:P5-PARAMS.md#residual",
+    ),
     keep_none(
         "CLOCK_PULL",
         "no truth: clock control",
@@ -235,7 +240,12 @@ const P5_MIGRATION: [Migration; 102] = [
         "0.5",
         "anchor:P5-PARAMS.md#residual",
     ),
-    keep_none("HIT_MAX_FRAME", "no truth: clock control", "2.0", "anchor:P5-PARAMS.md#residual"),
+    keep_none(
+        "HIT_MAX_FRAME",
+        "no truth: clock control",
+        "2.0",
+        "anchor:P5-PARAMS.md#residual",
+    ),
     keep_none(
         "TEMPO_STEP",
         "no truth: clock control",
@@ -372,8 +382,18 @@ const P5_MIGRATION: [Migration; 102] = [
         "0.3",
         "anchor:P5-PARAMS.md#residual",
     ),
-    keep_none("MAX_WALL_DT", "no truth: clock control", "1.0", "anchor:P5-PARAMS.md#residual"),
-    keep_none("MAX_JUMP", "no truth: clock control", "8.0", "anchor:P5-PARAMS.md#residual"),
+    keep_none(
+        "MAX_WALL_DT",
+        "no truth: clock control",
+        "1.0",
+        "anchor:P5-PARAMS.md#residual",
+    ),
+    keep_none(
+        "MAX_JUMP",
+        "no truth: clock control",
+        "8.0",
+        "anchor:P5-PARAMS.md#residual",
+    ),
     class(
         "FOLLOWED",
         "C (derivation: the symmetric crossing of the low-passed 0/1 lock)",

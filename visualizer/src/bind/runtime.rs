@@ -1391,24 +1391,25 @@ pub(crate) mod tests {
     }
 
     /// The discrete cue strengths the scene signals emit are the four constants of
-    /// `scene/signals.rs` (`CUE_SECTION_LIFT_STRENGTH`, `CUE_SECTION_STRENGTH`, `CUE_BAR_STRENGTH`,
+    /// `scene/signals.rs` (`section_cue_strengths`, `CUE_BAR_STRENGTH`,
     /// `CUE_IDLE_STRENGTH`), read here so the test follows them. Each threshold of `runtime.toml` that reads them is a
     /// routing: it picks a subset of that set, and any value in the stated interval picks the
     /// same one (`C (routing: ...)`).
     #[test]
     fn the_cue_thresholds_route_the_discrete_cue_set() {
         let binds = RuntimeBindings::embedded();
-        use crate::scene::signals::{
-            CUE_BAR_STRENGTH, CUE_IDLE_STRENGTH, CUE_SECTION_LIFT_STRENGTH, CUE_SECTION_STRENGTH,
-        };
+        use crate::scene::signals::{CUE_BAR_STRENGTH, CUE_IDLE_STRENGTH, section_cue_strengths};
         let set = [
-            CUE_SECTION_LIFT_STRENGTH as f32,
-            CUE_SECTION_STRENGTH as f32,
+            section_cue_strengths()[0] as f32,
+            section_cue_strengths()[1] as f32,
             CUE_BAR_STRENGTH as f32,
             CUE_IDLE_STRENGTH as f32,
         ];
         let [top, sec, bar, idle] = set;
-        assert!(top > sec && sec > bar && bar > idle && idle > 0.0, "the cue set is ordered");
+        assert!(
+            top > sec && sec > bar && bar > idle && idle > 0.0,
+            "the cue set is ordered"
+        );
         let above = |x: f32| f32::from_bits(x.to_bits() + 1);
         let cue = |value: f32| MusicValues {
             has_chart: 1,

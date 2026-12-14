@@ -136,7 +136,7 @@ Quote pending (5b).
 
 ### `spectral flux lag`
 
-Route: Cc (contract: compat_v1). Shared `FrontBuilder` (`front.rs:416-432`): the frame two back; the prototype `analyze.py:136`.
+Route: Cc (contract: compat_v1). Shared `FrontBuilder` (`front.rs:407-423`): the frame two back; the prototype `analyze.py:136`.
 
 Quote pending (5b).
 
