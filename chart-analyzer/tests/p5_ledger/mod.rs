@@ -644,6 +644,20 @@ pub fn cited_lines(place: &str) -> Option<(String, Vec<usize>)> {
 /// `file:N/:M/...` (`a.rs:4-5`, `a.rs:993, 1012`) is an error, not a cell that cites nothing.
 pub fn try_cited_lines(place: &str) -> Result<Option<(String, Vec<usize>)>, String> {
     let place = place.trim().trim_matches('`');
+    // `file.rs: 4` (a space after the colon) shows a line number too: it is an error, never a cell
+    // that cites nothing.
+    if let Some(i) = place.char_indices().find_map(|(i, c)| {
+        (c == ':'
+            && place[i + 1..].starts_with(char::is_whitespace)
+            && place[i + 1..]
+                .trim_start()
+                .starts_with(|d: char| d.is_ascii_digit()))
+        .then_some(i)
+    }) {
+        return Err(format!(
+            "{place}: a space after the colon at byte {i}: write the line as `file:N`"
+        ));
+    }
     let Some(colon) = place
         .char_indices()
         .find(|(i, c)| *c == ':' && place[i + 1..].starts_with(|d: char| d.is_ascii_digit()))
@@ -801,6 +815,19 @@ fn holds_literals(text: &str, value: &str) -> bool {
     let (numbers, idents) = literals(value);
     let (here, names) = literals(text);
     numbers.iter().all(|n| here.contains(n)) && idents.iter().all(|i| names.contains(i))
+}
+
+/// [`holds_literals`] for a row that lives. The clause after `=` of a value cell is a conversion of
+/// the literal before it (`+-2 frames = 20 ms`), not a literal, and the sign is notation (`sigma 0.5`
+/// of a code that writes `-0.5 * x * x`): the numbers are compared by their size.
+fn living_row_holds(text: &str, value: &str) -> bool {
+    let head = value.split('=').next().unwrap_or(value);
+    let (numbers, idents) = literals(head);
+    let (here, names) = literals(text);
+    numbers
+        .iter()
+        .all(|n| here.iter().any(|h| h.abs() == n.abs()))
+        && idents.iter().all(|i| names.contains(i))
 }
 
 /// The original function of an inline entry: where its literal is while the row lives and must
@@ -1005,6 +1032,7 @@ pub fn covers_every_frozen_id_once(
 
 /// Rules 2 to 4: the destination of each entry holds in `PARAMS.md` and in the sources.
 pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
+    let mut misses: Vec<String> = vec![];
     for m in table {
         let row = row_of(&env.rows, m.id)?;
         let sym = symbol(m.id);
@@ -1033,9 +1061,18 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
                         m.id, row.value, m.value
                     ));
                 }
-                // An inline row's original function is still there (a rename is not a deletion).
-                if is_inline(m.id) {
-                    original_fn(m, env)?;
+                // An inline row's original function is still there (a rename is not a deletion), and
+                // it still holds the literals of the value cell (a living row is checked as a
+                // deleted one is: the number must be where the row says).
+                if is_inline(m.id)
+                    && !original_fn(m, env)?
+                        .iter()
+                        .any(|body| living_row_holds(body, m.value))
+                {
+                    misses.push(format!(
+                        "{}: {:?} no longer holds {:?} (a living inline row needs its literals in its function)",
+                        m.id, m.place, m.value
+                    ));
                 }
             }
             Dest::Delete => {
@@ -1091,7 +1128,11 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
 }
 
 /// One piece of evidence, resolved. `entry` is what it is the evidence for.
@@ -1481,6 +1522,8 @@ fn audit_line_holds(id: &str, inline_value: &str, line: &str) -> bool {
 
 /// The `path:line` tokens of a cell: `src/back.rs:25`, `runtime.toml:12`.
 pub fn place_tokens(cell: &str) -> Vec<(String, usize)> {
+    // `a.rs: 4` is the line 4 of `a.rs`, as `a.rs:4` is (it is not skipped for its space).
+    let cell = cell.replace(".rs: ", ".rs:").replace(".toml: ", ".toml:");
     cell.split(|c: char| c.is_whitespace() || ",;()".contains(c))
         .filter_map(|w| {
             let w = w.trim_matches(|c: char| "`.*_".contains(c));
@@ -1990,6 +2033,31 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
         // A cell that cites a function, not a line, is not checked.
         assert!(inline_cell_holds("a.rs:`pick`", "anything", &src).is_ok());
         assert_eq!(enclosing_fn(file, 4).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_living_inline_row_keeps_its_literals_in_its_function() {
+        let body = "let a = x.saturating_sub(2); let k = (-0.5 * v * v).exp(); let n = 4.0;";
+        assert!(living_row_holds(body, "+-2 frames = 20 ms"));
+        assert!(living_row_holds(body, "sigma 0.5 of the half-width"));
+        assert!(living_row_holds(body, "4 beats"));
+        // A literal that is not there, in the head of the cell (not after the `=`).
+        assert!(!living_row_holds(body, "+-3 frames = 20 ms"));
+        assert!(!living_row_holds(body, "7 beats"));
+    }
+
+    #[test]
+    fn rule_6_a_space_after_the_colon_is_an_error_not_a_cell_that_cites_nothing() {
+        let file = "fn a() {\n    y(0.4);\n}\n";
+        let src = |_: &str| file.to_string();
+        let e = inline_cell_holds("a.rs: 2", "0.4", &src).unwrap_err();
+        assert!(e.contains("space after the colon"), "{e}");
+        assert!(inline_cell_holds("a.rs:2", "0.4", &src).is_ok());
+        // The audit reads `a.rs: 4` as the line 4 of `a.rs`.
+        assert_eq!(
+            place_tokens("src/a.rs: 4, src/b.rs:5"),
+            vec![("src/a.rs".to_string(), 4), ("src/b.rs".to_string(), 5)]
+        );
     }
 
     #[test]

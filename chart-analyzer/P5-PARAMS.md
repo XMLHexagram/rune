@@ -277,7 +277,9 @@ The `perf_gate` record of Phase 5a (design 6.2): the same driver (`examples/perf
 under its own `CARGO_TARGET_DIR` (`--release`). Tracks: the 16 of `bench-tracks.txt` (all dev tracks of the pinned
 split), plus the 3 longest dev tracks by file size for the memory runs. 3 complete matrices, interleaved (the trees
 rotate), each the best of 5 repetitions per track; the verdict of a cell is the median of its 3 sums. The 3 matrices
-are reused unchanged in R2 (`p5a-r2-gates/rss/*-m{1,2,3}.json`); the code they measure has not changed.
+are reused unchanged in R2 (`p5a-r2-gates/rss/*-m{1,2,3}.json`). Why that is sound: the R2 time matrix is the R1 data, and
+`git diff fa05c2b40..377e8dfa1 -- chart-analyzer/src visualizer/src database/src` is empty (the three crates' `src/` did not
+change between the commit that the matrices measured and the R2 head `377e8dfa1`; R2 touched tools, tests and docs only).
 
 ### The 5a head against `f57974b46` (all 8 cells; CPU is thread CPU time)
 
@@ -310,7 +312,8 @@ Rule (design 2.3 and 6.2, as revised after the R1 reviews): 38 rows, `(19 tracks
 bundle_decode_none}`, a missing row is an error. Each row is the median of `RSS_REPS=5` fresh processes
 (`/usr/bin/time -l`), the trees taking turns inside each repetition. The tracks are the 16 of `bench-tracks.txt` and
 the 3 longest dev tracks by audio duration. It passes when (a) the sum of the 38 medians is at most 1.02x that of
-`f57974b46` and (b) every row is at most the baseline + max(4 MB, 10 %). `ae587d38e` is printed for reference and is
+`f57974b46` and (b) every row is at most the baseline + max(1 MB, 2 %). Phase 5b restored (b) to this original
+pre-registered bound (R2 had loosened it to max(4 MB, 10 %), while the median-of-5 data are inside it: worst row +560 kB). `ae587d38e` is printed for reference and is
 not in the exit code (it carries the growth of Phases 1 to 4).
 
 The same binary on the same track varies by 2 to 4 MB from process to process (`f57974b46`, bundle, on
@@ -328,5 +331,5 @@ All runs of this phase, in order:
 
 (The R2 track set differs from R1's in its 3 longest tracks, now chosen by audio duration, so the sums are not comparable across the two.)
 
-- against `ae587d38e` (reference only, 19 chart rows): 517,440 kB against 466,176 kB = 1.1100x, two rows over +max(4 MB,
-  10 %). This is the growth of Phases 1 to 4; the limit is against `f57974b46`.
+- against `ae587d38e` (reference only, 19 chart rows): 517,440 kB against 466,176 kB = 1.1100x, two rows over +max(1 MB,
+  2 %). This is the growth of Phases 1 to 4; the limit is against `f57974b46`.

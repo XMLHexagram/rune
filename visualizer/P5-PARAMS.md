@@ -159,6 +159,14 @@ trees is equal row for row (80 rows, 0 differ); the library files it does change
 live path. All data below were taken on a machine with other heavy processes running (load average 10 to 38, the
 heaviest being CleanMyMac, a `tsc`, and a Python job; none of them mine).
 
+**Preconditions for 5d (Opus R2 waiver condition, enforced by `rhythm_bench verdict` since 5b).** `verdict` now refuses
+anything but a complete experiment: 5 distinct paired ABBA rounds, all 8 fixed settings in every run (an empty or short
+set is a failure, never "nothing to compare"), the same 10 tracks and the same pinned identity in every run of both
+trees. Before 5d gates any change to live code (`rhythm.rs`, `scene/audio.rs`, `scene/signals.rs`) it must first run an
+**A/A calibration** (`base` against `base`, 5 paired ABBA rounds, on the same quiet host) and show that the noise floor
+clears the gate (median mean ratio <= 1.02, p99 <= 1.05, worst frame <= 1.10 at every setting). An A/A that does not
+clear it means the host is too loaded to gate; the A/B run waits.
+
 ### History of the measurement (every run is kept)
 
 1. **R1: the lowest of each statistic over 6 interleaved runs** (`rhythm_bench min`). It took statistics of different runs

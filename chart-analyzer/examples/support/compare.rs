@@ -6,7 +6,7 @@
 //! eval compare BASE NEW [--base-charts DIR --new-charts DIR] [--subset dev]
 //!                       [--out FILE] [--no-charts] [--pool]
 //! eval compare BASE NEW --strict --split dev --split-file FILE --manifest FILE
-//!                       [--base-charts DIR --new-charts DIR] [--base-bundles DIR --new-bundles DIR]
+//!                       --base-charts DIR --new-charts DIR --base-bundles DIR --new-bundles DIR
 //! ```
 //!
 //! Both modes read dev and nothing else (`support/guard.rs`): `--subset` is `dev` (the default; `test`
@@ -51,7 +51,7 @@
 //! Also reported: per track, how many got worse by more than the metric's threshold; the
 //! tempo-class transitions; the number of charts whose bytes differ (`chart_fnv`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -494,6 +494,59 @@ pub fn check_inputs(base: &Path, new: &Path, subset: &str) -> Result<()> {
     Ok(())
 }
 
+/// The membership, split and uniqueness checks of a plain comparison, on both sides: a track in two
+/// rows of one run (a later row would silently replace the first on NEW's side, and count twice on
+/// BASE's), a row of another split than `subset`, and a NEW track that BASE does not have are each a
+/// FAIL line. (`--strict` makes the same demands of the pinned dev set.)
+fn side_checks(rows_b: &[Value], rows_n: &[Value], subset: &str) -> Vec<String> {
+    let mut fails = vec![];
+    for (name, rows) in [("BASE", rows_b), ("NEW", rows_n)] {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for r in rows {
+            *seen.entry(str_field(r, "audio")).or_default() += 1;
+        }
+        let twice: Vec<String> = seen
+            .iter()
+            .filter(|&(_, &k)| k > 1)
+            .map(|(a, _)| (*a).to_string())
+            .collect();
+        if !twice.is_empty() {
+            fails.push(format!(
+                "FAIL (all cells): {} tracks in more than one row of {name}: {}",
+                twice.len(),
+                listed(&twice)
+            ));
+        }
+        let other: Vec<String> = rows
+            .iter()
+            .filter(|r| str_field(r, "split") != subset)
+            .map(|r| str_field(r, "audio").to_string())
+            .collect();
+        if !other.is_empty() {
+            fails.push(format!(
+                "FAIL (all cells): {} rows of {name} are not of the `{subset}` split: {}",
+                other.len(),
+                listed(&other)
+            ));
+        }
+    }
+    let base: BTreeSet<&str> = rows_b.iter().map(|r| str_field(r, "audio")).collect();
+    let extra: Vec<String> = rows_n
+        .iter()
+        .map(|r| str_field(r, "audio"))
+        .filter(|a| !base.contains(a))
+        .map(str::to_string)
+        .collect();
+    if !extra.is_empty() {
+        fails.push(format!(
+            "FAIL (all cells): {} tracks of NEW are not in BASE: {}",
+            extra.len(),
+            listed(&extra)
+        ));
+    }
+    fails
+}
+
 /// The Markdown report, and whether it passes.
 pub fn compare(base: &Path, new: &Path, o: &Options) -> Result<(String, bool)> {
     check_inputs(base, new, &o.subset)?;
@@ -510,7 +563,7 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
     let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
     let by_audio: BTreeMap<&str, &Value> =
         rows_n.iter().map(|r| (str_field(r, "audio"), r)).collect();
-    let mut fails: Vec<String> = vec![];
+    let mut fails: Vec<String> = side_checks(&rows_b, &rows_n, &o.subset);
     let (mut missing, mut failed, mut lost_beats): (Vec<String>, Vec<String>, Vec<String>) =
         (vec![], vec![], vec![]);
     // Tracks that went to 0 beats on cells that are not drum-tagged: listed, no FAIL.
@@ -976,7 +1029,18 @@ pub fn strict(
 ) -> Result<(String, bool)> {
     for (what, b, n) in folders {
         if b.is_some() != n.is_some() {
-            bail!("the {what} folder is given for one run only: give both or neither");
+            bail!("the {what} folder is given for one run only: give both");
+        }
+    }
+    // The hashes alone are not proof of equality: both dump folders of both runs are compared.
+    for need in ["chart", "bundle"] {
+        if !folders
+            .iter()
+            .any(|(what, b, n)| *what == need && b.is_some() && n.is_some())
+        {
+            bail!(
+                "--strict needs the {need} dump folder of both runs (--base-{need}s and --new-{need}s): the hashes alone are not compared"
+            );
         }
     }
     let (rows_b, rows_n) = (read_rows(base)?, read_rows(new)?);
@@ -1310,11 +1374,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eval_strict_{name}_{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("charts")).unwrap();
+        fs::create_dir_all(dir.join("bundles")).unwrap();
         let lines: Vec<String> = rows
             .iter()
             .map(|(audio, fnv, dump)| {
                 fs::write(
                     dir.join("charts")
+                        .join(format!("{}.json", super::super::hash_of(audio))),
+                    dump,
+                )
+                .unwrap();
+                fs::write(
+                    dir.join("bundles")
                         .join(format!("{}.json", super::super::hash_of(audio))),
                     dump,
                 )
@@ -1340,7 +1411,10 @@ mod tests {
         strict(
             &x.join("tracks.jsonl"),
             &y.join("tracks.jsonl"),
-            &[("chart", Some(x.join("charts")), Some(y.join("charts")))],
+            &[
+                ("chart", Some(x.join("charts")), Some(y.join("charts"))),
+                ("bundle", Some(x.join("bundles")), Some(y.join("bundles"))),
+            ],
             &pinned_ab(),
         )
     }
@@ -1426,12 +1500,24 @@ mod tests {
                 .to_string();
             assert!(e.contains("one run only"), "{e}");
         }
-        // Neither folder is allowed (rows and hashes only).
-        assert!(
-            strict(&t, &t, &[("chart", None, None)], &pinned_ab())
-                .unwrap()
-                .1
-        );
+        // Neither folder is refused too: equal hashes alone are not the zero-diff proof.
+        let e = strict(
+            &t,
+            &t,
+            &[("chart", None, None), ("bundle", None, None)],
+            &pinned_ab(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("needs the chart dump folder"), "{e}");
+        let e = strict(&t, &t, &[], &pinned_ab()).unwrap_err().to_string();
+        assert!(e.contains("needs the chart dump folder"), "{e}");
+        // One of the two kinds only is refused.
+        let c = Some(one.join("charts"));
+        let e = strict(&t, &t, &[("chart", c.clone(), c)], &pinned_ab())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("needs the bundle dump folder"), "{e}");
         cleanup(&[one]);
     }
 
@@ -1542,5 +1628,71 @@ mod tests {
         assert!(!r.pass(), "{}", r.text);
         assert!(r.text.contains("0 paired tracks"), "{}", r.text);
         cleanup(&[test_rows]);
+    }
+
+    #[test]
+    fn a_plain_comparison_checks_both_sides_for_duplicates_split_and_membership() {
+        let o = Options {
+            charts: (None, None),
+            subset: "dev".into(),
+            waive_charts: true,
+            pool: false,
+        };
+        let rows = |tracks: &[&str], split: &str| -> Vec<Value> {
+            tracks
+                .iter()
+                .map(|a| {
+                    let mut r = row(a, "smd/piano-onsets", "no", [1.0, 1.0, 1.0]);
+                    r["split"] = json!(split);
+                    r
+                })
+                .collect()
+        };
+        let folder = |name: &str, rows: &[Value]| -> PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("compare-sides-{name}-{}", std::process::id()));
+            fs::remove_dir_all(&dir).ok();
+            fs::create_dir_all(&dir).unwrap();
+            let lines: Vec<String> = rows.iter().map(Value::to_string).collect();
+            fs::write(dir.join("tracks.jsonl"), lines.join("\n")).unwrap();
+            dir
+        };
+        let good = folder("good", &rows(&["a.wav", "b.wav"], "dev"));
+        let run = |other: &PathBuf, base_first: bool| {
+            let (g, x) = (good.join("tracks.jsonl"), other.join("tracks.jsonl"));
+            let r = if base_first {
+                report(&x, &g, &o)
+            } else {
+                report(&g, &x, &o)
+            };
+            r.unwrap()
+        };
+        assert!(run(&good, true).pass());
+        // A track twice in NEW (the later row would silently replace the first) and in BASE (it
+        // would count twice).
+        let dup = folder("dup", &rows(&["a.wav", "b.wav", "b.wav"], "dev"));
+        for base_first in [true, false] {
+            let r = run(&dup, base_first);
+            assert!(
+                !r.pass() && r.text.contains("more than one row"),
+                "{}",
+                r.text
+            );
+        }
+        // A row of another split, on either side.
+        let other = folder("other", &rows(&["a.wav", "b.wav"], "test"));
+        for base_first in [true, false] {
+            let r = run(&other, base_first);
+            assert!(
+                !r.pass() && r.text.contains("not of the `dev` split"),
+                "{}",
+                r.text
+            );
+        }
+        // A NEW track that BASE does not have.
+        let extra = folder("extra", &rows(&["a.wav", "b.wav", "c.wav"], "dev"));
+        let r = run(&extra, false);
+        assert!(!r.pass() && r.text.contains("not in BASE"), "{}", r.text);
+        cleanup(&[good, dup, other, extra]);
     }
 }

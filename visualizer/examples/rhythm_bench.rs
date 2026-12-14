@@ -5,7 +5,7 @@
 //! ```text
 //! rhythm_bench run     --split dev --split-file F --manifest M --tracks LIST [--count 10]
 //!                      [--reps 3] --out bench.json
-//! rhythm_bench verdict --base A1.json A2.json A3.json --new B1.json B2.json B3.json
+//! rhythm_bench verdict --base A1.json .. A5.json --new B1.json .. B5.json
 //! ```
 //!
 //! `run` takes the first `--count` tracks of LIST (each must be a dev track of the pinned split)
@@ -19,7 +19,11 @@
 //! A single run of a tree moves by a factor of two under the load of other processes, so the trees
 //! are run in pairs, one run of each, the order inside the pairs going ABBA (`A B`, `B A`, `A B`),
 //! and the run of a pair is never taken apart: `verdict` takes the ratio NEW / BASE of each
-//! statistic inside each pair, and the median over the pairs (at least 3) of that ratio.
+//! statistic inside each pair, and the median over the 5 pairs of that ratio.
+//!
+//! `verdict` refuses (an error, exit 1) anything but a complete experiment: at least 5 pairs
+//! (`ROUNDS`), every run in a different file, every run holding all 8 settings of `settings()` and
+//! no other, and one list of 10 tracks and one pinned identity in every run of both trees.
 //!
 //! `verdict` fails (exit 1) unless for every setting of NEW: the median mean ratio <= 1.02, the
 //! median p99 ratio <= 1.05, the median worst-frame ratio <= 1.10, and at 60 fps the median p99 of
@@ -175,14 +179,92 @@ fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn load(path: &str) -> Result<BTreeMap<String, Value>> {
-    let doc: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
-    Ok(doc["settings"]
-        .as_object()
-        .context("no settings")?
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect())
+/// One run file: its tracks, its pinned identity and its settings.
+struct RunDoc {
+    tracks: Vec<String>,
+    identity: Value,
+    settings: Settings,
+}
+
+fn load(path: &str) -> Result<RunDoc> {
+    let doc: Value =
+        serde_json::from_str(&fs::read_to_string(path).with_context(|| path.to_string())?)?;
+    Ok(RunDoc {
+        tracks: doc["tracks"]
+            .as_array()
+            .with_context(|| format!("{path}: no tracks"))?
+            .iter()
+            .map(|t| t.as_str().unwrap_or("").to_string())
+            .collect(),
+        identity: doc["identity"].clone(),
+        settings: doc["settings"]
+            .as_object()
+            .with_context(|| format!("{path}: no settings"))?
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    })
+}
+
+/// The pairs of rounds a verdict needs (design §6.2).
+const ROUNDS: usize = 5;
+/// The tracks of every run.
+const TRACKS: usize = 10;
+
+/// Whether the runs are one complete experiment: `ROUNDS` pairs or more, each run its own file, all
+/// the settings of `expected` (none missing, none extra, none empty), the same `TRACKS` tracks and
+/// the pinned identity in every run of both trees. An empty or short set of settings is a failure,
+/// never "nothing to compare".
+fn check_runs(
+    files: &[(String, String)],
+    docs: &[(RunDoc, RunDoc)],
+    expected: &[String],
+) -> Result<()> {
+    if docs.len() < ROUNDS {
+        bail!(
+            "at least {ROUNDS} paired rounds are needed, {} given",
+            docs.len()
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for f in files.iter().flat_map(|(b, n)| [b, n]) {
+        let canonical = fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f));
+        if !seen.insert(canonical) {
+            bail!("{f} is given twice: every round is a different run");
+        }
+    }
+    let (first, _) = &docs[0];
+    for (i, (b, n)) in docs.iter().enumerate() {
+        for (side, d) in [("BASE", b), ("NEW", n)] {
+            let got: Vec<&str> = d.settings.keys().map(String::as_str).collect();
+            let mut want: Vec<&str> = expected.iter().map(String::as_str).collect();
+            want.sort_unstable();
+            if got != want {
+                bail!(
+                    "round {} {side} has the settings {got:?}, not exactly the {} fixed ones {want:?}",
+                    i + 1,
+                    want.len()
+                );
+            }
+            if d.tracks.len() != TRACKS {
+                bail!(
+                    "round {} {side} has {} tracks, not {TRACKS}",
+                    i + 1,
+                    d.tracks.len()
+                );
+            }
+            if d.tracks != first.tracks {
+                bail!("round {} {side} ran other tracks than round 1 BASE", i + 1);
+            }
+            if d.identity != first.identity || d.identity.is_null() {
+                bail!(
+                    "round {} {side} has another identity than round 1 BASE, or none",
+                    i + 1
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One run's settings.
@@ -195,8 +277,11 @@ fn median(mut v: Vec<f64>) -> f64 {
 
 /// The failures of NEW against BASE over the pairs of runs (empty: it passes), and a table.
 fn judge(pairs: &[(Settings, Settings)]) -> Result<(String, Vec<String>)> {
-    if pairs.len() < 3 {
-        bail!("at least 3 pairs of runs are needed, {} given", pairs.len());
+    if pairs.len() < ROUNDS {
+        bail!(
+            "at least {ROUNDS} pairs of runs are needed, {} given",
+            pairs.len()
+        );
     }
     let mut table = String::from(
         "| setting | mean x | p99 x | max x | p99 ms (base, new) |\n|---|---|---|---|---|\n",
@@ -256,11 +341,22 @@ fn verdict(args: &[String]) -> Result<bool> {
             new.len()
         );
     }
-    let pairs: Vec<_> = base
+    let docs: Vec<(RunDoc, RunDoc)> = base
         .iter()
         .zip(&new)
         .map(|(b, n)| Ok((load(b)?, load(n)?)))
         .collect::<Result<_>>()?;
+    let files: Vec<(String, String)> = base
+        .iter()
+        .zip(&new)
+        .map(|(b, n)| ((*b).to_string(), (*n).to_string()))
+        .collect();
+    let expected: Vec<String> = settings().iter().map(|s| s.key()).collect();
+    check_runs(&files, &docs, &expected)?;
+    let pairs: Vec<(Settings, Settings)> = docs
+        .into_iter()
+        .map(|(b, n)| (b.settings, n.settings))
+        .collect();
     let (table, fails) = judge(&pairs)?;
     print!("{table}");
     for f in &fails {
@@ -310,8 +406,8 @@ mod tests {
         )])
     }
 
-    /// Three pairs where each NEW run is the BASE run of the pair scaled by the same factors.
-    fn pairs_of(base: [(f64, f64, f64); 3], scale: (f64, f64, f64), fps: u32) -> Vec<(Run, Run)> {
+    /// Five pairs where each NEW run is the BASE run of the pair scaled by the same factors.
+    fn pairs_of(base: [(f64, f64, f64); 5], scale: (f64, f64, f64), fps: u32) -> Vec<(Run, Run)> {
         base.iter()
             .map(|&(m, p, x)| {
                 (
@@ -322,7 +418,13 @@ mod tests {
             .collect()
     }
 
-    const BASE: [(f64, f64, f64); 3] = [(0.01, 0.2, 1.0), (0.02, 0.22, 2.0), (0.015, 0.21, 1.5)];
+    const BASE: [(f64, f64, f64); 5] = [
+        (0.01, 0.2, 1.0),
+        (0.02, 0.22, 2.0),
+        (0.015, 0.21, 1.5),
+        (0.012, 0.2, 1.2),
+        (0.018, 0.23, 1.8),
+    ];
 
     #[test]
     fn the_verdict_holds_the_three_ratios_inside_the_pairs() {
@@ -335,27 +437,28 @@ mod tests {
 
     #[test]
     fn a_slow_run_of_one_pair_does_not_decide_and_the_pairs_are_never_taken_apart() {
-        // One pair where the machine was loaded for NEW (x2) and two even ones: the median holds.
+        // Two pairs where the machine was loaded for NEW (x2) and three even ones: the median holds.
         let mut pairs = pairs_of(BASE, (1.0, 1.0, 1.0), 20);
         pairs[1].1 = cell(20, 0.04, 0.44, 4.0);
+        pairs[3].1 = cell(20, 0.024, 0.4, 2.4);
         assert!(judge(&pairs).unwrap().1.is_empty());
-        // Two loaded pairs of three: the median is the loaded one.
+        // Three loaded pairs of five: the median is a loaded one.
         pairs[2].1 = cell(20, 0.03, 0.42, 3.0);
         assert!(!judge(&pairs).unwrap().1.is_empty());
-        // Fewer than 3 pairs are refused.
-        assert!(judge(&pairs[..2]).is_err());
+        // Fewer than 5 pairs are refused.
+        assert!(judge(&pairs[..4]).is_err());
     }
 
     #[test]
     fn the_budget_at_60_fps_is_025_ms_or_the_baseline_plus_5_percent() {
         // Ratios are 1 but the p99 of NEW is 0.26 ms over a 0.2 ms baseline: over the budget.
-        let slow = [(0.01, 0.2, 1.0); 3];
+        let slow = [(0.01, 0.2, 1.0); 5];
         assert_eq!(
             judge(&pairs_of(slow, (1.0, 1.3, 1.0), 60)).unwrap().1.len(),
             2
         );
         // A baseline already over: baseline + 5 %.
-        let over = [(0.01, 0.30, 1.0); 3];
+        let over = [(0.01, 0.30, 1.0); 5];
         assert!(
             judge(&pairs_of(over, (1.0, 1.04, 1.0), 60))
                 .unwrap()
@@ -394,5 +497,64 @@ mod tests {
         let a: Vec<String> = ["--base", "x", "y", "--new", "z"].map(String::from).into();
         assert_eq!(values(&a, "--base"), ["x", "y"]);
         assert_eq!(values(&a, "--new"), ["z"]);
+    }
+
+    fn doc(tracks: usize, identity: Value, keys: &[String]) -> RunDoc {
+        RunDoc {
+            tracks: (0..tracks).map(|i| format!("/d/t{i}.wav")).collect(),
+            identity,
+            settings: keys
+                .iter()
+                .map(|k| (k.clone(), json!({"fps": 60})))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_verdict_needs_five_distinct_rounds_all_eight_settings_one_track_list_and_one_identity() {
+        let keys: Vec<String> = settings().iter().map(|s| s.key()).collect();
+        assert_eq!(keys.len(), 8);
+        let id = json!({"split": "dev", "split_sha256": "s"});
+        let rounds = |n: usize| -> Vec<(RunDoc, RunDoc)> {
+            (0..n)
+                .map(|_| (doc(10, id.clone(), &keys), doc(10, id.clone(), &keys)))
+                .collect()
+        };
+        let files = |n: usize| -> Vec<(String, String)> {
+            (0..n)
+                .map(|i| (format!("/nope/a{i}.json"), format!("/nope/b{i}.json")))
+                .collect()
+        };
+        assert!(check_runs(&files(5), &rounds(5), &keys).is_ok());
+        // Fewer rounds.
+        assert!(check_runs(&files(4), &rounds(4), &keys).is_err());
+        // The same file given twice (one round counted twice).
+        let mut dup = files(5);
+        dup[3].1 = dup[1].1.clone();
+        assert!(check_runs(&dup, &rounds(5), &keys).is_err());
+        // An empty, a short and an extra set of settings.
+        for broken in [&keys[..0], &keys[..7]] {
+            let mut r = rounds(5);
+            r[2].1 = doc(10, id.clone(), broken);
+            assert!(check_runs(&files(5), &r, &keys).is_err(), "{broken:?}");
+        }
+        let mut extra = keys.clone();
+        extra.push("96000hz_60fps_steady".into());
+        let mut r = rounds(5);
+        r[0].0 = doc(10, id.clone(), &extra);
+        assert!(check_runs(&files(5), &r, &keys).is_err());
+        // Another number of tracks, other tracks, another or no identity.
+        let mut r = rounds(5);
+        r[4].0 = doc(9, id.clone(), &keys);
+        assert!(check_runs(&files(5), &r, &keys).is_err());
+        let mut r = rounds(5);
+        r[1].1.tracks[3] = "/d/other.wav".into();
+        assert!(check_runs(&files(5), &r, &keys).is_err());
+        let mut r = rounds(5);
+        r[1].1.identity = json!({"split": "dev", "split_sha256": "x"});
+        assert!(check_runs(&files(5), &r, &keys).is_err());
+        let mut r = rounds(5);
+        r[0].0.identity = Value::Null;
+        assert!(check_runs(&files(5), &r, &keys).is_err());
     }
 }

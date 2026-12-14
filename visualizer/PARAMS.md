@@ -12,8 +12,8 @@ Stage 0a of the visualizer analysis work (plan-v4, TASK-4.39), revised after the
 every number key of `when` and every `fallback` of `runtime.toml` has exactly one row here, that no
 row names something that is gone, that a row's `file:line` is the line that declares it, that the
 value cell is the code's own (the right-hand side of a constant; `(long)` over 80 characters; the text
-after `=` for a toml key), and that the class is one of A, B, C, D, E or none. The constraint and the
-inline tables are not checked. A constant that two files share a name for is written `file.rs::NAME`.
+after `=` for a toml key), and that the class is one of A, B, C, D, E or none. The constraint table is not checked. The inline table is checked
+where it cites a `file:line` and where the Phase 5 migration table names a row (see the intro of that table). A constant that two files share a name for is written `file.rs::NAME`.
 
 ## Classes
 
@@ -276,7 +276,7 @@ One row per number key of each `when` and per `fallback`. A bind is named by its
 
 ## Inline literals
 
-Numbers written inside functions, not named constants. A row whose `where` cell cites `file:line` has its value checked against those lines by the ledger test (comments do not count, a cell that shows a line number it cannot parse is an error). The three `none` rows are also held by name, value and function in the Phase 5 migration table. The other cells are not checked.
+Numbers written inside functions, not named constants. A row whose `where` cell cites `file:line` has its value checked against those lines by the ledger test (comments do not count, a cell that shows a line number it cannot parse is an error). A cell with a space after the colon (`file.rs: 4`) is an error, not a cell that cites nothing. A row that lives (`none` or any class) is held by name, value and function in the Phase 5 migration table: the function must still exist and still hold every number and constant of the value cell, as a deleted row's literal must be gone. The other cells (unit, source, note) are not checked.
 
 | name | where | value | in s or Hz | class | source | note |
 |---|---|---|---|---|---|---|

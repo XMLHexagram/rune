@@ -2405,6 +2405,36 @@ pub fn nested_facts(
     }
 }
 
+/// The preconditions of design §5.1.3 come before any acceptance: a group with no response, or one
+/// that is underpowered, is never accepted, so the decision line and the exit status of the
+/// command say what the nested block below reports.
+#[allow(clippy::too_many_arguments)]
+fn gate_on_preconditions(
+    decision: Decision,
+    param: &str,
+    o: &Objective,
+    recs: &[Rec],
+    n: &Nested,
+    labels: &[String],
+    seed: u64,
+    reps: usize,
+) -> Decision {
+    let Some(i) = decision.accepted else {
+        return decision;
+    };
+    let f = nested_facts(o, recs, n, labels, seed, reps, Some(i));
+    match &f.outcome {
+        Outcome::NoResponse(_) | Outcome::Underpowered(_) => Decision {
+            accepted: None,
+            line: format!(
+                "DECISION: REJECT {param} (keep the current value; {}); the nested block below shows the facts",
+                f.outcome.label()
+            ),
+        },
+        _ => decision,
+    }
+}
+
 /// The nested-selection block of the table: coverage, the fold choices and their stability, the
 /// preconditions, the TOST of each screened point and the outcome of the group (the part of it that
 /// this command can know: the perf, plan, P3b and drum-cell gates are other commands').
@@ -2865,7 +2895,20 @@ pub fn run(args: &[String]) -> Result<bool> {
     } else {
         param
     };
-    let decision = decide(&param, &cands, a.rung, a.min_gain);
+    let mut decision = decide(&param, &cands, a.rung, a.min_gain);
+    if let Some((folds, recs, _, n)) = &nested {
+        let labels: Vec<String> = runs.iter().map(|d| label_of(cur, d).1).collect();
+        decision = gate_on_preconditions(
+            decision,
+            &param,
+            &objective,
+            recs,
+            n,
+            &labels,
+            folds.seed,
+            P5_BOOTSTRAP_REPS,
+        );
+    }
     let mut text = table_markdown(&param, &objective, a.rung, a.min_gain, &cands, &decision);
     if let Some(oof) = &oof {
         text.push_str(&format!(
@@ -4556,6 +4599,42 @@ mod tests {
         };
         assert_eq!(fit(vec![1, 1, 1, 1, 0]), Outcome::Fit);
         assert_ne!(fit(vec![1, 1, 1, 0, 0]), Outcome::Fit);
+    }
+
+    #[test]
+    fn a_stable_winner_beside_a_wide_noisy_neighbour_is_not_accepted() {
+        // Candidate 1 gains +0.05 on every track; candidate 2 is +0.3 / -0.3 by parity (no gain,
+        // a wide interval). The nested selection picks candidate 1 in every fold, and `decide`
+        // alone would accept it; the group is underpowered, so the command must not.
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        let win = p5_rows("beat_f", |_| 0.55);
+        let noisy = p5_rows("beat_f", |i| if i % 2 == 0 { 0.8 } else { 0.2 });
+        let (recs, _) = recs_of(&o, &[&cur, &win, &noisy]);
+        let labels = ["win".to_string(), "noisy".to_string()];
+        let n = nested_select(&o, &recs, 3, 7, "k", 300);
+        assert_eq!(n.final_choice, 1, "{:?}", n.chosen);
+        let c = |l: &str, p: f64| cand(l, interval(p, 0.004, 0.06), true, true);
+        let before = decide(
+            "p",
+            &[c("win", 0.05), c("noisy", 0.0)],
+            Rung::Three,
+            MIN_GAIN,
+        );
+        assert_eq!(before.accepted, Some(0), "{}", before.line);
+        let after = gate_on_preconditions(before, "p", &o, &recs, &n, &labels, 7, 300);
+        assert!(after.accepted.is_none(), "{}", after.line);
+        assert!(
+            after.line.contains("REJECT") && after.line.contains("underpowered"),
+            "{}",
+            after.line
+        );
+        // With only the stable winner the group is powered and the acceptance stands.
+        let (recs1, _) = recs_of(&o, &[&cur, &win]);
+        let n1 = nested_select(&o, &recs1, 2, 7, "k", 300);
+        let ok = decide("p", &[c("win", 0.05)], Rung::Three, MIN_GAIN);
+        let kept = gate_on_preconditions(ok, "p", &o, &recs1, &n1, &labels[..1], 7, 300);
+        assert_eq!(kept.accepted, Some(0), "{}", kept.line);
     }
 
     #[test]

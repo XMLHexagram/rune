@@ -32,7 +32,7 @@
 //! `rss-verdict` (design §2.3 and §6.2, as revised): the rows are the median of 5 fresh-process runs
 //! of each (track, cell); all `tracks x {chart_decode_none, bundle_decode_none}` must be there. It
 //! passes when the sum over all of them is at most 1.02x BASE's and every one is at most BASE's
-//! + max(4 MB, 10 %). With `--reference` (the Phase 0 tree) it only prints, and passes.
+//! + max(1 MB, 2 %) (the rule pre-registered in design §2.3; the 5a R2 loosening to 4 MB / 10 % is withdrawn). With `--reference` (the Phase 0 tree) it only prints, and passes.
 #![allow(unexpected_cfgs)]
 
 use std::collections::BTreeMap;
@@ -194,9 +194,26 @@ fn read_list(path: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The header `tracks` writes: the pinned hashes the list was made under.
-fn header(split: &str, manifest: &str) -> String {
-    format!("# perf_gate tracks: split dev, split_sha256={split} manifest_sha256={manifest}")
+/// FNV-1a (64 bit) of the track lines, each followed by a newline: the legacy build has no `sha2`.
+/// It detects an edit of the list, it is not a defence against a forger.
+fn list_digest(list: &[String]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in list.iter().flat_map(|t| t.bytes().chain(Some(b'\n'))) {
+        h ^= u64::from(byte);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The header `tracks` writes: the pinned hashes the list was made under, and the count and the
+/// digest of its tracks, so the legacy build (which cannot open the split) refuses a list in which
+/// any audio path was replaced, added or dropped after `tracks` wrote it.
+fn header(split: &str, manifest: &str, list: &[String]) -> String {
+    format!(
+        "# perf_gate tracks: split dev, split_sha256={split} manifest_sha256={manifest} tracks={} list_fnv1a64={}",
+        list.len(),
+        list_digest(list)
+    )
 }
 
 /// Refuses a list that is not of dev tracks of the pinned split, or has a track twice. The legacy
@@ -215,9 +232,9 @@ fn vet(args: &[String], list: &[String]) -> Result<()> {
 fn vet(args: &[String], list: &[String]) -> Result<()> {
     let text = fs::read_to_string(flag(args, "--tracks").context("--tracks FILE")?)?;
     let first = text.lines().next().unwrap_or("");
-    if first != header(PINNED_SPLIT, PINNED_MANIFEST) {
+    if first != header(PINNED_SPLIT, PINNED_MANIFEST, list) {
         bail!(
-            "the track list has no header of the pinned split and manifest: make it with `perf_gate tracks` of the current tree"
+            "the track list has no header of the pinned split and manifest, or its tracks are not the ones that header counts and digests: make it with `perf_gate tracks` of the current tree and do not edit it"
         );
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -281,7 +298,7 @@ fn tracks(args: &[String]) -> Result<()> {
     timed.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     list.extend(timed.into_iter().take(longest).map(|(_, a)| a));
     let out = flag(args, "--out").context("--out FILE")?;
-    let head = header(guard::SPLIT_SHA256, guard::MANIFEST_SHA256);
+    let head = header(guard::SPLIT_SHA256, guard::MANIFEST_SHA256, &list);
     fs::write(out, format!("{head}\n{}\n", list.join("\n")))?;
     eprintln!("{} tracks in {out}", list.len());
     Ok(())
@@ -492,10 +509,15 @@ fn verdict(args: &[String]) -> Result<bool> {
 
 type Rss = BTreeMap<(String, String), f64>;
 
+/// The single-row memory bound, `max(1 MB, 2 %)` over BASE (design §2.3), in kB.
+const ROW_FLOOR_KB: f64 = 1024.0;
+const ROW_SHARE: f64 = 0.02;
+
 /// The memory verdict (design §2.3 and §6.2 as revised in Phase 5a R2). One process's peak RSS of the
 /// same binary on the same track varies by 2 to 4 MB from run to run (measured), so each row is the
 /// median of 5 fresh-process runs and the rule is: the sum over all rows of NEW is at most 1.02x
-/// BASE's, and every row is at most BASE's + max(4 MB, 10 %). `expected` is the full set of rows both
+/// BASE's, and every row is at most BASE's + max(1 MB, 2 %), the original single-row bound (the 5a
+/// medians were within +560 kB on their worst row). `expected` is the full set of rows both
 /// must have: a missing row is an error, never skipped. With `reference` the numbers are printed
 /// and the verdict is a pass whatever they are.
 fn judge_rss(
@@ -521,7 +543,7 @@ fn judge_rss(
         let (b, x) = (base[key], new[key]);
         sb += b;
         sn += x;
-        if x > b + (4096.0f64).max(b * 0.10) {
+        if x > b + ROW_FLOOR_KB.max(b * ROW_SHARE) {
             over.push(format!("{} {}: {x:.0} kB over {b:.0} kB", key.1, key.0));
         }
         if x - b > worst.0 {
@@ -537,13 +559,13 @@ fn judge_rss(
         worst.1
     );
     for o in &over {
-        text += &format!("FAIL {o} (more than +max(4 MB, 10 %))\n");
+        text += &format!("FAIL {o} (more than +max(1 MB, 2 %))\n");
     }
     if reference {
         text += "RESULT: reference only (not gating)";
     } else {
         text += &format!(
-            "RESULT: {} (sum limit 1.02x, each row at most +max(4 MB, 10 %))",
+            "RESULT: {} (sum limit 1.02x, each row at most +max(1 MB, 2 %))",
             if ok { "PASS" } else { "FAIL" }
         );
     }
@@ -705,29 +727,28 @@ mod tests {
             ("d", 20_000.0),
         ]);
         let judge = |new: &Rss| judge_rss(&base, new, &want, false).unwrap().0;
-        // One row 3 MB up and one 3 MB down: the sum holds and every row is inside 4 MB.
+        // One row 0.9 MB up and one 0.9 MB down: the sum holds and every row is inside 1 MB.
         assert!(judge(&rss(&[
-            ("a", 23_000.0),
-            ("b", 17_000.0),
+            ("a", 20_900.0),
+            ("b", 19_100.0),
             ("c", 20_000.0),
             ("d", 20_000.0)
         ])));
-        // One row 5 MB up: over max(4 MB, 10 %) = 4 MB, though the sum is 1.0125x.
+        // One row 1.2 MB up: over max(1 MB, 2 % = 0.4 MB) = 1 MB, though the sum is 1.0015x.
         assert!(!judge(&rss(&[
-            ("a", 25_000.0),
+            ("a", 21_200.0),
             ("b", 20_000.0),
             ("c", 20_000.0),
             ("d", 20_000.0)
         ])));
-        // Every row 3 % up: each inside its bound, the sum over 1.02x.
+        // Every row 3 % up: each over its bound, and the sum over 1.02x.
         assert!(!judge(&rss(&[
             ("a", 20_600.0),
             ("b", 20_600.0),
             ("c", 20_600.0),
             ("d", 20_600.0)
         ])));
-        // A single big track: 40 MB may grow to 40.8 MB (the sum), not to 41 MB, though 41 MB is inside
-        // the +10 % row bound.
+        // A single big track: 40 MB may grow to 40.8 MB (the sum and the 2 % row bound), not to 41 MB.
         let big = rss(&[("a", 40_000.0)]);
         let one = |kb: f64| {
             judge_rss(&big, &rss(&[("a", kb)]), &keys(&["a"]), false)
@@ -766,5 +787,41 @@ mod tests {
         assert!(vet(&[], &list).is_err());
         let one = vec!["a".to_string()];
         assert!(vet(&["--split".into(), "test".into()], &one).is_err());
+    }
+
+    #[test]
+    fn the_header_digests_the_list_so_a_replaced_track_changes_it() {
+        let a = vec!["/d/a.wav".to_string(), "/d/b.wav".to_string()];
+        let swapped = vec!["/d/a.wav".to_string(), "/d/other.wav".to_string()];
+        let (h, h2) = (header("s", "m", &a), header("s", "m", &swapped));
+        assert_ne!(h, h2);
+        assert!(h.contains("tracks=2"), "{h}");
+        // Order, an added track and a dropped track change it too.
+        let reordered = vec![a[1].clone(), a[0].clone()];
+        assert_ne!(header("s", "m", &reordered), h);
+        assert_ne!(header("s", "m", &a[..1]), h);
+        assert_ne!(
+            list_digest(&[a[0].clone(), a[1].clone(), a[0].clone()]),
+            list_digest(&a)
+        );
+    }
+
+    #[cfg(perf_legacy)]
+    #[test]
+    fn the_legacy_build_refuses_a_list_whose_audio_path_was_replaced() {
+        let dir = std::env::temp_dir().join(format!("perf-legacy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let list = vec!["/d/a.wav".to_string(), "/d/b.wav".to_string()];
+        let write = |name: &str, head: &str, lines: &[String]| {
+            let p = dir.join(name);
+            fs::write(&p, format!("{head}\n{}\n", lines.join("\n"))).unwrap();
+            p.display().to_string()
+        };
+        let head = header(PINNED_SPLIT, PINNED_MANIFEST, &list);
+        let good = write("good.txt", &head, &list);
+        assert!(vet(&["--tracks".into(), good], &list).is_ok());
+        let edited = vec!["/d/a.wav".to_string(), "/tmp/elsewhere.wav".to_string()];
+        let bad = write("bad.txt", &head, &edited);
+        assert!(vet(&["--tracks".into(), bad], &edited).is_err());
     }
 }
