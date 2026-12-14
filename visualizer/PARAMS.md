@@ -29,6 +29,57 @@ inline tables are not checked. A constant that two files share a name for is wri
 A value that mirrors an analyzer value (`SILENT_LOUDNESS`, `PULSE_CONFIDENCE`) is classed with the
 analyzer's value, which is `none`.
 
+### Labels of Phase 5
+
+Phase 5 (TASK-4.39) moves the `none` rows. Each `none` row has a stable ID and one destination in the
+table `P5_MIGRATION` of `tests/ledger.rs`: `keep-none(<reason>)`, `class(<label>)`, `delete` or
+`relocate(<path>)`. The frozen history (`FROZEN_NONE`, `FROZEN_NONE_INLINE`) is never edited. The
+checks of `tests/p5_ledger/mod.rs` hold each destination against the code: every frozen ID is in
+the table once; a row has the class (or reason) and value the table says; a deleted symbol and its
+row are gone; a moved symbol is at its new path; the evidence of an entry (a real `#[test] fn` that
+names the symbol, a heading of `P5-PARAMS.md` with text under it, a commit, a line of a document)
+resolves. A row that becomes C carries one of these brackets, and a bare `C` is refused for it.
+Legacy rows keep their labels (a bare `C` stays valid for a row that is not a `class(...)` target).
+
+- **`C (contract: compat_v1)`**: the shared `compat_v1` code reads the value, a parity test pins it,
+  and a change alters the input of the Semantic Tone model. The ID is on `CONTRACT_COMPAT` and a
+  file `compat_v1::Extractor` builds on (`compat_v1.rs`, `front.rs`, `decode.rs`, `ndimage.rs`,
+  `np.rs`) names the symbol (an inline row: its `file:line` cell holds the literal).
+- **`C (contract: scene API)`**: the value is scene ABI, documented at `visualizer/docs/scenes.md:<line>`.
+  That line exists and holds the value.
+- **`C (policy-frozen: v1_frozen)`**: a front field of `Params::default()` that reaches the model only
+  through the literal `Params::v1_frozen()`. The policy is one shared front and no double run; the
+  note keeps "prototype choice, no tuning record". `policy_frozen_fields_equal_v1_frozen` checks
+  `default == v1_frozen` for each field of `POLICY_FROZEN`.
+- **`C (structural: <test>)`**: the constant is injected (made a parameter of the code under test)
+  and two other values give bit-identical output in every output field. The named test exists and
+  names the constant.
+- **`C (guard: <test>)`**: the value rejects or neutralises an input outside the musical domain. The
+  note holds the domain interval (the lower end the largest normal input, with a citation; the
+  upper end the smallest input outside the domain), a unit test pins both ends, an integration test
+  runs through the real consumer, and `P5-PARAMS.md#guards` has the dev executions and triggers
+  (zero executions is written as zero executions, never as "0 triggers").
+- **`C (derivation: ...)` and `C (routing: ...)`**: the formula or the routing table is in the note
+  and a named test asserts it.
+- **`C (mirror: <path>)`**: the code defines the constant as its target, with the conversion written
+  out (`const X: T = <path> [as T];`). The value cell is the path, and the class word follows the
+  target.
+- **`D (fit)`, `D (fit: incumbent confirmed)`, `D (plateau)`, `D (normalisation)`**: swept under the
+  pre-registered protocol (nested selection in grouped outer folds, a response and enough power
+  first). Each names `P5-PARAMS.md#<anchor>`, which holds the pre-registration commit and the
+  results table. A factor that fails stays `none`.
+- **`E (pending hand test)`**: display only. A code trace in `P5-PARAMS.md#e-trace` shows that every
+  consumer of the value only shapes something already decided (easing, a display floor or range, a
+  mapping from a measured level to a visual pace); nothing it feeds decides whether or when an
+  onset, hit, note, impact, silence, beat, lock or section is emitted, and nothing sets the song
+  time used for lookups.
+- **`none (<reason>)`**: the honest residual, with a reason: `no truth: drum onsets`, `no truth: live
+  onsets`, `no truth: sections`, `no truth: silence`, `no truth: lift/energy`, `no truth: lead
+  stream`, `masked in production: trusted_rhythm`, `diagnosed, not tuned: ...`, or a failed sweep
+  (`no response`, `underpowered`, `swept, unstable`). The class cell may say `none (<reason>)` only
+  for an ID whose destination is `keep-none` with that same reason. At Phase 5a every remaining
+  `none` row is `keep-none("pending")` and its class cell is a bare `none`.
+
 ## Constraint
 
 | name | where | value | source | class | note |
@@ -287,3 +338,5 @@ Numbers written inside functions, not named constants. Not checked by the ledger
 ## Class counts
 
 A / B / C / D / E / none, constants, `runtime.toml` and inline rows: **A 0 / B 0 / C 32 / D 1 / E 79 / none 63**. The constraint row is class A and is not in these counts. A ledger test recomputes them. Out of scope (`rhythm.rs`): **A 0 / B 0 / C 0 / D 0 / E 0 / none 39**.
+
+Phase 5a adds a `P5_MIGRATION` table to `tests/ledger.rs` (102 stable IDs, 99 named and 3 inline, all `keep-none("pending")`) and changes no class: the counts above stand.

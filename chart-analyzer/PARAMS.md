@@ -27,6 +27,57 @@ A value that matches a paper or a library only in its number is `none`, with the
 "anchor" in the source column and a note on the mismatch (a different hop, filterbank or method).
 Stages 1 to 3 of the plan were meant to move rows out of `none`. Stage 3 relaxes the plan's milestone "no `none` anywhere in `chart-analyzer`" (plan-v4:59): a `none` row now says why it has none in its source cell (`none (hand-tuned ...)`, `none (structural ...)`, `none (a guard ...)`, `none (prototype choice ...)`, `none (diagnostics-only ...)`), or names the anchor that matches it only in number. A source that suggests another value is in the section "Rows whose source suggests another value", and the values were not changed.
 
+### Labels of Phase 5
+
+Phase 5 (TASK-4.39) moves the `none` rows. Each `none` row has a stable ID and one destination in the
+table `P5_MIGRATION` of `tests/ledger.rs`: `keep-none(<reason>)`, `class(<label>)`, `delete` or
+`relocate(<path>)`. The frozen history (`FROZEN_NONE`, `FROZEN_NONE_INLINE`) is never edited. The
+checks of `tests/p5_ledger/mod.rs` hold each destination against the code: every frozen ID is in
+the table once; a row has the class (or reason) and value the table says; a deleted symbol and its
+row are gone; a moved symbol is at its new path; the evidence of an entry (a real `#[test] fn` that
+names the symbol, a heading of `P5-PARAMS.md` with text under it, a commit, a line of a document)
+resolves. A row that becomes C carries one of these brackets, and a bare `C` is refused for it.
+Legacy rows keep their labels (a bare `C` stays valid for a row that is not a `class(...)` target).
+
+- **`C (contract: compat_v1)`**: the shared `compat_v1` code reads the value, a parity test pins it,
+  and a change alters the input of the Semantic Tone model. The ID is on `CONTRACT_COMPAT` and a
+  file `compat_v1::Extractor` builds on (`compat_v1.rs`, `front.rs`, `decode.rs`, `ndimage.rs`,
+  `np.rs`) names the symbol (an inline row: its `file:line` cell holds the literal).
+- **`C (contract: scene API)`**: the value is scene ABI, documented at `visualizer/docs/scenes.md:<line>`.
+  That line exists and holds the value.
+- **`C (policy-frozen: v1_frozen)`**: a front field of `Params::default()` that reaches the model only
+  through the literal `Params::v1_frozen()`. The policy is one shared front and no double run; the
+  note keeps "prototype choice, no tuning record". `policy_frozen_fields_equal_v1_frozen` checks
+  `default == v1_frozen` for each field of `POLICY_FROZEN`.
+- **`C (structural: <test>)`**: the constant is injected (made a parameter of the code under test)
+  and two other values give bit-identical output in every output field. The named test exists and
+  names the constant.
+- **`C (guard: <test>)`**: the value rejects or neutralises an input outside the musical domain. The
+  note holds the domain interval (the lower end the largest normal input, with a citation; the
+  upper end the smallest input outside the domain), a unit test pins both ends, an integration test
+  runs through the real consumer, and `P5-PARAMS.md#guards` has the dev executions and triggers
+  (zero executions is written as zero executions, never as "0 triggers").
+- **`C (derivation: ...)` and `C (routing: ...)`**: the formula or the routing table is in the note
+  and a named test asserts it.
+- **`C (mirror: <path>)`**: the code defines the constant as its target, with the conversion written
+  out (`const X: T = <path> [as T];`). The value cell is the path, and the class word follows the
+  target.
+- **`D (fit)`, `D (fit: incumbent confirmed)`, `D (plateau)`, `D (normalisation)`**: swept under the
+  pre-registered protocol (nested selection in grouped outer folds, a response and enough power
+  first). Each names `P5-PARAMS.md#<anchor>`, which holds the pre-registration commit and the
+  results table. A factor that fails stays `none`.
+- **`E (pending hand test)`**: display only. A code trace in `P5-PARAMS.md#e-trace` shows that every
+  consumer of the value only shapes something already decided (easing, a display floor or range, a
+  mapping from a measured level to a visual pace); nothing it feeds decides whether or when an
+  onset, hit, note, impact, silence, beat, lock or section is emitted, and nothing sets the song
+  time used for lookups.
+- **`none (<reason>)`**: the honest residual, with a reason: `no truth: drum onsets`, `no truth: live
+  onsets`, `no truth: sections`, `no truth: silence`, `no truth: lift/energy`, `no truth: lead
+  stream`, `masked in production: trusted_rhythm`, `diagnosed, not tuned: ...`, or a failed sweep
+  (`no response`, `underpowered`, `swept, unstable`). The class cell may say `none (<reason>)` only
+  for an ID whose destination is `keep-none` with that same reason. At Phase 5a every remaining
+  `none` row is `keep-none("pending")` and its class cell is a bare `none`.
+
 ## Units
 
 One fine frame is 220 samples at 22050 Hz = 9.977 ms (100.23 frames/s). One coarse frame is 1102
@@ -318,3 +369,5 @@ No row changed class: for every number above that equals a source's, the method 
 ## Class counts
 
 A / B / C / D / E / none over all rows above (constants, fields and inline literals): **A 22 / B 14 / C 53 / D 15 / E 6 / none 121** (231 rows; Phase 5a deletes the unused constant `MIN_SECONDS`, one `none` row, no value changed; the earlier "C 38 / D 9" left out the six `odd_*` class D rows of Phase 2a and fifteen class C rows, counted over the tables above) (stage P splits `median_bins` from `median_size`: one more `none` row, no value changed; stage 3 Part B, the ledger pass over the 121 `none` rows, changes no class: every source opened either differs in value or matches in number only; each row now says why it has none; stage 3 Part A adds 18 constant rows in `curves.rs` and `loudness.rs` (A 9, B 7, C 2) and 7 inline rows (A 2, C 4, none 1): the counts before it, by a count of the rows, were A 9 / B 7 / C 13 / D 5 / none 120, one more B and one more C than this line said; stage 2 C2 adds `drum_window` (D) and `drum_merge` (C) and re-sources `drum_a` and `drum_b` (still D, no longer provisional); stage 1 adds four class D rows: `drum_a`, `drum_b`, `drum_stream` and `MEASURE_BAND`; stage 2.0 adds fifteen diagnostics-only rows, none of them read by the analysis: eleven for the candidate onset functions (8 A, 1 B, 2 C) and four for the pulse (1 A, 1 C, 2 none)). Phase 1 of viz-arch adds 8 constants, 5 `Params` fields and 6 inline rows, none of class `none`: the `none` rows are the 122 of `75f32794a`, pinned by name and value in `tests/ledger.rs` (`FROZEN_NONE`), which also requires every class-D row to name a link or a repository file (only the five rows of stage 1 and 2 keep their `/Volumes/SSD2T2/tmp/stage*` reports, `LEGACY_D_ROWS`). Phase 3a of viz-arch adds 12 `Params` fields for the semantic prior (5 C, 7 E), none of class `none`. Phase 3b moves four of the seven (`prior_min_conf`, `drum_clear_upper`, `prior_drum_atten_max`, `drum_w_min_ambig`) from E to D with the report `chart-analyzer/P3-PRIOR-EVAL.md`; the tempo and beatless fields stay E because no head feeds them. The three `anticipation_*` fields are class E, pending the Phase 4 hand test: nothing reads the curve until then.
+
+Phase 5a adds a `P5_MIGRATION` table to `tests/ledger.rs` (122 stable IDs, all `keep-none("pending")` except the deleted `MIN_SECONDS`) and changes no class. The `none` count is the 122 of `FROZEN_NONE` less the `delete` entries: 121.
