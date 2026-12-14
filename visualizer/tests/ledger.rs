@@ -21,6 +21,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+// The checks of the Phase 5 migration table are shared with `chart-analyzer/tests/ledger.rs`.
+#[path = "../../chart-analyzer/tests/p5_ledger/mod.rs"]
+mod p5_ledger;
+use p5_ledger::{
+    Dest, Disk, Env, Migration, cited_lines, covers_every_frozen_id_once, dest_of,
+    destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for, literals,
+    mirrors_hold, pending, table_rows,
+};
+
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
 /// exist; the moments are in `moments.rs`. `rhythm.rs` is the live tracker: out of scope for the
 /// analysis but ledgered.
@@ -168,6 +177,226 @@ const FROZEN_NONE_INLINE: &[&str] = &[
 fn read(path: &str) -> String {
     let full = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
     fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()))
+}
+
+/// Where each stable ID of the frozen `none` rows goes (Phase 5, design section 3.6): the 99 named
+/// rows and the 3 inline ones (the inline rows have no value to check). At Phase 5a every ID stays
+/// `none` for now (`pending`). The frozen lists above are history and are never edited.
+/// `chart-analyzer/tests/p5_ledger/mod.rs` has the checks.
+const P5_MIGRATION: [Migration; 102] = [
+    pending("SEEK_THRESHOLD", "0.3"),
+    pending("CLOCK_PULL", "0.1"),
+    pending("SILENT_LOUDNESS", "0.05"),
+    pending("SILENT_SPAN", "1.0"),
+    pending("LEVEL_RANK", "0.5"),
+    pending("MOTION_OCTAVE_MAX", "3"),
+    pending("CHART_HIT_MIN", "0.3"),
+    pending("LIVE_HIT_MIN", "0.5"),
+    pending("HIT_MAX_FRAME", "2.0"),
+    pending("TEMPO_STEP", "2.0"),
+    pending("TEMPO_EXACT", "0.5"),
+    pending("TEMPO_FEEL_SLOW", "70.0"),
+    pending("TEMPO_FEEL_FAST", "110.0"),
+    pending("CLOCK_ARRIVED", "0.002"),
+    pending("METER_MIN", "2.0"),
+    pending("METER_MAX", "7.0"),
+    pending("LOCK_BEATS", "2.5"),
+    pending("LOCK_SMOOTH", "0.3"),
+    pending("LEVEL_BINS", "16"),
+    pending("LEVEL_MEMORY", "180.0"),
+    pending("INTENSITY_ENERGY_FLOOR", "0.6"),
+    pending("INTENSITY_ENERGY_SPAN", "1.0"),
+    pending("CUE_LIFT", "0.1"),
+    pending("CUE_LOCKED", "0.5"),
+    pending("NOTE_RISE", "0.35"),
+    pending("NOTE_SLOW", "0.6"),
+    pending("NOTE_GAP", "0.1"),
+    pending("NOTE_MIN_STRENGTH", "0.4"),
+    pending("CHART_NOTE_MIN", "0.3"),
+    pending("BAND_ATTACK", "0.03"),
+    pending("BAND_RELEASE", "0.2"),
+    pending("IMPACT_LEVEL", "0.95"),
+    pending("IMPACT_DRIVE", "0.55"),
+    pending("IMPACT_GAP", "6.0"),
+    pending("PULSE_CONFIDENCE", "0.3"),
+    pending("MAX_WALL_DT", "1.0"),
+    pending("MAX_JUMP", "8.0"),
+    pending("FOLLOWED", "0.5"),
+    pending("AUDIBLE_FULL", "0.25"),
+    pending("SPECTRUM_WIDTH", "256"),
+    pending("SPECTRUM_ROWS", "128"),
+    pending("WAVEFORM_WIDTH", "1024"),
+    pending("FFT_SIZE", "2048"),
+    pending(
+        "scene/audio.rs::BANDS",
+        "[(20.0, 250.0), (250.0, 4_000.0), (4_000.0, 16_000.0)]",
+    ),
+    pending("LEVEL_ATTACK", "0.03"),
+    pending("LEVEL_RELEASE", "0.15"),
+    pending("LEVEL_AVERAGE", "5.0"),
+    pending("FEEL_WINDOW", "8.0"),
+    pending("FEEL_EVERY", "0.5"),
+    pending("FEEL_RATE", "100.0"),
+    pending("FEEL_FFT", "1024"),
+    pending("MAX_OPTIONS", "64"),
+    pending("moments.strong.strength", "0.8"),
+    pending("moments.medium@cues.strength", "0.5"),
+    pending("moments.medium@impacts.strength", "0.0"),
+    pending("director.cadence.below", "0.35"),
+    pending("director.cadence.above", "0.71"),
+    pending("director.burst.lift", "0.1"),
+    pending("look.change.strength", "0.5"),
+    pending("look.change.strength_unlabelled", "0.0"),
+    pending("HOPS_PER_SECOND", "100.0"),
+    pending("WINDOW_SECONDS", "0.02"),
+    pending("FLUX_LAG", "2"),
+    pending(
+        "rhythm.rs::BANDS",
+        "[(30.0, 160.0), (160.0, 4_000.0), (5_000.0, 16_000.0)]",
+    ),
+    pending("COMPRESSION", "1_000.0"),
+    pending("FLUX_FLOOR", "0.02"),
+    pending("FLUX_AVERAGE_SECONDS", "3.0"),
+    pending("HISTORY_SECONDS", "10.0"),
+    pending("TEMPO_WINDOW_SECONDS", "8.0"),
+    pending("TEMPO_MIN_SECONDS", "2.5"),
+    pending("TEMPO_EVERY", "25"),
+    pending("MIN_BPM", "50.0"),
+    pending("MAX_BPM", "220.0"),
+    pending("PRIOR_BPM", "150.0"),
+    pending("PRIOR_OCTAVES", "1.0"),
+    pending(
+        "MULTIPLES",
+        "[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]",
+    ),
+    pending("SAME_TEMPO", "0.04"),
+    pending("KEEP_SHARE", "0.8"),
+    pending("RIVAL_ESTIMATES", "4"),
+    pending("TEMPO_FOLLOW", "0.3"),
+    pending("COMB_BEATS", "8"),
+    pending("COMB_DECAY", "0.85"),
+    pending("LOCK_GAIN", "0.6"),
+    pending("RATE_GAIN", "0.05"),
+    pending("MAX_RATE_CHANGE", "0.3"),
+    pending("MAX_RATE_DRIFT", "0.05"),
+    pending("DRIFT_LEAK_SECONDS", "8.0"),
+    pending("PHASE_REACH", "0.2"),
+    pending("RIVAL_PHASE", "1.3"),
+    pending("RIVAL_PHASE_SECONDS", "1.5"),
+    pending("CONFIDENCE_SECONDS", "0.7"),
+    pending("UNSURE", "0.15"),
+    pending("UNLOCK_SECONDS", "2.0"),
+    pending("ONSET_DECAY_SECONDS", "0.06"),
+    pending("PEAK_DECAY_SECONDS", "5.0"),
+    pending("MIN_PEAK", "3.0"),
+    pending("ENERGY_SHORT_SECONDS", "1.0"),
+    pending("ENERGY_LONG_SECONDS", "20.0"),
+    pending("SILENT_POWER", "1e-7"),
+    pending("onset event strength", ""),
+    pending("section accent strength", ""),
+    pending("feel to tempo, 3 Hz and 7 Hz", ""),
+];
+
+/// The rows of the analyzer: with these, 224 stable IDs in all.
+const ANALYZER_IDS: usize = 122;
+const TOTAL_IDS: usize = 224;
+
+fn frozen_pairs() -> Vec<(String, String)> {
+    FROZEN_NONE
+        .iter()
+        .map(|&(n, v)| (n.to_string(), v.to_string()))
+        .chain(
+            FROZEN_NONE_INLINE
+                .iter()
+                .map(|&n| (n.to_string(), String::new())),
+        )
+        .collect()
+}
+
+fn env(files: &Disk) -> Env<'_> {
+    let mut declared = BTreeMap::new();
+    for file in SOURCES {
+        for (name, _, value) in consts(&read(&format!("src/{file}"))) {
+            declared.insert(name, value);
+        }
+    }
+    Env {
+        files,
+        rows: table_rows(&read("PARAMS.md")),
+        declared,
+        // The visualizer has no value the frozen `compat_v1` reads and no `Params` field.
+        contract_compat: &[],
+        policy_frozen: &[],
+        compat_files: &[],
+    }
+}
+
+#[test]
+fn migration_covers_every_frozen_id_once() {
+    covers_every_frozen_id_once(&P5_MIGRATION, &frozen_pairs()).unwrap();
+    assert_eq!(
+        P5_MIGRATION.len(),
+        FROZEN_NONE.len() + FROZEN_NONE_INLINE.len()
+    );
+    assert_eq!(P5_MIGRATION.len(), 102);
+    // 122 in the analyzer and 102 here are the 224 rows of class none of Phase 5; the analyzer's
+    // own table is counted from its text (its entries are the lines that open a table call).
+    assert_eq!(ANALYZER_IDS + P5_MIGRATION.len(), TOTAL_IDS);
+    let analyzer = read("../chart-analyzer/tests/ledger.rs");
+    let table = analyzer
+        .split("const P5_MIGRATION")
+        .nth(1)
+        .and_then(|t| t.split("\n];").next())
+        .expect("the analyzer's P5_MIGRATION");
+    let entries = table
+        .lines()
+        .filter(|l| {
+            ["pending(", "delete(", "class(", "relocate(", "keep_none("]
+                .iter()
+                .any(|k| l.starts_with(&format!("    {k}")))
+        })
+        .count();
+    assert_eq!(
+        entries, ANALYZER_IDS,
+        "the analyzer's P5_MIGRATION has that many entries"
+    );
+    // At 5a no ID of the visualizer moves.
+    assert!(
+        P5_MIGRATION
+            .iter()
+            .all(|m| m.dest == Dest::KeepNone("pending"))
+    );
+}
+
+#[test]
+fn migration_destinations_hold() {
+    let disk = Disk::here();
+    destinations_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    // The `none` rows of PARAMS.md are the migration's, less what it moves.
+    let md = read("PARAMS.md");
+    let (inside, outside) = class_counts(&md);
+    assert_eq!(inside[5] + outside[5], P5_MIGRATION.len());
+}
+
+#[test]
+fn class_brackets_name_evidence_that_exists() {
+    let disk = Disk::here();
+    evidence_and_labels_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+}
+
+#[test]
+fn mirrors_are_defined_as_their_target() {
+    let disk = Disk::here();
+    // `METER_MIN`, `METER_MAX` and `CUE_LOCKED` become `C (mirror: <path>)` in a later phase; the
+    // check runs on whatever the table holds.
+    let n = mirrors_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    assert_eq!(
+        n,
+        P5_MIGRATION
+            .iter()
+            .filter(|m| matches!(m.dest, Dest::Class(l) if l.starts_with("C (mirror:")))
+            .count()
+    );
 }
 
 /// What a row says of a value: the text itself, whitespace collapsed, or `(long)`.
@@ -367,12 +596,10 @@ fn class_word(class: &str) -> &str {
     class.split(" (").next().unwrap_or("")
 }
 
-/// Whether `class` is A, B, C, D, E or none, with a note in brackets after it.
+/// Whether `class` is A, B, C, D, E or none, with a note in brackets after it, whatever the
+/// migration table says of the row (see `is_class_for`: `none (<reason>)` needs the table).
 fn is_class(class: &str) -> bool {
-    let word = class.split(" (").next().unwrap_or("");
-    let note_ok =
-        class == word || (class.starts_with(&format!("{word} (")) && class.ends_with(')'));
-    ["A", "B", "C", "D", "E", "none"].contains(&word) && note_ok
+    is_class_for(class, None)
 }
 
 #[test]
@@ -425,7 +652,7 @@ fn every_constant_and_toml_number_has_one_right_row_and_every_row_something_to_n
         assert_eq!(row.place, want.place, "the place of {}", row.name);
         assert_eq!(row.value, want.value, "the value of {}", row.name);
         assert!(
-            is_class(&row.class),
+            is_class_for(&row.class, dest_of(&P5_MIGRATION, &row.name)),
             "the class of {} is {:?}",
             row.name,
             row.class
@@ -565,7 +792,10 @@ fn only_the_frozen_rows_are_none_and_a_class_d_row_names_its_protocol() {
         .collect();
     none_rows_are_frozen(&named, &inline, FROZEN_NONE, FROZEN_NONE_INLINE).unwrap();
     for (name, class) in inline_rows(&md) {
-        assert!(is_class(&class), "the class of {name} is {class:?}");
+        assert!(
+            is_class_for(&class, dest_of(&P5_MIGRATION, &name)),
+            "the class of {name} is {class:?}"
+        );
     }
     let mut all = rows(&md);
     all.extend(inline_full_rows(&md));
@@ -736,122 +966,6 @@ fn an_inline_class_d_row_without_a_protocol_file_that_exists_is_refused() {
 }
 
 // ---- Inline `file:line` cells (design §3.6.6) ----
-
-/// The numbers and the constant-like identifiers (`EPS32`: upper case, a letter first, at least
-/// three characters) that a piece of text names. Digits inside an identifier or a word are not
-/// numbers; `0..1` is the numbers 0 and 1.
-fn literals(text: &str) -> (Vec<f64>, Vec<String>) {
-    let chars: Vec<char> = text.chars().collect();
-    let (mut numbers, mut idents) = (vec![], vec![]);
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            let constant_like = word.len() >= 3
-                && word.starts_with(|c: char| c.is_ascii_uppercase())
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-            if constant_like {
-                idents.push(word);
-            }
-        } else if c.is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
-                i += 1;
-            }
-            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                i += 1;
-                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
-                    i += 1;
-                }
-            }
-            let word: String = chars[start..i].iter().filter(|c| **c != '_').collect();
-            if let Ok(n) = word.parse::<f64>() {
-                numbers.push(n);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    (numbers, idents)
-}
-
-/// The `(file, lines)` a `where` cell cites: `moments.rs:50/:51` is `("moments.rs", [50, 51])`.
-/// A cell with no line number (a function name, a bare file) cites none: `None`.
-fn cited_lines(place: &str) -> Option<(String, Vec<usize>)> {
-    let place = place.trim().trim_matches('`');
-    let colon = place
-        .char_indices()
-        .find(|(i, c)| *c == ':' && place[i + 1..].starts_with(|d: char| d.is_ascii_digit()))?
-        .0;
-    let lines: Vec<usize> = place[colon..]
-        .split('/')
-        .map(|part| part.trim_start_matches(':').parse::<usize>())
-        .collect::<Result<_, _>>()
-        .ok()?;
-    Some((place[..colon].to_string(), lines))
-}
-
-/// Whether the value cell of an inline row holds at the lines its `where` cell cites: every
-/// number and identifier of the value cell is on one of the cited lines, and every cited line
-/// holds at least one of them. `source` gives the text of a file (under `src/`).
-fn inline_cell_holds(
-    place: &str,
-    value: &str,
-    source: &dyn Fn(&str) -> String,
-) -> Result<(), String> {
-    let Some((file, cited)) = cited_lines(place) else {
-        return Ok(());
-    };
-    let text = source(&file);
-    let all: Vec<&str> = text.lines().collect();
-    let (numbers, idents) = literals(value);
-    if numbers.is_empty() && idents.is_empty() {
-        return Err(format!(
-            "{place}: the value cell {value:?} names no number to check"
-        ));
-    }
-    let mut seen_numbers: Vec<f64> = vec![];
-    let mut seen_idents: Vec<String> = vec![];
-    for &n in &cited {
-        let line = n
-            .checked_sub(1)
-            .and_then(|i| all.get(i))
-            .ok_or_else(|| format!("{place}: {file} has no line {n}"))?;
-        let (line_numbers, line_idents) = literals(line);
-        let holds_one = numbers.iter().any(|v| line_numbers.contains(v))
-            || idents.iter().any(|v| line_idents.contains(v));
-        if !holds_one {
-            return Err(format!(
-                "{place}: line {n} of {file} holds none of the value {value:?}: {}",
-                line.trim()
-            ));
-        }
-        seen_numbers.extend(line_numbers);
-        seen_idents.extend(line_idents);
-    }
-    for v in &numbers {
-        if !seen_numbers.contains(v) {
-            return Err(format!(
-                "{place}: the number {v} of {value:?} is on none of the cited lines"
-            ));
-        }
-    }
-    for v in &idents {
-        if !seen_idents.contains(v) {
-            return Err(format!(
-                "{place}: {v} of {value:?} is on none of the cited lines"
-            ));
-        }
-    }
-    Ok(())
-}
 
 #[test]
 fn inline_file_line_cells_hold_their_values() {

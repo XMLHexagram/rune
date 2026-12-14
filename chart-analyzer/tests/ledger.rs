@@ -19,6 +19,13 @@ use std::path::Path;
 
 use chart_analyzer::Params;
 
+mod p5_ledger;
+use p5_ledger::{
+    Dest, Disk, Env, Migration, compat_v1_file_rows, covers_every_frozen_id_once, delete, deletes,
+    dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, inline_rows,
+    is_class_for, mirrors_hold, pending, table_rows,
+};
+
 /// The files whose constants the ledger covers.
 const SOURCES: [&str; 16] = [
     "back.rs",
@@ -182,12 +189,10 @@ fn rows(md: &str) -> Vec<Row> {
         .collect()
 }
 
-/// Whether `class` is A, B, C, D, E or none, with a note in brackets after it.
+/// Whether `class` is A, B, C, D, E or none, with a note in brackets after it, whatever the
+/// migration table says of the row (see `is_class_for`: `none (<reason>)` needs the table).
 fn is_class(class: &str) -> bool {
-    let word = class.split(" (").next().unwrap_or("");
-    let note_ok =
-        class == word || (class.starts_with(&format!("{word} (")) && class.ends_with(')'));
-    ["A", "B", "C", "D", "E", "none"].contains(&word) && note_ok
+    is_class_for(class, None)
 }
 
 #[test]
@@ -251,7 +256,7 @@ fn every_constant_and_field_has_one_right_row_and_every_row_a_constant_or_field(
         assert_eq!(row.place, want.place, "the place of {}", row.name);
         assert_eq!(row.value, want.value, "the value of {}", row.name);
         assert!(
-            is_class(&row.class),
+            is_class_for(&row.class, dest_of(&P5_MIGRATION, &row.name)),
             "the class of {} is {:?}",
             row.name,
             row.class
@@ -299,8 +304,10 @@ fn the_frozen_compat_v1_mirror_is_exempt_and_says_so() {
             "{file} must say in its header that it is frozen"
         );
     }
-    assert!(
-        !params_md.contains("compat_v1"),
+    // A label or a test name may say `compat_v1`; a row of the mirror's own file may not.
+    assert_eq!(
+        compat_v1_file_rows(&table_rows(&params_md)),
+        Vec::<String>::new(),
         "PARAMS.md holds the modern analysis' values only; compat_v1 is exempt"
     );
 }
@@ -504,6 +511,377 @@ const FROZEN_NONE: [(&str, &str); 122] = [
     ),
 ];
 
+/// Where each stable ID of the frozen `none` rows goes (Phase 5, design section 3.6). At Phase 5a
+/// every ID stays `none` for now (`pending`) except `MIN_SECONDS`, which is gone: the first phase
+/// that moves a row changes its entry in the same commit as the code and `PARAMS.md`. The frozen
+/// list above is history and is never edited. `tests/p5_ledger/mod.rs` has the checks.
+const P5_MIGRATION: [Migration; 122] = [
+    pending("N", "1024"),
+    pending("HOP", "220"),
+    pending("CN", "4096"),
+    pending("CHOP", "1102"),
+    pending("EPS", "1e-9"),
+    pending("EPS32", "1e-9"),
+    pending("BLOCK", "256"),
+    pending("PUSH", "8192"),
+    pending("TIMBRE_BANDS", "24"),
+    pending("BPM_STEP", "1.0"),
+    pending("HARMONICS", "3"),
+    pending("TIMBRE_COEFFS", "12"),
+    pending("MAX_CONSECUTIVE_DECODE_ERRORS", "16"),
+    pending("SINC_LEN", "256"),
+    pending("OVERSAMPLING", "256"),
+    pending("CHUNK", "4096"),
+    pending("MIN_SAMPLE_RATE", "1000"),
+    pending("MAX_SAMPLE_MAGNITUDE", "1.0e12"),
+    pending("HELD", "2 * CHUNK"),
+    delete(
+        "MIN_SECONDS",
+        "6.0",
+        "test:no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a",
+    ),
+    pending("Params::median_size", "17"),
+    pending("Params::median_bins", "17"),
+    pending("Params::compression", "1000.0"),
+    pending("Params::chroma_range", "(80.0, 5000.0)"),
+    pending("Params::chroma_compression", "100.0"),
+    pending("Params::timbre_range", "(60.0, 10000.0)"),
+    pending("Params::timbre_floor", "1e-8"),
+    pending("Params::loud_floor", "1e-10"),
+    pending(
+        "Params::raw_low",
+        "FluxBand { lo: 30.0, hi: 160.0, lag: 2 }",
+    ),
+    pending(
+        "Params::raw_mid",
+        "FluxBand { lo: 160.0, hi: 4000.0, lag: 2 }",
+    ),
+    pending(
+        "Params::raw_high",
+        "FluxBand { lo: 5000.0, hi: 11000.0, lag: 2 }",
+    ),
+    pending(
+        "Params::raw_harmonic",
+        "FluxBand { lo: 250.0, hi: 5000.0, lag: 4 }",
+    ),
+    pending(
+        "Params::band_low",
+        "FluxBand { lo: 30.0, hi: 160.0, lag: 2 }",
+    ),
+    pending(
+        "Params::band_mid",
+        "FluxBand { lo: 160.0, hi: 4000.0, lag: 2 }",
+    ),
+    pending(
+        "Params::band_high",
+        "FluxBand { lo: 5000.0, hi: 11000.0, lag: 2 }",
+    ),
+    pending("Params::flux_max_size", "3"),
+    pending("Params::energy_low_end", "160.0"),
+    pending("Params::energy_mid_end", "4000.0"),
+    pending("Params::energy_high_start", "5000.0"),
+    pending("Params::odf_sigma", "1.0"),
+    pending("Params::scale_percentile", "98.0"),
+    pending("Params::odf_ceiling", "1.5"),
+    pending("Params::local_seconds", "3.0"),
+    pending("Params::local_floor", "0.1"),
+    pending("Params::clarity_from", "0.1"),
+    pending("Params::clarity_range", "0.25"),
+    pending("Params::min_pulse", "0.3"),
+    pending("Params::pulse_percentile", "75.0"),
+    pending("Params::skipped_beat", "1.5"),
+    pending("Params::half_beat_span", "16"),
+    pending("Params::half_beat_min", "8"),
+    pending("Params::bpm_span", "16"),
+    pending("Params::near_frames", "3"),
+    pending("Params::meter_min_beats", "16"),
+    pending("Params::meters", "[(4, 1.0), (3, 0.8)]"),
+    pending("Params::downbeat_weights", "[1.0, 0.7, -0.7, 0.3]"),
+    pending("Params::meter_margin", "0.6"),
+    pending("Params::strength_full", "3.0"),
+    pending("Params::percussive_sigma", "0.1"),
+    pending("Params::bright_low_percentile", "5.0"),
+    pending("Params::bright_high_percentile", "95.0"),
+    pending("Params::bright_sound", "0.1"),
+    pending("Params::loud_top_percentile", "99.0"),
+    pending("Params::loud_floor_percentile", "5.0"),
+    pending("Params::loud_range_db", "40.0"),
+    pending(
+        "Params::multiples",
+        "[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]",
+    ),
+    pending("Params::min_bpm", "50.0"),
+    pending("Params::max_bpm", "220.0"),
+    pending("Params::prior_bpm", "140.0"),
+    pending("Params::tempo_win", "8.0"),
+    pending("Params::tempo_step", "1.0"),
+    pending("Params::feel_win", "8.0"),
+    pending("Params::feel_step", "2.0"),
+    pending("Params::feel_band", "(0.5, 12.0)"),
+    pending("Params::feel_fast", "5.8"),
+    pending("Params::fast_below", "108.0"),
+    pending("Params::double_tolerance", "0.1"),
+    pending("Params::tempo_change", "30.0"),
+    pending("Params::anchor_width", "0.75"),
+    pending("Params::evidence_floor", "0.001"),
+    pending("Params::beat_tightness", "100.0"),
+    pending("Params::loud_weight", "2.0"),
+    pending("Params::compare_seconds", "10.0"),
+    pending("Params::min_kernel", "4"),
+    pending("Params::section_seconds", "8.0"),
+    pending("Params::min_section_units", "2"),
+    pending("Params::section_threshold", "0.2"),
+    pending("Params::seconds_per_section", "12.0"),
+    pending("Params::snap_confidence", "0.3"),
+    pending("Params::half_second", "0.5"),
+    pending("Params::same_section", "0.75"),
+    pending("Params::phrase_unit", "0.25"),
+    pending("Params::phrase_kernel", "8"),
+    pending("Params::phrase_radius", "6"),
+    pending("Params::phrase_threshold", "0.3"),
+    pending("Params::phrase_min_loudness", "0.05"),
+    pending("Params::pick_gaps", "[0.06, 0.06, 0.04, 0.1]"),
+    pending("Params::pick_delta", "0.12"),
+    pending("Params::pick_average", "0.25"),
+    pending("Params::pick_floor", "0.2"),
+    pending("Params::min_lead", "1.5"),
+    pending("Params::lead_step", "0.25"),
+    pending("Params::busy_sigma", "0.7"),
+    pending("Params::busy_percentile", "95.0"),
+    pending("Params::busy_ceiling", "1.5"),
+    pending("Params::share_sigma", "1.0"),
+    pending("Params::share_power", "0.3"),
+    pending("Params::share_base", "0.3"),
+    pending("Params::silence", "0.05"),
+    pending("Params::min_salience", "0.15"),
+    pending("Params::takeover_ratio", "1.3"),
+    pending("Params::takeover_steps", "4"),
+    pending("Params::lead_sound", "0.1"),
+    pending("tempo lag window", "4 beats of the slowest tempo"),
+    pending(
+        "multiple search half-width",
+        "int(0.5 (m - 1)) frames for the multiple m",
+    ),
+    pending("clarity peak half-width", "+-2 frames = 20 ms"),
+    pending("beat tail", "the last 2 periods"),
+    pending("spectral flux lag", "2 frames back"),
+    pending("section smoothing", "uniform filter of 2 units"),
+    pending("novelty taper", "Gaussian, sigma 0.5 of the half-width"),
+    pending("pick minimum average window", "3 frames"),
+    pending(
+        "HCDF silence guard",
+        "ζ = 0` where the L1 norm of the chroma is below `EPS32",
+    ),
+];
+
+/// The rows of the other crate: with these, 224 stable IDs in all.
+const VISUALIZER_IDS: usize = 102;
+const TOTAL_IDS: usize = 224;
+
+/// The IDs whose value the shared `compat_v1` code reads (`C (contract: compat_v1)`).
+const CONTRACT_COMPAT: [&str; 10] = [
+    "HOP",
+    "CN",
+    "CHOP",
+    "TIMBRE_BANDS",
+    "TIMBRE_COEFFS",
+    "SINC_LEN",
+    "OVERSAMPLING",
+    "EPS",
+    "EPS32",
+    "spectral flux lag",
+];
+
+/// The files `compat_v1::Extractor` builds on.
+const COMPAT_FILES: [&str; 5] = [
+    "compat_v1.rs",
+    "front.rs",
+    "decode.rs",
+    "ndimage.rs",
+    "np.rs",
+];
+
+/// The 19 front fields of `Params::default()` that are `C (policy-frozen: v1_frozen)`: they reach
+/// the Semantic Tone model only through the literal `Params::v1_frozen()`.
+const POLICY_FROZEN: [&str; 19] = [
+    "median_size",
+    "median_bins",
+    "compression",
+    "chroma_range",
+    "chroma_compression",
+    "timbre_range",
+    "timbre_floor",
+    "loud_floor",
+    "raw_low",
+    "raw_mid",
+    "raw_high",
+    "raw_harmonic",
+    "band_low",
+    "band_mid",
+    "band_high",
+    "flux_max_size",
+    "energy_low_end",
+    "energy_mid_end",
+    "energy_high_start",
+];
+
+fn frozen_pairs() -> Vec<(String, String)> {
+    FROZEN_NONE
+        .iter()
+        .map(|&(n, v)| (n.to_string(), v.to_string()))
+        .collect()
+}
+
+fn env(files: &Disk) -> Env<'_> {
+    let mut declared = BTreeMap::new();
+    for file in SOURCES {
+        for (name, _, value) in consts(&read(&format!("src/{file}"))) {
+            declared.insert(name, value);
+        }
+    }
+    Env {
+        files,
+        rows: table_rows(&read("PARAMS.md")),
+        declared,
+        contract_compat: &CONTRACT_COMPAT,
+        policy_frozen: &POLICY_FROZEN,
+        compat_files: &COMPAT_FILES,
+    }
+}
+
+#[test]
+fn migration_covers_every_frozen_id_once() {
+    covers_every_frozen_id_once(&P5_MIGRATION, &frozen_pairs()).unwrap();
+    assert_eq!(P5_MIGRATION.len(), 122);
+    // 122 here and 102 in the visualizer are the 224 rows of class none of Phase 5.
+    assert_eq!(P5_MIGRATION.len() + VISUALIZER_IDS, TOTAL_IDS);
+    // At 5a the only move is the deletion of `MIN_SECONDS`.
+    let moved: Vec<&str> = P5_MIGRATION
+        .iter()
+        .filter(|m| m.dest != Dest::KeepNone("pending"))
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(moved, ["MIN_SECONDS"]);
+}
+
+#[test]
+fn migration_destinations_hold() {
+    let disk = Disk::here();
+    destinations_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+}
+
+#[test]
+fn class_brackets_name_evidence_that_exists() {
+    let disk = Disk::here();
+    evidence_and_labels_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+}
+
+#[test]
+fn mirrors_are_defined_as_their_target() {
+    let disk = Disk::here();
+    // The analyzer has no mirror at 5a; the visualizer's `METER_MIN`, `METER_MAX` and `CUE_LOCKED`
+    // are (their entries are checked there). The check runs on whatever the table holds.
+    let n = mirrors_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    assert_eq!(
+        n,
+        P5_MIGRATION
+            .iter()
+            .filter(|m| matches!(m.dest, Dest::Class(l) if l.starts_with("C (mirror:")))
+            .count()
+    );
+}
+
+#[test]
+fn inline_file_line_cells_hold_their_values() {
+    // The inline rows of this ledger cite a function (`tempo.rs:`window_acfs``), not a line, so
+    // the checker runs only on a cell that does cite one (`file.rs:123`).
+    let md = read("PARAMS.md");
+    for row in inline_rows(&md) {
+        let source = |file: &str| {
+            if file.starts_with("examples/") {
+                read(file)
+            } else {
+                read(&format!("src/{file}"))
+            }
+        };
+        if let Err(e) = inline_cell_holds(&row.place, &row.value, &source) {
+            panic!("inline row {:?}: {e}", row.name);
+        }
+    }
+}
+
+/// The values of the 19 policy-frozen front fields are the ones `Params::v1_frozen()` writes out,
+/// bit for bit: `compat_v1` builds its front end with `v1_frozen()`, so a default that moved would
+/// no longer be the model's input but would stay under this class.
+trait SameBits {
+    fn same_bits(&self, other: &Self) -> bool;
+}
+impl SameBits for usize {
+    fn same_bits(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+impl SameBits for f32 {
+    fn same_bits(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+}
+impl SameBits for f64 {
+    fn same_bits(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+}
+impl SameBits for (f64, f64) {
+    fn same_bits(&self, other: &Self) -> bool {
+        self.0.same_bits(&other.0) && self.1.same_bits(&other.1)
+    }
+}
+impl SameBits for chart_analyzer::params::FluxBand {
+    fn same_bits(&self, other: &Self) -> bool {
+        self.lo.same_bits(&other.lo) && self.hi.same_bits(&other.hi) && self.lag == other.lag
+    }
+}
+
+#[test]
+fn policy_frozen_fields_equal_v1_frozen() {
+    let (default, frozen) = (Params::default(), Params::v1_frozen());
+    let mut checked: Vec<&str> = vec![];
+    macro_rules! same {
+        ($($field:ident),* $(,)?) => {$(
+            assert!(
+                default.$field.same_bits(&frozen.$field),
+                "Params::default().{0} is {1:?}, Params::v1_frozen().{0} is {2:?}",
+                stringify!($field),
+                default.$field,
+                frozen.$field
+            );
+            checked.push(stringify!($field));
+        )*};
+    }
+    same!(
+        median_size,
+        median_bins,
+        compression,
+        chroma_range,
+        chroma_compression,
+        timbre_range,
+        timbre_floor,
+        loud_floor,
+        raw_low,
+        raw_mid,
+        raw_high,
+        raw_harmonic,
+        band_low,
+        band_mid,
+        band_high,
+        flux_max_size,
+        energy_low_end,
+        energy_mid_end,
+        energy_high_start,
+    );
+    assert_eq!(checked, POLICY_FROZEN, "the checked fields are the list");
+}
+
 /// Whether `candidate` adds nothing to `frozen`: every `none` row is a frozen one, by name and by
 /// value. A row that was dropped or lost its `none` is fine.
 fn none_is_within(
@@ -545,7 +923,9 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
     let md = read("PARAMS.md");
     let candidate = none_rows(&md);
     none_is_within(&candidate, &frozen()).unwrap();
-    // Phase 5a deletes the unused `MIN_SECONDS` (frozen history keeps its entry): 121 are left.
+    // Phase 5a deletes the unused `MIN_SECONDS` (frozen history keeps its entry): 121 are left,
+    // which is the 122 less the `delete` entries of `P5_MIGRATION`.
+    assert_eq!(candidate.len(), 122 - deletes(&P5_MIGRATION));
     assert_eq!(candidate.len(), 121);
     assert!(
         !candidate.iter().any(|(n, _)| n == "MIN_SECONDS"),
