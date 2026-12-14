@@ -7,35 +7,31 @@ at 5a is `#audit`.
 
 ## Guards
 
-Phase 5b-2 (design 3.2). A guard rejects or neutralises an input outside the musical domain; the
-four conditions of G2 are met for each row of the table: a domain interval with a citation, a unit
-test that pins both ends, a test through the real consumer, and the counts of a dev replay.
+Phase 5b-2 (design 3.2), tightened in R2. A guard rejects or neutralises an input outside the musical
+domain; the four conditions of G2 are met for each row of the table: a domain interval with an objective
+citation, a unit test that pins both ends, a test through the real consumer, and the counts of a dev replay.
+
+R2 retires four guards to `none (no truth: clock control)`: `SEEK_THRESHOLD`, `HIT_MAX_FRAME`,
+`MAX_WALL_DT` and `MAX_JUMP`. Each of them is a threshold on how a song position or a frame time moves
+(what is a seek, a stall or a pause). The player accepts any seek position, so there is no objective
+boundary between a normal frame and a seek, and the old "a seek is taken as 5 s" bounds were assumptions.
+Their unit tests stay as regression tests of today's behaviour, not as guard evidence, and their
+probes are removed. `MAX_WALL_DT` has no objective bound either, so it is retired too.
 
 How the counts are made (`scene/inputs.rs` test `dev_guard_counts`, run by hand on the 864 dev charts
 of the `eval` dump `/Volumes/SSD2T2/tmp/viz-arch/p5a-base/none/eval/charts`; the raw result is
-`/Volumes/SSD2T2/tmp/viz-arch/p5b-work/guards/visualizer.json`):
+`/Volumes/SSD2T2/tmp/viz-arch/p5b-work/guards/visualizer-r2.json`):
 
 - every chart goes through `Chart::from_analysis`, `encode` and `Chart::decode` (`MOTION_OCTAVE_MAX`);
-- the song is played ahead by `plan_builtin` (scene `Armillary`, the plan's fixed step), which runs
-  `Signals`, `HitCounter` and `EventCounter` on the chart (`HIT_MAX_FRAME`, `MAX_JUMP`);
-- the whole song is played as a normal play: the player reports its position every 0.1 s, frames at
-  60 Hz, through `SongClock` and `WallClock` (`SEEK_THRESHOLD`, `MAX_WALL_DT`), 2,542,964 frames in all;
 - every built-in scene is parsed (`MAX_OPTIONS`).
 
 A `#[cfg(test)]` probe (`src/probe.rs`) sits before each comparison and counts how often it ran
 (executions) and how often it took the guard branch (triggers); the production build has none of it.
-`plan_eval` does not run `SongClock`, `WallClock` or `Chart::decode`, so it is not evidence for these rows.
-A replay of normal play has no seeks and no stalls: zero triggers is what a guard that does not touch
-normal audio gives, and the unit tests are where the other side is shown.
 
 | constant | value | domain interval | unit and consumer tests | dev executions | dev triggers |
 |---|---|---|---|---|---|
-| `SEEK_THRESHOLD` | 0.3 s | (0.15, 1) s: the largest normal gap between the clock and a report is the player's 100 ms status step (`chart.rs:43`, `lib/screens/lyrics/lyrics.dart:70`) plus a frame or two (about 0.15 s); a seek moves by a second or more (assumed: the smallest seek of the player is not measured here) | `seek_threshold_guard_bounds` (a report 0.299 and 0.301 s from the clock; a frame 0.299 and 0.301 s after the last), through `SongClock::tick`; `the_song_clock_in_normal_play_never_takes_a_report_for_a_seek` | 2,542,100 | 0 |
-| `MOTION_OCTAVE_MAX` | 3 | [-1, 1] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`); a corrupt file can say any `i32` | `motion_octave_guard_bounds` (3 and -3 decoded, 4 and -4 refused), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
-| `HIT_MAX_FRAME` | 2.0 s | (1, 5) s: song time moves by a frame, at most `MAX_WALL_DT` (1 s) in a stall; a seek is taken as 5 s or more (assumed, not measured) | `hit_max_frame_guard_bounds` (a new onset 2.0 s after the last frame counts, 2.001 s after fires nothing, a seek back fires nothing), through `HitCounter::tick` | 2,542,843 (`HitCounter`) and 2,542,843 (`Signals`) | 0 and 0 |
-| `MAX_WALL_DT` | 1.0 s | (0.5, 60) s: the longest frame of the replay is 16.7 ms and a stall of 0.5 s is already a visible freeze; a pause of a minute is not a frame time | `max_wall_dt_guard_bounds` (0.999 s counts as it was, 1.001 s and an hour count 1 s), through `WallClock::tick`; `the_wall_clock_counts_the_time_between_frames_and_caps_a_long_pause` | 2,542,100 | 0 |
-| `MAX_JUMP` | 8.0 | (3.7, 10) crossings of the beat counter: a slow frame of `MAX_WALL_DT` at 220 bpm moves it by 3.7; a seek of 5 s at 120 bpm moves it by 10 (assumed, as for `HIT_MAX_FRAME`) | `max_jump_guard_bounds` (a jump of 8 counts 8, 9 counts nothing, back counts nothing), through `EventCounter::tick` | 7,628,529 (three counters, 2,542,843 frames) | 0 |
-| `MAX_OPTIONS` | 64 | [1, 5]: no built-in scene has a `pick` of more than 5 options (the peak of the replay); an index is a `u32` read from an `f32`, exact below 2^24 | `max_options_guard_bounds` (64 accepted; 65, 0, 1.5 and -3 refused), through `Evaluator::new` | 1,732 picks parsed | 0 |
+| `MOTION_OCTAVE_MAX` | 3 | [1, 126] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`), so 1 is the largest a chart can say; `follow_tempo` uses `2f64.powi(octave)` as a tempo factor, which stays a normal `f32` up to 126. All 864 dev charts have a value of 0. A corrupt file can say any `i32` | `motion_octave_guard_bounds` (3 and -3 decoded, 4 and -4 refused), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
+| `MAX_OPTIONS` | 64 | [5, 2^24]: the largest `pick` of a built-in scene has 5 options (the peak of the replay, over the 4 `pick` binds of the built-in scenes); an index is a `u32` read from an `f32`, exact below 2^24 | `max_options_guard_bounds` (64 accepted; 65, 0, 1.5 and -3 refused), through `Evaluator::new` | 4 `pick` binds | 0 |
 
 `SILENT_POWER` (`rhythm.rs`) is not a guard, by the rule of design 4.4: it gates `energy`, which the
 live path uses. `silent_power_decides_the_energy_at_a_fade_in` shows that the series steps from exactly 0
@@ -51,12 +47,12 @@ How the trace was made. For each value: every use in `src/` (by name), the field
 
 | row | value | consumers | what they decide | verdict |
 |---|---|---|---|---|
-| `LEVEL_RANK` | 0.5 | `section_level` (`chart.rs:81`) → `Signals::level` (`signals.rs:663`, `m.level` at 513) and `SongSection.level` (`chart.rs:728`) → `Decider::tier_at` (`bind/runtime.rs:710`; `director.rs:503`, `looks.rs:218`, `plan.rs:183`), `last_chance` (`chart.rs:102`), the `level` source (`bind/sources.rs:229`) | the tier (quiet, normal, high) of a section: how often the director cuts, which shot sizes and looks are wanted. Which section gets a promised shot or look. The scenes' `level` input (a mood in `paperclip.rs:734`). It emits no onset, hit, note, impact, silence, beat, lock or section, and sets no song time | passes: shapes the director's own scheduling and the look |
-| `LEVEL_MEMORY` | 180 s | `Signals::level` (`signals.rs:667`), the forgetting of the heard-level histogram that gives the live `rank` | only the live `rank`, so only `level` above. `drive` and the hit, note and impact gates do not read the histogram (`drive` is made in `follow_energy`, `signals.rs:626`) | passes |
-| `INTENSITY_ENERGY_FLOOR` | 0.6 | `follow_energy` (`signals.rs:647-651`), without a chart only; the `intensity` source (`bind/sources.rs:218`) and the input `intensity` (`inputs.rs:208`) | `self.intensity`, eased by `INTENSITY_SMOOTH`: 10 of the 11 shipped scenes bind it with `follow` to their `energy` input (a scale of motion and light), `course.amount` follows it (`runtime.toml:147`). `drive`, which gates the impacts (`signals.rs:793`), reads the loudness, not `intensity`. `endless_subway/sim.rs:177` calls the live grid `silent` where the input is 0.01 or less, and only to choose the strength of the beats it still makes (0.5, 0.3, 0.35); the beats are made in either case | passes |
+| `LEVEL_RANK` | 0.5 | `section_level` (`chart.rs:81`) → `Signals::level` (`signals.rs:649`, `m.level` at 513) and `SongSection.level` (`chart.rs:728`) → `Decider::tier_at` (`bind/runtime.rs:710`; `director.rs:503`, `looks.rs:218`, `plan.rs:183`), `last_chance` (`chart.rs:102`), the `level` source (`bind/sources.rs:229`) | the tier (quiet, normal, high) of a section: how often the director cuts, which shot sizes and looks are wanted. Which section gets a promised shot or look. The scenes' `level` input (a mood in `paperclip.rs:734`). It emits no onset, hit, note, impact, silence, beat, lock or section, and sets no song time | passes: shapes the director's own scheduling and the look |
+| `LEVEL_MEMORY` | 180 s | `Signals::level` (`signals.rs:653`), the forgetting of the heard-level histogram that gives the live `rank` | only the live `rank`, so only `level` above. `drive` and the hit, note and impact gates do not read the histogram (`drive` is made in `follow_energy`, `signals.rs:612`) | passes |
+| `INTENSITY_ENERGY_FLOOR` | 0.6 | `follow_energy` (`signals.rs:633-637`), without a chart only; the `intensity` source (`bind/sources.rs:218`) and the input `intensity` (`inputs.rs:208`) | `self.intensity`, eased by `INTENSITY_SMOOTH`: 10 of the 11 shipped scenes bind it with `follow` to their `energy` input (a scale of motion and light), `course.amount` follows it (`runtime.toml:147`). `drive`, which gates the impacts (`signals.rs:779`), reads the loudness, not `intensity`. `endless_subway/sim.rs:177` calls the live grid `silent` where the input is 0.01 or less, and only to choose the strength of the beats it still makes (0.5, 0.3, 0.35); the beats are made in either case | passes |
 | `INTENSITY_ENERGY_SPAN` | 1.0 | as `INTENSITY_ENERGY_FLOOR` | as `INTENSITY_ENERGY_FLOOR` | passes |
-| `NOTE_MIN_STRENGTH` | 0.4 | `Signals::notes` (`signals.rs:752`): the lower clamp of the strength of a live note; `self.note` (`signals.rs:759`), the `notes` and `note` sources (`bind/sources.rs:320,327`) | the strength of a note. The note comes before the clamp: the rise against `NOTE_RISE` (`signals.rs:748`) and the gap `NOTE_GAP` decide it. The two scenes that bind `notes` (`bellamy`, `emoji-tunnel`) give no `when.strength`, so every note counts and its strength only scales the effect | passes (a scene that sets `when.strength` of `notes` at 0.4 or less would be a consumer that filters) |
-| `BAND_ATTACK` | 0.03 s | `follow_bands` (`signals.rs:768-778`), the displayed `band_low`, `band_mid`, `band_high` (`m.band_*` at 519-521) and `follow_flow` (`signals.rs:608-611`, `m.flow` at 524) | the easing of the bands and of `flow`. `notes` read the raw `m.mids` (`signals.rs:743`), `impacts` the raw `m.low` or `rhythm.kick` (`signals.rs:785-787`), so no event reads the smoothed bands. The shipped scenes bind the bands with `follow` only; no scene binds `flow` | passes |
+| `NOTE_MIN_STRENGTH` | 0.4 | `Signals::notes` (`signals.rs:738`): the lower clamp of the strength of a live note; `self.note` (`signals.rs:745`), the `notes` and `note` sources (`bind/sources.rs:320,327`) | the strength of a note. The note comes before the clamp: the rise against `NOTE_RISE` (`signals.rs:734`) and the gap `NOTE_GAP` decide it. The two scenes that bind `notes` (`bellamy`, `emoji-tunnel`) give no `when.strength`, so every note counts and its strength only scales the effect | passes (a scene that sets `when.strength` of `notes` at 0.4 or less would be a consumer that filters) |
+| `BAND_ATTACK` | 0.03 s | `follow_bands` (`signals.rs:754-764`), the displayed `band_low`, `band_mid`, `band_high` (`m.band_*` at 519-521) and `follow_flow` (`signals.rs:594-597`, `m.flow` at 524) | the easing of the bands and of `flow`. `notes` read the raw `m.mids` (`signals.rs:729`), `impacts` the raw `m.low` or `rhythm.kick` (`signals.rs:771-773`), so no event reads the smoothed bands. The shipped scenes bind the bands with `follow` only; no scene binds `flow` | passes |
 | `BAND_RELEASE` | 0.2 s | as `BAND_ATTACK` | as `BAND_ATTACK` | passes |
 | `AUDIBLE_FULL` | 0.25 | `audible` (`bind/sources.rs:25`) → the `audible` input of `armillary`, `crt-wall`, `emoji-tunnel`, `growth`, `neon-street`, `paperclip` and `torii-sea` | `heard = audible > 0.3` (`armillary.rs:756`, `crt_wall.rs:758`, `emoji_tunnel.rs:782`, `neon_street.rs:729`): a discrete move or a beat step is made only while it holds. So the value decides at which loudness the scenes treat the music as silent | fails: it decides silence, so the row is `none (no truth: silence)` |
 | `director.cadence.below` | 0.35 | `Decider::tier_at` (`bind/runtime.rs:710`) → `tier` (`runtime.rs:700`) | the tier: `seconds`, `sizes`, `suits` (class E rows of this file) | passes: the cut interval and the look are the director's own scheduling; the tier emits none of the events of the criterion |
@@ -77,7 +73,8 @@ Phase 5b rewrites every row that no data and no trace can move as `none (<reason
 |---|---|---|
 | no truth: silence | 4: `SILENT_SPAN`, `SILENT_LOUDNESS`, `AUDIBLE_FULL`, `SILENT_POWER` | Lifted by licensed audio with annotated silent spans and fades, so that a silence decision could be scored. |
 | no truth: lift/energy | 8: `CUE_LIFT`, `director.burst.lift`, `IMPACT_LEVEL`, `IMPACT_DRIVE`, `IMPACT_GAP`, `LEVEL_BINS`, `ENERGY_SHORT_SECONDS`, `ENERGY_LONG_SECONDS` | Lifted by annotations of energy lifts and section energy, to score what the value decides. |
-| no truth: clock control | 4: `TEMPO_STEP`, `TEMPO_EXACT`, `CLOCK_ARRIVED`, `CLOCK_PULL` | Lifted by recorded play sessions with a known song position, to score the played clock against. |
+| no truth: clock control | 8: `TEMPO_STEP`, `TEMPO_EXACT`, `CLOCK_ARRIVED`, `CLOCK_PULL`, `SEEK_THRESHOLD`, `HIT_MAX_FRAME`, `MAX_WALL_DT`, `MAX_JUMP` | Lifted by recorded play sessions with a known song position, to score the played clock against. The last four were guards at 5b-2 and are retired in R2: the player accepts any seek position, so there is no objective boundary between a normal frame and a seek or a stall. |
+| no truth: drum onsets | 1: `onset event strength` | Lifted by licensed drum onset annotations (kick, snare, hat) scored through the scenes, because `endless_subway/sim.rs:142` decides a snare by `ev.strength < 0.25`. |
 | no truth: live feel | 3: `FEEL_WINDOW`, `FEEL_RATE`, `FEEL_EVERY` | Lifted by a truth for the live modulation feel (a rate annotated per passage). |
 | no truth: live onsets | 13: `LIVE_HIT_MIN`, `FFT_SIZE`, `scene/audio.rs::BANDS`, `HOPS_PER_SECOND`, `WINDOW_SECONDS`, `FLUX_LAG`, `rhythm.rs::BANDS`, `COMPRESSION`, `FLUX_FLOOR`, `FLUX_AVERAGE_SECONDS`, `ONSET_DECAY_SECONDS`, `PEAK_DECAY_SECONDS`, `MIN_PEAK` | Lifted by onset annotations scored through `live_eval`, the live path. |
 | no truth: lead stream | 1: `CHART_HIT_MIN` | Lifted by annotations of which stream leads each passage, so that a lead decision could be scored. |
@@ -85,7 +82,7 @@ Phase 5b rewrites every row that no data and no trace can move as `none (<reason
 | diagnosed, not tuned: feel to tempo (O9) | 3: `TEMPO_FEEL_SLOW`, `TEMPO_FEEL_FAST`, `feel to tempo, 3 Hz and 7 Hz` | P5 reports only the incumbent's out-of-fold error on dev; the four parameters of the map are collinear and the `plan_eval` tempo gates block a fit. |
 | masked in production: trusted_rhythm | 26: `PULSE_CONFIDENCE`, `HISTORY_SECONDS`, `TEMPO_WINDOW_SECONDS`, `TEMPO_MIN_SECONDS`, `TEMPO_EVERY`, `MIN_BPM`, `MAX_BPM`, `PRIOR_BPM`, `MULTIPLES`, `SAME_TEMPO`, `KEEP_SHARE`, `RIVAL_ESTIMATES`, `TEMPO_FOLLOW`, `COMB_BEATS`, `COMB_DECAY`, `LOCK_GAIN`, `RATE_GAIN`, `MAX_RATE_CHANGE`, `MAX_RATE_DRIFT`, `DRIFT_LEAK_SECONDS`, `PHASE_REACH`, `RIVAL_PHASE`, `RIVAL_PHASE_SECONDS`, `CONFIDENCE_SECONDS`, `UNSURE`, `UNLOCK_SECONDS` | Lifted when production stops replacing the live rhythm by `trusted_rhythm`; until then it feeds nothing a scene sees. |
 
-Total: 64 rows.
+Total: 69 rows.
 
 `AUDIBLE_FULL` is a display candidate that fails the trace of `#e-trace`: `audible` is the gate of the scenes' discrete moves (`heard = audible > 0.3` in `armillary.rs`, `crt_wall.rs`, `emoji_tunnel.rs` and `neon_street.rs`), so the value decides at which loudness the scenes treat the music as silent.
 
@@ -119,43 +116,43 @@ clock's `audible`.
 
 | ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
 |---|---|---|---|---|
-| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1499` (tick +1) | no |
-| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1503` (tick) | no |
+| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1491` (tick +1) | no |
+| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1495` (tick) | no |
 | `SILENT_LOUDNESS` | visualizer | `src/chart.rs:48` | loudness under which a span counts as silent: `src/chart.rs:1305` (silent) | no |
 | `SILENT_SPAN` | visualizer | `src/chart.rs:51` | length of the span before a time that must all be silent: `src/chart.rs:1303` (silent) | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:77` | weight of a section's rank against its energy in the section level: `src/chart.rs:82` (section_level) | no |
 | `MOTION_OCTAVE_MAX` | visualizer | `src/chart.rs:353` | largest motion octave a decoded chart may carry: `src/chart.rs:662` (decode) | no |
-| `CHART_HIT_MIN` | visualizer | `src/scene/signals.rs:25` | chart lead-stream onset strength that makes a hit: `src/scene/signals.rs:172` (chart_onsets) | no |
-| `LIVE_HIT_MIN` | visualizer | `src/scene/signals.rs:28` | live onset level that makes a hit: `src/scene/signals.rs:185` (live_onset +1) | no |
-| `HIT_MAX_FRAME` | visualizer | `src/scene/signals.rs:31` | largest song-time step in one frame in which hits are still counted: `src/scene/signals.rs:104` (tick +1) | no |
-| `TEMPO_STEP` | visualizer | `src/scene/signals.rs:210` | tempo change that restarts the tempo glide: `src/scene/signals.rs:353` (follow) | no |
-| `TEMPO_EXACT` | visualizer | `src/scene/signals.rs:213` | distance under which the tempo counts as reached: `src/scene/signals.rs:359` (follow) | no |
-| `TEMPO_FEEL_SLOW` | visualizer | `src/scene/signals.rs:219` | tempo (bpm) that the slowest feel stands for: `src/scene/signals.rs:321` (tempo_from_feel) | no |
-| `TEMPO_FEEL_FAST` | visualizer | `src/scene/signals.rs:220` | tempo (bpm) that the fastest feel stands for: `src/scene/signals.rs:321` (tempo_from_feel) | no |
-| `CLOCK_ARRIVED` | visualizer | `src/scene/signals.rs:224` | distance under which the clock counts as arrived at its target: `src/scene/signals.rs:599` (run_clock) | no |
-| `METER_MIN` | visualizer | `src/scene/signals.rs:229` | lowest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:484` (tick +1) | no |
-| `METER_MAX` | visualizer | `src/scene/signals.rs:230` | highest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:484` (tick +1) | no |
-| `LOCK_BEATS` | visualizer | `src/scene/signals.rs:233` | beats without a beat event after which the lock is lost: `src/scene/signals.rs:621` (follow_lock) | no |
-| `LOCK_SMOOTH` | visualizer | `src/scene/signals.rs:235` | time constant of the smoothed `locked` value: `src/scene/signals.rs:622` (follow_lock) | no |
-| `LEVEL_BINS` | visualizer | `src/scene/signals.rs:250` | bins of the heard-level history that the level rank reads: `src/scene/signals.rs:399` (follow), `src/scene/signals.rs:437` (default), `src/scene/signals.rs:671` (level) | no |
-| `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:251` | time constant of the level history's forgetting: `src/scene/signals.rs:667` (level) | no |
-| `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:252` | section energy that reads 0 intensity: `src/scene/signals.rs:650` (follow_energy) | no |
-| `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:253` | section energy span that reads full intensity: `src/scene/signals.rs:650` (follow_energy) | no |
-| `CUE_LIFT` | visualizer | `src/scene/signals.rs:256` | rise of the section energy that makes a cue a lift: `src/scene/signals.rs:694` (cues) | no |
-| `CUE_LOCKED` | visualizer | `src/scene/signals.rs:266` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:703` (cues) | no |
-| `NOTE_RISE` | visualizer | `src/scene/signals.rs:273` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:746` (notes +2) | no |
-| `NOTE_SLOW` | visualizer | `src/scene/signals.rs:275` | time constant of the slow average of the mids: `src/scene/signals.rs:755` (notes) | no |
-| `NOTE_GAP` | visualizer | `src/scene/signals.rs:277` | least time between two notes (chart and live): `src/scene/signals.rs:735` (notes +1) | no |
-| `NOTE_MIN_STRENGTH` | visualizer | `src/scene/signals.rs:280` | weakest strength a live note gets: `src/scene/signals.rs:752` (notes) | no |
-| `CHART_NOTE_MIN` | visualizer | `src/scene/signals.rs:281` | chart harmonic onset strength that makes a chart note: `src/scene/signals.rs:734` (notes) | no |
-| `BAND_ATTACK` | visualizer | `src/scene/signals.rs:289` | attack time of the smoothed band levels: `src/scene/signals.rs:773` (follow_bands) | no |
-| `BAND_RELEASE` | visualizer | `src/scene/signals.rs:290` | release time of the smoothed band levels: `src/scene/signals.rs:775` (follow_bands) | no |
-| `IMPACT_LEVEL` | visualizer | `src/scene/signals.rs:293` | onset level above which an impact can fire: `src/scene/signals.rs:789` (impacts +1) | no |
-| `IMPACT_DRIVE` | visualizer | `src/scene/signals.rs:294` | drive above which an impact can fire: `src/scene/signals.rs:793` (impacts) | no |
-| `IMPACT_GAP` | visualizer | `src/scene/signals.rs:295` | least time between two impacts: `src/scene/signals.rs:794` (impacts) | no |
-| `PULSE_CONFIDENCE` | visualizer | `src/scene/inputs.rs:19` | live confidence from which the live beat counts as trusted: `src/scene/inputs.rs:328` (beat_trusted) | yes: `rhythm.confidence` is 0 without a chart after `trusted_rhythm`, so the `>=` never decides there; with a chart `has_chart` short-circuits it |
-| `MAX_WALL_DT` | visualizer | `src/scene/inputs.rs:21` | longest wall-clock step one frame advances: `src/scene/inputs.rs:289` (tick) | no |
-| `MAX_JUMP` | visualizer | `src/scene/inputs.rs:294` | most beats, bars or sections one frame may cross before the jump is counted as a seek: `src/scene/inputs.rs:302` (tick) | no |
+| `CHART_HIT_MIN` | visualizer | `src/scene/signals.rs:25` | chart lead-stream onset strength that makes a hit: `src/scene/signals.rs:165` (chart_onsets) | no |
+| `LIVE_HIT_MIN` | visualizer | `src/scene/signals.rs:28` | live onset level that makes a hit: `src/scene/signals.rs:178` (live_onset +1) | no |
+| `HIT_MAX_FRAME` | visualizer | `src/scene/signals.rs:31` | largest song-time step in one frame in which hits are still counted: `src/scene/signals.rs:97` (tick +1) | no |
+| `TEMPO_STEP` | visualizer | `src/scene/signals.rs:203` | tempo change that restarts the tempo glide: `src/scene/signals.rs:346` (follow) | no |
+| `TEMPO_EXACT` | visualizer | `src/scene/signals.rs:206` | distance under which the tempo counts as reached: `src/scene/signals.rs:352` (follow) | no |
+| `TEMPO_FEEL_SLOW` | visualizer | `src/scene/signals.rs:212` | tempo (bpm) that the slowest feel stands for: `src/scene/signals.rs:314` (tempo_from_feel) | no |
+| `TEMPO_FEEL_FAST` | visualizer | `src/scene/signals.rs:213` | tempo (bpm) that the fastest feel stands for: `src/scene/signals.rs:314` (tempo_from_feel) | no |
+| `CLOCK_ARRIVED` | visualizer | `src/scene/signals.rs:217` | distance under which the clock counts as arrived at its target: `src/scene/signals.rs:585` (run_clock) | no |
+| `METER_MIN` | visualizer | `src/scene/signals.rs:222` | lowest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:470` (tick +1) | no |
+| `METER_MAX` | visualizer | `src/scene/signals.rs:223` | highest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:470` (tick +1) | no |
+| `LOCK_BEATS` | visualizer | `src/scene/signals.rs:226` | beats without a beat event after which the lock is lost: `src/scene/signals.rs:607` (follow_lock) | no |
+| `LOCK_SMOOTH` | visualizer | `src/scene/signals.rs:228` | time constant of the smoothed `locked` value: `src/scene/signals.rs:608` (follow_lock) | no |
+| `LEVEL_BINS` | visualizer | `src/scene/signals.rs:243` | bins of the heard-level history that the level rank reads: `src/scene/signals.rs:392` (follow), `src/scene/signals.rs:430` (default), `src/scene/signals.rs:657` (level) | no |
+| `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:244` | time constant of the level history's forgetting: `src/scene/signals.rs:653` (level) | no |
+| `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:245` | section energy that reads 0 intensity: `src/scene/signals.rs:636` (follow_energy) | no |
+| `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:246` | section energy span that reads full intensity: `src/scene/signals.rs:636` (follow_energy) | no |
+| `CUE_LIFT` | visualizer | `src/scene/signals.rs:249` | rise of the section energy that makes a cue a lift: `src/scene/signals.rs:680` (cues) | no |
+| `CUE_LOCKED` | visualizer | `src/scene/signals.rs:259` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:689` (cues) | no |
+| `NOTE_RISE` | visualizer | `src/scene/signals.rs:266` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:732` (notes +2) | no |
+| `NOTE_SLOW` | visualizer | `src/scene/signals.rs:268` | time constant of the slow average of the mids: `src/scene/signals.rs:741` (notes) | no |
+| `NOTE_GAP` | visualizer | `src/scene/signals.rs:270` | least time between two notes (chart and live): `src/scene/signals.rs:721` (notes +1) | no |
+| `NOTE_MIN_STRENGTH` | visualizer | `src/scene/signals.rs:273` | weakest strength a live note gets: `src/scene/signals.rs:738` (notes) | no |
+| `CHART_NOTE_MIN` | visualizer | `src/scene/signals.rs:274` | chart harmonic onset strength that makes a chart note: `src/scene/signals.rs:720` (notes) | no |
+| `BAND_ATTACK` | visualizer | `src/scene/signals.rs:282` | attack time of the smoothed band levels: `src/scene/signals.rs:759` (follow_bands) | no |
+| `BAND_RELEASE` | visualizer | `src/scene/signals.rs:283` | release time of the smoothed band levels: `src/scene/signals.rs:761` (follow_bands) | no |
+| `IMPACT_LEVEL` | visualizer | `src/scene/signals.rs:286` | onset level above which an impact can fire: `src/scene/signals.rs:775` (impacts +1) | no |
+| `IMPACT_DRIVE` | visualizer | `src/scene/signals.rs:287` | drive above which an impact can fire: `src/scene/signals.rs:779` (impacts) | no |
+| `IMPACT_GAP` | visualizer | `src/scene/signals.rs:288` | least time between two impacts: `src/scene/signals.rs:780` (impacts) | no |
+| `PULSE_CONFIDENCE` | visualizer | `src/scene/inputs.rs:19` | live confidence from which the live beat counts as trusted: `src/scene/inputs.rs:322` (beat_trusted) | yes: `rhythm.confidence` is 0 without a chart after `trusted_rhythm`, so the `>=` never decides there; with a chart `has_chart` short-circuits it |
+| `MAX_WALL_DT` | visualizer | `src/scene/inputs.rs:21` | longest wall-clock step one frame advances: `src/scene/inputs.rs:285` (tick) | no |
+| `MAX_JUMP` | visualizer | `src/scene/inputs.rs:290` | most beats, bars or sections one frame may cross before the jump is counted as a seek: `src/scene/inputs.rs:296` (tick) | no |
 | `FOLLOWED` | visualizer | `src/switching.rs:10` | `locked` above which the beat is followed and `beat_tempo` is used for durations: `src/bind/level.rs:30` (of), `src/bind/runtime.rs:35` (counts_here), `src/bind/runtime.rs:863` (fade_length), `src/course.rs:90` (followed), `src/inspect.rs:545` (of), `src/scene/director.rs:667` (tick), `src/scene/director.rs:997` (enter), `src/switching.rs:46` (beat_seconds) | no |
 | `AUDIBLE_FULL` | visualizer | `src/bind/sources.rs:21` | loudness that reads as fully audible: `src/bind/sources.rs:26` (audible) | no |
 | `SPECTRUM_WIDTH` | visualizer | `src/scene/audio.rs:13` | bins of the display spectrum a scene reads (scene API): `src/scene/audio.rs:196` (new), `src/scene/audio.rs:285` (update +5), `src/scene/mod.rs:921` (downsample_spectrum) | no |
@@ -220,7 +217,7 @@ clock's `audible`.
 | `SILENT_POWER` | visualizer | `src/rhythm.rs:129` | power under which the live energy is 0 and the clock hears nothing [energy (kept) and `audible` of the beat clock (masked)]: `src/rhythm.rs:282` (rhythm), `src/rhythm.rs:582` (advance_clock) | partly: energy is kept, the clock's use is masked |
 | `onset event strength` | visualizer | `src/chart.rs:1019` | the strength a scene gets for a low, mid or high chart onset event: `src/chart.rs:1019` (events_in: a low, mid or high onset event's strength is clamped to 0.05..1), read as `ev.strength` by three scenes: Endless Subway (sim.rs, lines 142 and 156), Aquarium (mod.rs, line 252) and Pixel City (schedule.rs, line 153) | no |
 | `section accent strength` | visualizer | `src/chart.rs:1032` | the strength a scene gets for a section-start accent event: `src/chart.rs:1032` (events_in: a section start's accent strength is the section energy clamped to 0.5..1), read as `ev.strength` by the same three scenes for the `Accent` kind (EV_ACCENT) | no |
-| `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:320` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:320` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
+| `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:313` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:313` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
 
 ## Live CPU
 

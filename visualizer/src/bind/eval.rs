@@ -2768,9 +2768,10 @@ mod tests {
         );
     }
 
-    /// `MAX_OPTIONS` (`C (guard: max_options_guard_bounds)`, G2). Domain: no shipped scene has a
-    /// `pick` of more than 5 options (the dev replay of `P5-PARAMS.md#guards` parses every built-in scene); an index is a `u32` read from an
-    /// `f32` that is exact only below 2^24. 64 lies strictly between. Both ends, through
+    /// `MAX_OPTIONS` (`C (guard: max_options_guard_bounds)`, G2). Domain [5, 2^24]: no shipped
+    /// scene has a `pick` of more than 5 options (the peak of the dev replay of
+    /// `P5-PARAMS.md#guards`); an index is a `u32` read from an `f32` that is exact only below
+    /// 2^24. 64 lies inside it. Both ends, through
     /// `Evaluator::new` on a bind: 64 is accepted, 65, 0, 1.5 refused.
     #[test]
     fn max_options_guard_bounds() {

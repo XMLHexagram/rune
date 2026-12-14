@@ -281,10 +281,6 @@ impl WallClock {
         let dt = self.last.map_or(0.0, |before| {
             now.saturating_duration_since(before).as_secs_f64()
         });
-        #[cfg(test)]
-        if self.last.is_some() {
-            crate::probe::seen("MAX_WALL_DT", dt > MAX_WALL_DT);
-        }
         self.last = Some(now);
         dt.min(MAX_WALL_DT)
     }
@@ -297,8 +293,6 @@ impl EventCounter {
     pub fn tick(&mut self, beat: f64, bar: f64, section: f64) -> (u32, u32, u32) {
         let crossed = |before: f64, now: f64| {
             let n = now.floor() - before.floor();
-            #[cfg(test)]
-            crate::probe::seen("MAX_JUMP", n > Self::MAX_JUMP || n < 0.0);
             if (1.0..=Self::MAX_JUMP).contains(&n) {
                 n as u32
             } else {
@@ -1213,7 +1207,7 @@ mod tests {
         assert_eq!((m.beats, m.hits), (1, 1));
     }
 
-    /// `MAX_WALL_DT` (`C (guard: max_wall_dt_guard_bounds)`, G2). Domain: a frame takes at most a
+    /// `MAX_WALL_DT` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: a frame takes at most a
     /// few hundredths of a second, and a stalled one (a window dragged, a laptop waking) under a
     /// second; a pause of a minute is not a frame time. 1 s lies strictly between. Both ends,
     /// through `WallClock::tick`: a frame 0.999 s after the last counts as it was and one 1.001 s
@@ -1233,7 +1227,7 @@ mod tests {
         assert_eq!(step(3600.0), MAX_WALL_DT);
     }
 
-    /// `MAX_JUMP` (`C (guard: max_jump_guard_bounds)`, G2). Domain: a counter moves on by at most
+    /// `MAX_JUMP` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: a counter moves on by at most
     /// one or two crossings a frame at 4x speed, and a slow frame of `MAX_WALL_DT` at 220 bpm
     /// moves a beat counter by under 4; a seek moves it by tens. 8 lies strictly between. Both
     /// ends, through `EventCounter::tick`: a jump of 8 counts 8 and a jump of 9 counts nothing; a
@@ -1254,12 +1248,9 @@ mod tests {
     }
 
     /// The dev replay of the visualizer guards (`P5-PARAMS.md#guards`): every dev chart (the
-    /// `eval` dump of `GUARD_CHARTS_DIR`) through the consumers: `crate::chart::Chart::decode` for
-    /// `MOTION_OCTAVE_MAX`; the song played ahead (`plan_builtin`, which runs `Signals`,
-    /// `HitCounter` and `EventCounter` on the chart) for `HIT_MAX_FRAME` and `MAX_JUMP`; a normal
-    /// play (the player reports every 0.1 s, frames at 60 Hz, the whole song) through `SongClock`
-    /// and `WallClock` for `SEEK_THRESHOLD` and `MAX_WALL_DT`; every built-in scene parsed for
-    /// `MAX_OPTIONS`. Run by hand, it writes `GUARD_OUT`:
+    /// `eval` dump of `GUARD_CHARTS_DIR`) through `crate::chart::Chart::decode` for
+    /// `MOTION_OCTAVE_MAX`, and every built-in scene parsed for `MAX_OPTIONS`. Run by hand, it
+    /// writes `GUARD_OUT`:
     ///
     /// `GUARD_CHARTS_DIR=... GUARD_OUT=... cargo test --release -p visualizer --lib
     /// dev_guard_counts -- --ignored --nocapture`
@@ -1275,9 +1266,7 @@ mod tests {
             .collect();
         files.sort();
         let next = AtomicUsize::new(0);
-        let planned = AtomicUsize::new(0);
         let failed = AtomicUsize::new(0);
-        let frames = AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
@@ -1290,44 +1279,9 @@ mod tests {
                             failed.fetch_add(1, Ordering::Relaxed);
                             continue;
                         };
-                        let duration = analysis.duration;
                         let chart = crate::chart::Chart::from_analysis(analysis);
                         let decoded = crate::chart::Chart::decode(&chart.encode().unwrap());
                         assert!(decoded.is_ok(), "{}", path.display());
-                        if crate::plan::plan_builtin(
-                            &chart,
-                            "Armillary",
-                            1,
-                            crate::moments::EffectLevel::Default.chances(),
-                        )
-                        .is_ok()
-                        {
-                            planned.fetch_add(1, Ordering::Relaxed);
-                        }
-                        // A normal play of the whole song.
-                        let t0 = Instant::now();
-                        let (mut song, mut wall) =
-                            (crate::chart::SongClock::default(), WallClock::default());
-                        let mut report = (0.0f64, t0);
-                        let n = (duration * 60.0) as u64;
-                        for frame in 0..n {
-                            let t = frame as f64 / 60.0;
-                            let now = t0 + Duration::from_secs_f64(t);
-                            if frame % 6 == 0 {
-                                report = (t, now);
-                            }
-                            song.tick(
-                                &crate::chart::Playback {
-                                    position: Duration::from_secs_f64(report.0),
-                                    playing: true,
-                                    at: Some(report.1),
-                                    ..crate::chart::Playback::default()
-                                },
-                                now,
-                            );
-                            wall.tick(now);
-                        }
-                        frames.fetch_add(n as usize, Ordering::Relaxed);
                     }
                 });
             }
@@ -1340,8 +1294,6 @@ mod tests {
         let doc = serde_json::json!({
             "charts": files.len(),
             "unreadable": failed.load(Ordering::Relaxed),
-            "planned": planned.load(Ordering::Relaxed),
-            "played_frames": frames.load(Ordering::Relaxed),
             "counts": counts.iter().map(|(k, (e, t))| (k.to_string(), serde_json::json!({"executions": e, "triggers": t}))).collect::<serde_json::Map<_, _>>(),
             "peaks": peaks.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>(),
         });

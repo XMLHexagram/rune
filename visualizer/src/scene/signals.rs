@@ -93,13 +93,6 @@ impl HitCounter {
     /// The hits since the last frame and the envelope now.
     pub fn tick(&mut self, input: &HitInput) -> (u32, f32) {
         let has_chart = input.chart.is_some();
-        #[cfg(test)]
-        if let Some(before) = self.time {
-            crate::probe::seen(
-                "HIT_MAX_FRAME@HitCounter",
-                !(0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)),
-            );
-        }
         let steady = self.time.is_some_and(|before| {
             (0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)) && self.chart == has_chart
         });
@@ -458,13 +451,6 @@ impl Signals {
     pub fn tick(&mut self, input: &SignalInput, m: &mut MusicValues) {
         let first = self.time.is_none();
         let has_chart = input.chart.is_some();
-        #[cfg(test)]
-        if let Some(before) = self.time {
-            crate::probe::seen(
-                "HIT_MAX_FRAME@Signals",
-                !(0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)),
-            );
-        }
         let steady = self.time.is_some_and(|before| {
             (0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)) && self.chart == has_chart
         });
@@ -2364,7 +2350,7 @@ mod tests {
         assert!(drummed.iter().map(|m| m.cues).sum::<u32>() >= 3);
     }
 
-    /// `HIT_MAX_FRAME` (`C (guard: hit_max_frame_guard_bounds)`, G2). Domain: song time moves by
+    /// `HIT_MAX_FRAME` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: song time moves by
     /// a frame, at most `MAX_WALL_DT` (1 s) in a stall; a seek moves it by 5 s or more. 2 s lies
     /// strictly between. Both ends, through `HitCounter::tick` and `Signals::tick`: a frame 2 s
     /// after the last still counts the new onset of the lead, and one 2.001 s after fires nothing

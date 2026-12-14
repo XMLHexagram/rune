@@ -1485,14 +1485,6 @@ impl SongClock {
         if playback.playing {
             reported += now.saturating_duration_since(at).as_secs_f64();
         }
-        #[cfg(test)]
-        if let (Some(shown), Some(last), true) = (self.shown, self.last, playback.playing) {
-            crate::probe::seen(
-                "SEEK_THRESHOLD",
-                !(now.saturating_duration_since(last).as_secs_f64() <= SEEK_THRESHOLD
-                    && (reported - shown).abs() <= SEEK_THRESHOLD),
-            );
-        }
         let shown = match (self.shown, self.last) {
             (Some(shown), Some(last))
                 if playback.playing
@@ -3846,7 +3838,7 @@ mod tests {
         );
     }
 
-    /// `SEEK_THRESHOLD` (`C (guard: seek_threshold_guard_bounds)`, G2). Domain: in normal play the
+    /// `SEEK_THRESHOLD` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: in normal play the
     /// player's report is within 0.1 s of the clock (its report step) and a frame is at most a few
     /// hundredths of a second after the last, so the largest normal gap is about 0.15 s; a seek
     /// moves by a second or more. 0.3 s lies strictly between. Both ends, through
@@ -3937,9 +3929,9 @@ mod tests {
         }
     }
 
-    /// `MOTION_OCTAVE_MAX` (`C (guard: motion_octave_guard_bounds)`, G2). Domain: the analyzer
-    /// writes -1, 0 or 1; 3 is the smallest bound that leaves two octaves of room and is far
-    /// under what a corrupt file could say. Both ends through `Chart::decode`: 3 and -3 are
+    /// `MOTION_OCTAVE_MAX` (`C (guard: motion_octave_guard_bounds)`, G2). Domain [1, 126]: the
+    /// analyzer writes -1, 0 or 1 (0 in all 864 dev charts), and `2^octave` is a normal `f32`
+    /// up to 126; 3 lies inside it. Both ends through `Chart::decode`: 3 and -3 are
     /// decoded, 4 and -4 refused.
     #[test]
     fn motion_octave_guard_bounds() {

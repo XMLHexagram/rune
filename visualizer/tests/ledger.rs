@@ -192,12 +192,7 @@ fn read(path: &str) -> String {
 /// `none` for now (`pending`). The frozen lists above are history and are never edited.
 /// `chart-analyzer/tests/p5_ledger/mod.rs` has the checks.
 const P5_MIGRATION: [Migration; 102] = [
-    class(
-        "SEEK_THRESHOLD",
-        "C (guard: seek_threshold_guard_bounds)",
-        "0.3",
-        "anchor:P5-PARAMS.md#guards",
-    ),
+    keep_none("SEEK_THRESHOLD", "no truth: clock control", "0.3", "anchor:P5-PARAMS.md#residual"),
     keep_none(
         "CLOCK_PULL",
         "no truth: clock control",
@@ -240,12 +235,7 @@ const P5_MIGRATION: [Migration; 102] = [
         "0.5",
         "anchor:P5-PARAMS.md#residual",
     ),
-    class(
-        "HIT_MAX_FRAME",
-        "C (guard: hit_max_frame_guard_bounds)",
-        "2.0",
-        "anchor:P5-PARAMS.md#guards",
-    ),
+    keep_none("HIT_MAX_FRAME", "no truth: clock control", "2.0", "anchor:P5-PARAMS.md#residual"),
     keep_none(
         "TEMPO_STEP",
         "no truth: clock control",
@@ -382,18 +372,8 @@ const P5_MIGRATION: [Migration; 102] = [
         "0.3",
         "anchor:P5-PARAMS.md#residual",
     ),
-    class(
-        "MAX_WALL_DT",
-        "C (guard: max_wall_dt_guard_bounds)",
-        "1.0",
-        "anchor:P5-PARAMS.md#guards",
-    ),
-    class(
-        "MAX_JUMP",
-        "C (guard: max_jump_guard_bounds)",
-        "8.0",
-        "anchor:P5-PARAMS.md#guards",
-    ),
+    keep_none("MAX_WALL_DT", "no truth: clock control", "1.0", "anchor:P5-PARAMS.md#residual"),
+    keep_none("MAX_JUMP", "no truth: clock control", "8.0", "anchor:P5-PARAMS.md#residual"),
     class(
         "FOLLOWED",
         "C (derivation: the symmetric crossing of the low-passed 0/1 lock)",
@@ -752,11 +732,11 @@ const P5_MIGRATION: [Migration; 102] = [
         "anchor:P5-PARAMS.md#residual",
     ),
     // The inline rows: their frozen value, and the function their literal is written in.
-    class(
+    keep_none(
         "onset event strength",
-        "E (pending hand test)",
+        "no truth: drum onsets",
         "clamp(0.05, 1.0)",
-        "anchor:P5-PARAMS.md#e-trace",
+        "anchor:P5-PARAMS.md#residual",
     )
     .at("chart.rs:`events_in`"),
     class(
