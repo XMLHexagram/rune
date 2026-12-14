@@ -5,7 +5,7 @@
 //! ```text
 //! rhythm_bench run     --split dev --split-file F --manifest M --tracks LIST [--count 10]
 //!                      [--reps 3] --out bench.json
-//! rhythm_bench verdict --base A1.json .. A5.json --new B1.json .. B5.json
+//! rhythm_bench verdict --split dev --split-file F --manifest M --base A1.json .. A5.json --new B1.json .. B5.json
 //! ```
 //!
 //! `run` takes the first `--count` tracks of LIST (each must be a dev track of the pinned split)
@@ -21,9 +21,13 @@
 //! and the run of a pair is never taken apart: `verdict` takes the ratio NEW / BASE of each
 //! statistic inside each pair, and the median over the 5 pairs of that ratio.
 //!
-//! `verdict` refuses (an error, exit 1) anything but a complete experiment: at least 5 pairs
-//! (`ROUNDS`), every run in a different file, every run holding all 8 settings of `settings()` and
-//! no other, and one list of 10 tracks and one pinned identity in every run of both trees.
+//! `verdict` refuses (an error, exit 1) anything but a complete experiment: exactly 5 pairs
+//! (`ROUNDS`), every run in a different file and with numbers of its own (a copy is refused), every
+//! run with `reps` 3, holding all 8 settings of `settings()` and no other (each with the frame rate
+//! of the preset, positive statistics and the same frame count in every run), one list of 10
+//! distinct non-empty dev tracks of the pinned split, and in every run of both trees the complete
+//! pinned identity (the split and manifest hashes and the dev count of `--split-file` and
+//! `--manifest`, which `verdict` opens as `run` does).
 //!
 //! `verdict` fails (exit 1) unless for every setting of NEW: the median mean ratio <= 1.02, the
 //! median p99 ratio <= 1.05, the median worst-frame ratio <= 1.10, and at 60 fps the median p99 of
@@ -183,6 +187,7 @@ fn run(args: &[String]) -> Result<()> {
 struct RunDoc {
     tracks: Vec<String>,
     identity: Value,
+    reps: Option<u64>,
     settings: Settings,
 }
 
@@ -197,6 +202,7 @@ fn load(path: &str) -> Result<RunDoc> {
             .map(|t| t.as_str().unwrap_or("").to_string())
             .collect(),
         identity: doc["identity"].clone(),
+        reps: doc["reps"].as_u64(),
         settings: doc["settings"]
             .as_object()
             .with_context(|| format!("{path}: no settings"))?
@@ -206,23 +212,28 @@ fn load(path: &str) -> Result<RunDoc> {
     })
 }
 
-/// The pairs of rounds a verdict needs (design §6.2).
+/// The pairs of rounds a verdict needs (design §6.2): exactly this many.
 const ROUNDS: usize = 5;
 /// The tracks of every run.
 const TRACKS: usize = 10;
+/// The repetitions of every run (`run --reps`): the best pass of these is kept whole.
+const REPS: u64 = 3;
 
-/// Whether the runs are one complete experiment: `ROUNDS` pairs or more, each run its own file, all
-/// the settings of `expected` (none missing, none extra, none empty), the same `TRACKS` tracks and
-/// the pinned identity in every run of both trees. An empty or short set of settings is a failure,
-/// never "nothing to compare".
+/// Whether the runs are one complete experiment: exactly `ROUNDS` pairs, each run its own file
+/// with its own content, `REPS` repetitions, all the settings of `expected` (none missing, none
+/// extra, none empty) with the canonical frame rate and the same frame count in every run, the
+/// same `TRACKS` distinct non-empty dev tracks of the pinned split, and the complete pinned
+/// identity (what `pinned` writes) in every run of both trees. An empty or short set of settings
+/// is a failure, never "nothing to compare".
 fn check_runs(
     files: &[(String, String)],
     docs: &[(RunDoc, RunDoc)],
-    expected: &[String],
+    expected: &[Setting],
+    pinned: &guard::Pinned,
 ) -> Result<()> {
-    if docs.len() < ROUNDS {
+    if docs.len() != ROUNDS {
         bail!(
-            "at least {ROUNDS} paired rounds are needed, {} given",
+            "exactly {ROUNDS} paired rounds are needed, {} given",
             docs.len()
         );
     }
@@ -233,34 +244,73 @@ fn check_runs(
             bail!("{f} is given twice: every round is a different run");
         }
     }
+    let identity = pinned.identity();
+    let mut keys: Vec<String> = expected.iter().map(|s| s.key()).collect();
+    keys.sort_unstable();
     let (first, _) = &docs[0];
+    let mut contents = std::collections::BTreeSet::new();
+    let mut frames: BTreeMap<String, u64> = BTreeMap::new();
     for (i, (b, n)) in docs.iter().enumerate() {
         for (side, d) in [("BASE", b), ("NEW", n)] {
+            let at = format!("round {} {side}", i + 1);
             let got: Vec<&str> = d.settings.keys().map(String::as_str).collect();
-            let mut want: Vec<&str> = expected.iter().map(String::as_str).collect();
-            want.sort_unstable();
-            if got != want {
+            if got != keys {
                 bail!(
-                    "round {} {side} has the settings {got:?}, not exactly the {} fixed ones {want:?}",
-                    i + 1,
-                    want.len()
+                    "{at} has the settings {got:?}, not exactly the {} fixed ones {keys:?}",
+                    keys.len()
                 );
+            }
+            if d.identity != identity {
+                bail!(
+                    "{at} has the identity {}, not the pinned one {identity} (it must name the split, the manifest and the dev count of `--split-file` and `--manifest`)",
+                    d.identity
+                );
+            }
+            if d.reps != Some(REPS) {
+                bail!("{at} has reps {:?}, not {REPS}", d.reps);
             }
             if d.tracks.len() != TRACKS {
-                bail!(
-                    "round {} {side} has {} tracks, not {TRACKS}",
-                    i + 1,
-                    d.tracks.len()
-                );
+                bail!("{at} has {} tracks, not {TRACKS}", d.tracks.len());
             }
+            if d.tracks.iter().any(|t| t.is_empty()) {
+                bail!("{at} has an empty track path");
+            }
+            pinned
+                .check_rows(d.tracks.iter().map(String::as_str), false)
+                .with_context(|| at.clone())?;
             if d.tracks != first.tracks {
-                bail!("round {} {side} ran other tracks than round 1 BASE", i + 1);
+                bail!("{at} ran other tracks than round 1 BASE");
             }
-            if d.identity != first.identity || d.identity.is_null() {
-                bail!(
-                    "round {} {side} has another identity than round 1 BASE, or none",
-                    i + 1
-                );
+            for setting in expected {
+                let key = setting.key();
+                let cell = &d.settings[&key];
+                if cell["fps"].as_f64() != Some(f64::from(setting.fps)) {
+                    bail!(
+                        "{at} {key}: fps {}, not the {} of the preset",
+                        cell["fps"],
+                        setting.fps
+                    );
+                }
+                for field in ["mean", "p50_ms", "p99_ms", "max_ms"] {
+                    if !cell[field]
+                        .as_f64()
+                        .is_some_and(|v| v.is_finite() && v > 0.0)
+                    {
+                        bail!(
+                            "{at} {key}: {field} is {}, not a positive number",
+                            cell[field]
+                        );
+                    }
+                }
+                let Some(n_frames) = cell["frames"].as_u64().filter(|&n| n > 0) else {
+                    bail!("{at} {key}: no frame count");
+                };
+                if *frames.entry(key.clone()).or_insert(n_frames) != n_frames {
+                    bail!("{at} {key}: {n_frames} frames, another run had another count");
+                }
+            }
+            if !contents.insert(format!("{:?}{:?}", d.tracks, d.settings)) {
+                bail!("{at} has the very same numbers as another run: a copy, not a run");
             }
         }
     }
@@ -351,8 +401,12 @@ fn verdict(args: &[String]) -> Result<bool> {
         .zip(&new)
         .map(|(b, n)| ((*b).to_string(), (*n).to_string()))
         .collect();
-    let expected: Vec<String> = settings().iter().map(|s| s.key()).collect();
-    check_runs(&files, &docs, &expected)?;
+    let pinned = guard::open(
+        flag(args, "--split"),
+        flag(args, "--split-file").map(Path::new),
+        flag(args, "--manifest").map(Path::new),
+    )?;
+    check_runs(&files, &docs, &settings(), &pinned)?;
     let pairs: Vec<(Settings, Settings)> = docs
         .into_iter()
         .map(|(b, n)| (b.settings, n.settings))
@@ -499,62 +553,197 @@ mod tests {
         assert_eq!(values(&a, "--new"), ["z"]);
     }
 
-    fn doc(tracks: usize, identity: Value, keys: &[String]) -> RunDoc {
+    /// The dev tracks the tests pin: `/d/t0.wav` .. `/d/t9.wav`.
+    fn pinned() -> guard::Pinned {
+        let names: Vec<String> = (0..10).map(|i| format!("/d/t{i}.wav")).collect();
+        guard::Pinned::of_dev_tracks(&names.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// A run of `seed`: every setting with its preset fps and numbers that depend on the seed.
+    fn doc(seed: usize) -> RunDoc {
         RunDoc {
-            tracks: (0..tracks).map(|i| format!("/d/t{i}.wav")).collect(),
-            identity,
-            settings: keys
+            tracks: (0..10).map(|i| format!("/d/t{i}.wav")).collect(),
+            identity: pinned().identity(),
+            reps: Some(REPS),
+            settings: settings()
                 .iter()
-                .map(|k| (k.clone(), json!({"fps": 60})))
+                .map(|s| {
+                    let x = 1.0 + seed as f64 / 1000.0;
+                    (
+                        s.key(),
+                        json!({"fps": s.fps, "mean": 0.01 * x, "p50_ms": 0.1 * x, "p99_ms": 0.2 * x,
+                               "max_ms": 0.3 * x, "frames": 1000 + u64::from(s.fps)}),
+                    )
+                })
                 .collect(),
         }
     }
 
+    fn rounds() -> Vec<(RunDoc, RunDoc)> {
+        (0..5).map(|i| (doc(2 * i), doc(2 * i + 1))).collect()
+    }
+
+    fn files(n: usize) -> Vec<(String, String)> {
+        (0..n)
+            .map(|i| (format!("/nope/a{i}.json"), format!("/nope/b{i}.json")))
+            .collect()
+    }
+
+    fn refused(r: &[(RunDoc, RunDoc)]) -> String {
+        format!(
+            "{:#}",
+            check_runs(&files(5), r, &settings(), &pinned()).unwrap_err()
+        )
+    }
+
     #[test]
     fn a_verdict_needs_five_distinct_rounds_all_eight_settings_one_track_list_and_one_identity() {
-        let keys: Vec<String> = settings().iter().map(|s| s.key()).collect();
-        assert_eq!(keys.len(), 8);
-        let id = json!({"split": "dev", "split_sha256": "s"});
-        let rounds = |n: usize| -> Vec<(RunDoc, RunDoc)> {
-            (0..n)
-                .map(|_| (doc(10, id.clone(), &keys), doc(10, id.clone(), &keys)))
-                .collect()
-        };
-        let files = |n: usize| -> Vec<(String, String)> {
-            (0..n)
-                .map(|i| (format!("/nope/a{i}.json"), format!("/nope/b{i}.json")))
-                .collect()
-        };
-        assert!(check_runs(&files(5), &rounds(5), &keys).is_ok());
-        // Fewer rounds.
-        assert!(check_runs(&files(4), &rounds(4), &keys).is_err());
+        assert_eq!(settings().len(), 8);
+        assert!(check_runs(&files(5), &rounds(), &settings(), &pinned()).is_ok());
+        // Fewer or more rounds.
+        let mut r = rounds();
+        r.pop();
+        assert!(check_runs(&files(4), &r, &settings(), &pinned()).is_err());
+        let mut r = rounds();
+        r.push((doc(20), doc(21)));
+        assert!(check_runs(&files(6), &r, &settings(), &pinned()).is_err());
         // The same file given twice (one round counted twice).
         let mut dup = files(5);
         dup[3].1 = dup[1].1.clone();
-        assert!(check_runs(&dup, &rounds(5), &keys).is_err());
+        assert!(check_runs(&dup, &rounds(), &settings(), &pinned()).is_err());
         // An empty, a short and an extra set of settings.
-        for broken in [&keys[..0], &keys[..7]] {
-            let mut r = rounds(5);
-            r[2].1 = doc(10, id.clone(), broken);
-            assert!(check_runs(&files(5), &r, &keys).is_err(), "{broken:?}");
+        let keys: Vec<String> = settings().iter().map(|s| s.key()).collect();
+        for kept in [0, 7] {
+            let mut r = rounds();
+            r[2].1.settings.retain(|k, _| keys[..kept].contains(k));
+            assert!(refused(&r).contains("settings"), "{kept}");
         }
-        let mut extra = keys.clone();
-        extra.push("96000hz_60fps_steady".into());
-        let mut r = rounds(5);
-        r[0].0 = doc(10, id.clone(), &extra);
-        assert!(check_runs(&files(5), &r, &keys).is_err());
-        // Another number of tracks, other tracks, another or no identity.
-        let mut r = rounds(5);
-        r[4].0 = doc(9, id.clone(), &keys);
-        assert!(check_runs(&files(5), &r, &keys).is_err());
-        let mut r = rounds(5);
+        let mut r = rounds();
+        r[0].0
+            .settings
+            .insert("96000hz_60fps_steady".into(), json!({"fps": 60}));
+        assert!(refused(&r).contains("settings"));
+        // Another number of tracks, other tracks, an empty track.
+        let mut r = rounds();
+        r[4].0.tracks.pop();
+        assert!(refused(&r).contains("tracks"));
+        let mut r = rounds();
         r[1].1.tracks[3] = "/d/other.wav".into();
-        assert!(check_runs(&files(5), &r, &keys).is_err());
-        let mut r = rounds(5);
-        r[1].1.identity = json!({"split": "dev", "split_sha256": "x"});
-        assert!(check_runs(&files(5), &r, &keys).is_err());
-        let mut r = rounds(5);
-        r[0].0.identity = Value::Null;
-        assert!(check_runs(&files(5), &r, &keys).is_err());
+        assert!(refused(&r).contains("not in the pinned split"));
+        let mut r = rounds();
+        r[1].1.tracks[3] = String::new();
+        assert!(refused(&r).contains("empty track"));
+    }
+
+    #[test]
+    fn the_identity_must_be_the_complete_pinned_one() {
+        let pin = pinned().identity();
+        for forged in [
+            Value::Null,
+            json!({}),
+            json!({"split": "dev", "split_sha256": "x"}),
+            {
+                let mut v = pin.clone();
+                v["manifest_sha256"] = json!("0".repeat(64));
+                v
+            },
+            {
+                let mut v = pin.clone();
+                v["dev_tracks"] = json!(11);
+                v
+            },
+            {
+                let mut v = pin.clone();
+                v["split"] = json!("test");
+                v
+            },
+            {
+                let mut v = pin.clone();
+                v["extra"] = json!(1);
+                v
+            },
+        ] {
+            let mut r = rounds();
+            r[0].0.identity = forged.clone();
+            assert!(refused(&r).contains("identity"), "{forged}");
+        }
+        // A run of another round than the first with another identity: refused too.
+        let mut r = rounds();
+        r[3].1.identity = json!({"split": "dev", "split_sha256": "x"});
+        assert!(refused(&r).contains("identity"));
+    }
+
+    #[test]
+    fn tracks_must_be_distinct_dev_tracks_of_the_split() {
+        // A track twice.
+        let mut r = rounds();
+        for (b, n) in &mut r {
+            b.tracks[9] = b.tracks[8].clone();
+            n.tracks[9] = n.tracks[8].clone();
+        }
+        assert!(refused(&r).contains("two rows"), "{}", refused(&r));
+        // A track that is not dev in the split.
+        let names = [
+            "/d/t0.wav",
+            "/d/t1.wav",
+            "/d/t2.wav",
+            "/d/t3.wav",
+            "/d/t4.wav",
+        ];
+        let small = guard::Pinned::of_dev_tracks(&names);
+        let mut r = rounds();
+        for (b, n) in &mut r {
+            b.identity = small.identity();
+            n.identity = small.identity();
+        }
+        let err = check_runs(&files(5), &r, &settings(), &small).unwrap_err();
+        assert!(format!("{err:#}").contains("not in the pinned split"));
+    }
+
+    #[test]
+    fn reps_must_be_three() {
+        for reps in [None, Some(0), Some(1), Some(5)] {
+            let mut r = rounds();
+            r[2].0.reps = reps;
+            assert!(refused(&r).contains("reps"), "{reps:?}");
+        }
+    }
+
+    #[test]
+    fn a_forged_fps_or_a_missing_statistic_is_refused() {
+        // The 60 fps budget is for the cells that are 60 fps: a 20 fps cell that says 60 is forged.
+        let mut r = rounds();
+        r[1].1.settings.get_mut("44100hz_20fps_steady").unwrap()["fps"] = json!(60);
+        assert!(refused(&r).contains("preset"));
+        let mut r = rounds();
+        r[0].0.settings.get_mut("44100hz_60fps_steady").unwrap()["fps"] = json!("60");
+        assert!(refused(&r).contains("preset"));
+        let mut r = rounds();
+        r[0].0.settings.get_mut("48000hz_30fps_steady").unwrap()["fps"] = json!(30.5);
+        assert!(refused(&r).contains("preset"));
+        // A statistic that is missing, zero or not finite, and a frame count that moves.
+        for (field, value) in [
+            ("p99_ms", Value::Null),
+            ("mean", json!(0.0)),
+            ("max_ms", json!(-1.0)),
+        ] {
+            let mut r = rounds();
+            r[3].0.settings.get_mut("44100hz_30fps_steady").unwrap()[field] = value;
+            assert!(refused(&r).contains(field), "{field}");
+        }
+        let mut r = rounds();
+        r[3].1.settings.get_mut("44100hz_30fps_steady").unwrap()["frames"] = json!(5);
+        assert!(refused(&r).contains("frames"));
+    }
+
+    #[test]
+    fn a_batch_of_copies_is_refused() {
+        // Every round the very same run, as if one run had been copied ten times.
+        let r: Vec<(RunDoc, RunDoc)> = (0..5).map(|_| (doc(1), doc(1))).collect();
+        assert!(refused(&r).contains("very same numbers"));
+        // One copy among real runs.
+        let mut r = rounds();
+        r[4].1 = doc(0);
+        assert!(refused(&r).contains("very same numbers"));
     }
 }

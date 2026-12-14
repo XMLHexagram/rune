@@ -286,8 +286,8 @@ fn release(held: &mut Vec<f32>, given: &mut usize, keep: usize, sink: &mut dyn F
     }
 }
 
-/// The sizes a test build gives the next `Resampler::new` (`CHUNK` and `HELD` in production). Only
-/// a test build has it: the production `new` reads the two constants.
+// The sizes a test build gives the next `Resampler::new` (`CHUNK` and `HELD` in production). Only
+// a test build has it: the production `new` reads the two constants.
 #[cfg(test)]
 thread_local! {
     static SIZES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((CHUNK, HELD)) };

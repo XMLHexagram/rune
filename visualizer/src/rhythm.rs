@@ -189,7 +189,7 @@ pub struct BeatTracker {
     power_long: f64,
 }
 
-/// The history a test build gives the next `BeatTracker::new` (`HISTORY_SECONDS` in production).
+// The history a test build gives the next `BeatTracker::new` (`HISTORY_SECONDS` in production).
 #[cfg(test)]
 thread_local! {
     static TEST_HISTORY: std::cell::Cell<f64> = const { std::cell::Cell::new(HISTORY_SECONDS) };
