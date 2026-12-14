@@ -52,6 +52,82 @@ Pending 5b (design 3.4): the code trace that shows every consumer of a value onl
 already decided. Candidates: `percussive_sigma`, `bright_low_percentile`, `bright_high_percentile`,
 `bright_sound`.
 
+## Front sensitivity
+
+Information only: no value of the code changed. Each row sets one frozen front field of `Params` to the value shown (`eval --sweep`, all other fields at the default), on the dev tracks of `split.json` (the corpus left out: 838 tracks, Ballroom, GTZAN, ASAP, SMD), and records the change of six numbers against the default run. The 888-track test split was not run.
+
+The six numbers: `beat_f`, `acc1` (tempo accuracy 1) and `down_f` (downbeat F) are the means of the tracks that have them (`*all`); `meter_acc` is the share of Ballroom tracks whose meter is the one of their dance style (3 for Waltz and Viennese Waltz, 4 for the others); `drum_auc` is the AUC of `drum_measure` between the tracks tagged with and without drums (the owner rulings applied); `smd_note_f` is the union-stream onset F over the SMD tracks (the live note F of `select`, `chart_note_f`, is not computed here). The change is the sweep value minus the default run: default `beat_f` 0.7393, `acc1` 0.6396, `down_f` 0.4708, `meter_acc` 0.8551, `drum_auc` 0.9719, `smd_note_f` 0.8757. A change counts as a move when it is at least 0.005 (0.01 for `smd_note_f`), the equivalence margins of `select.rs` (`delta_for`); this is a size threshold, not a significance test, because the intervals of the paired differences were not made.
+
+`chg` is the number of the 838 charts whose bytes differ from the default run (`chart_fnv`): a field can change many charts and no number here, because the curves it feeds (loudness, brightness, band energy) are not among the six.
+
+| field | default | sweep value | chg | Δ beat_f | Δ acc1 | Δ down_f | Δ meter_acc | Δ drum_auc | Δ smd_note_f | moves |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `median_size` | `17` | `13` | 838 | +0.0003 | +0.0025 | +0.0021 | -0.0057 | -0.0018 | +0.0036 | -meter_acc |
+| `median_size` | `17` | `21` | 838 | -0.0015 | +0.0000 | -0.0041 | -0.0085 | +0.0010 | -0.0026 | -meter_acc |
+| `median_size` | `17` | `31` | 838 | -0.0035 | +0.0000 | -0.0039 | +0.0057 | +0.0025 | -0.0074 | +meter_acc |
+| `median_bins` | `17` | `13` | 838 | -0.0013 | -0.0012 | +0.0011 | -0.0085 | +0.0022 | -0.0023 | -meter_acc |
+| `median_bins` | `17` | `21` | 838 | -0.0008 | +0.0049 | -0.0038 | -0.0028 | -0.0023 | +0.0004 | none |
+| `median_bins` | `17` | `31` | 838 | +0.0019 | +0.0049 | +0.0039 | +0.0000 | -0.0013 | +0.0016 | none |
+| `compression` | `1000` | `2000` | 838 | -0.0056 | -0.0062 | -0.0028 | -0.0114 | -0.0007 | +0.0039 | -beat_f -acc1 -meter_acc |
+| `compression` | `1000` | `500` | 838 | +0.0054 | +0.0098 | +0.0153 | +0.0000 | +0.0003 | -0.0041 | +beat_f +acc1 +down_f |
+| `chroma_compression` | `100` | `200` | 838 | +0.0000 | +0.0000 | +0.0053 | +0.0000 | +0.0000 | -0.0000 | +down_f |
+| `chroma_compression` | `100` | `50` | 838 | +0.0000 | +0.0000 | +0.0043 | +0.0000 | +0.0000 | +0.0000 | none |
+| `chroma_range` | `80:5000` | `100:4000` | 838 | +0.0000 | +0.0000 | +0.0145 | -0.0057 | +0.0000 | +0.0000 | +down_f -meter_acc |
+| `chroma_range` | `80:5000` | `64:6250` | 838 | +0.0000 | +0.0000 | -0.0080 | -0.0028 | +0.0000 | -0.0000 | -down_f |
+| `timbre_range` | `60:10000` | `48:11000` | 838 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `timbre_range` | `60:10000` | `75:8000` | 838 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `timbre_floor` | `1e-8` | `1e-7` | 654 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `timbre_floor` | `1e-8` | `1e-9` | 442 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `loud_floor` | `1e-10` | `1e-11` | 16 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `loud_floor` | `1e-10` | `1e-9` | 68 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `flux_max_size` | `3` | `1` | 838 | +0.0072 | -0.0123 | +0.0164 | +0.0114 | -0.0021 | +0.0078 | +beat_f +down_f +meter_acc -acc1 |
+| `flux_max_size` | `3` | `5` | 838 | -0.0061 | -0.0037 | -0.0019 | -0.0142 | -0.0003 | -0.0117 | -beat_f -meter_acc -smd_note_f |
+| `energy_low_end` | `160` | `120` | 203 | +0.0004 | +0.0012 | +0.0004 | +0.0000 | -0.0021 | -0.0000 | none |
+| `energy_low_end` | `160` | `200` | 288 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | -0.0020 | -0.0000 | none |
+| `energy_mid_end` | `4000` | `3200` | 72 | +0.0004 | +0.0012 | +0.0004 | +0.0000 | -0.0014 | -0.0000 | none |
+| `energy_mid_end` | `4000` | `4800` | 57 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0006 | +0.0000 | none |
+| `energy_high_start` | `5000` | `4200` | 40 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | -0.0000 | none |
+| `energy_high_start` | `5000` | `6000` | 43 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | -0.0000 | none |
+| `raw_low` | `30:160:2` | `24:200:2` | 833 | +0.0017 | +0.0000 | +0.0100 | -0.0085 | +0.0004 | -0.0000 | +down_f -meter_acc |
+| `raw_low` | `30:160:2` | `30:160:1` | 834 | +0.0003 | +0.0000 | +0.0053 | -0.0028 | -0.0050 | -0.0000 | +down_f |
+| `raw_low` | `30:160:2` | `30:160:3` | 835 | -0.0011 | +0.0000 | +0.0018 | -0.0028 | +0.0024 | +0.0000 | none |
+| `raw_low` | `30:160:2` | `37.5:128:2` | 833 | -0.0020 | +0.0000 | +0.0100 | -0.0057 | -0.0023 | -0.0000 | +down_f -meter_acc |
+| `raw_mid` | `160:4000:2` | `128:5000:2` | 838 | +0.0006 | +0.0000 | +0.0031 | +0.0000 | +0.0000 | -0.0023 | none |
+| `raw_mid` | `160:4000:2` | `160:4000:1` | 838 | -0.0019 | +0.0000 | -0.0008 | -0.0057 | +0.0000 | -0.0522 | -meter_acc -smd_note_f |
+| `raw_mid` | `160:4000:2` | `160:4000:3` | 838 | -0.0002 | +0.0000 | +0.0093 | +0.0057 | +0.0000 | +0.0064 | +down_f +meter_acc |
+| `raw_mid` | `160:4000:2` | `200:3200:2` | 838 | -0.0020 | +0.0000 | +0.0058 | -0.0057 | +0.0000 | +0.0016 | +down_f -meter_acc |
+| `raw_high` | `5000:11000:2` | `4000:11000:2` | 815 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `raw_high` | `5000:11000:2` | `5000:11000:1` | 813 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `raw_high` | `5000:11000:2` | `5000:11000:3` | 815 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `raw_high` | `5000:11000:2` | `6250:8800:2` | 814 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | none |
+| `raw_harmonic` | `250:5000:4` | `200:6250:4` | 838 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0005 | none |
+| `raw_harmonic` | `250:5000:4` | `250:5000:3` | 838 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0175 | +smd_note_f |
+| `raw_harmonic` | `250:5000:4` | `250:5000:5` | 838 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | -0.0591 | -smd_note_f |
+| `raw_harmonic` | `250:5000:4` | `312.5:4000:4` | 838 | +0.0000 | +0.0000 | -0.0000 | +0.0000 | +0.0000 | +0.0007 | none |
+| `band_low` | `30:160:2` | `24:200:2` | 835 | +0.0029 | -0.0025 | +0.0072 | +0.0085 | +0.0000 | -0.0000 | +down_f +meter_acc |
+| `band_low` | `30:160:2` | `30:160:1` | 838 | -0.0050 | -0.0098 | +0.0051 | +0.0028 | +0.0000 | +0.0000 | +down_f -acc1 |
+| `band_low` | `30:160:2` | `30:160:3` | 838 | +0.0046 | +0.0025 | +0.0028 | +0.0085 | +0.0000 | -0.0000 | +meter_acc |
+| `band_low` | `30:160:2` | `37.5:128:2` | 837 | -0.0047 | -0.0074 | -0.0010 | -0.0142 | +0.0000 | +0.0000 | -acc1 -meter_acc |
+| `band_mid` | `160:4000:2` | `128:5000:2` | 819 | -0.0004 | -0.0037 | -0.0009 | +0.0028 | +0.0000 | -0.0000 | none |
+| `band_mid` | `160:4000:2` | `160:4000:1` | 838 | -0.0057 | -0.0074 | -0.0011 | -0.0028 | +0.0000 | +0.0000 | -beat_f -acc1 |
+| `band_mid` | `160:4000:2` | `160:4000:3` | 834 | +0.0021 | +0.0025 | +0.0088 | +0.0028 | +0.0000 | +0.0000 | +down_f |
+| `band_mid` | `160:4000:2` | `200:3200:2` | 815 | -0.0004 | +0.0012 | +0.0033 | +0.0028 | +0.0000 | +0.0000 | none |
+| `band_high` | `5000:11000:2` | `4000:11000:2` | 808 | -0.0021 | +0.0012 | +0.0024 | +0.0000 | +0.0000 | +0.0000 | none |
+| `band_high` | `5000:11000:2` | `5000:11000:1` | 838 | -0.0036 | -0.0012 | +0.0029 | +0.0028 | +0.0000 | +0.0000 | none |
+| `band_high` | `5000:11000:2` | `5000:11000:3` | 835 | +0.0004 | -0.0012 | +0.0033 | -0.0057 | +0.0000 | -0.0000 | -meter_acc |
+| `band_high` | `5000:11000:2` | `6250:8800:2` | 825 | -0.0056 | -0.0074 | +0.0005 | +0.0000 | +0.0000 | +0.0000 | -beat_f -acc1 |
+
+### Reading
+
+| verdict | meaning | fields |
+|---|---|---|
+| plateau | no value moves any of the six numbers by the margin | `timbre_range`, `timbre_floor`, `loud_floor`, `energy_low_end`, `energy_mid_end`, `energy_high_start`, `raw_high` |
+| worse only | some value moves a number down by the margin, none up: the default is on the better side of what was tried | `median_bins`, `band_high` |
+| headroom | some value moves a number up by the margin and none down | `chroma_compression` |
+| trade-off | values move some numbers up and others down | `median_size`, `compression`, `chroma_range`, `flux_max_size`, `raw_low`, `raw_mid`, `raw_harmonic`, `band_low`, `band_mid` |
+
+Notes. (1) The 19 fields stay frozen: `Params::v1_frozen()` is the contract of the Semantic Tone features and `tests/compat_v1_parity.rs` pins it; this table says what a later phase would find if it ever thawed one, and thaws nothing. (2) Where a verdict is `plateau`, the six numbers cannot tell the default from the values tried, so a change of such a field could not be justified by them (`timbre_range`, `timbre_floor` and `loud_floor` change the chart bytes and no number). (3) The chroma fields (`chroma_range`, `chroma_compression`) move `down_f` and `meter_acc` only, as the chroma feeds the downbeat and the meter and not the beat track. (4) `raw_harmonic` moves `smd_note_f` by a lot in both directions (+0.0175 and -0.0591) and nothing else: it is the harmonic onset function of the note F. (5) `flux_max_size` and `compression` move the beat and tempo numbers most (up to 0.0123 on `acc1`, 0.0164 on `down_f`); the chroma, timbre, loudness and energy-split fields move none of the six by more than 0.015.
+
 ## Folds
 
 The outer folds of the nested selection (design 5.1.2), `P5-FOLDS.json`, made by `eval make-folds --split-file split.json --manifest manifest.json --corpus tools/chart --out chart-analyzer/P5-FOLDS.json` (default seed `0x5EED_0005` = 1592590341; it reads the 864 dev tracks, the 26 `corpus` tracks are left out and listed, so 838 tracks in 703 groups). A group is never split. The groups are dealt biggest first, each to the fold where the weighted sum of squared counts per category grows least (categories: every cell, each drum label, the whole; weight 1 / total squared, the whole counted four times), and then single groups are moved and pairs swapped while that sum falls. `select --folds` refuses a file that does not hash to the pinned constant:
