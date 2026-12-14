@@ -552,7 +552,10 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         "MIN_SECONDS is deleted"
     );
     let src = read("src/back.rs");
-    assert!(!src.contains("MIN_SECONDS"), "the constant is gone from back.rs");
+    assert!(
+        !src.contains("MIN_SECONDS"),
+        "the constant is gone from back.rs"
+    );
     assert!(
         md.contains("none 121**"),
         "the counts line of PARAMS.md says none 121"
