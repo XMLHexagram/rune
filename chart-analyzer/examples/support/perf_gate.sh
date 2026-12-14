@@ -17,7 +17,7 @@ for t in "$@"; do names+=("${t%%:*}"); bins+=("${t#*:}"); done
 n=${#names[@]}
 REPS=${REPS:-5}
 FIRST=${FIRST:-16}
-for round in 1 2 3; do
+[ -z "${ONLY_RSS:-}" ] && for round in 1 2 3; do
   for ((k = 0; k < n; k++)); do
     i=$(( (k + round - 1) % n ))
     nice -n 5 "${bins[$i]}" time --tracks "$TRACKS" --first "$FIRST" --reps "$REPS" \
@@ -25,19 +25,35 @@ for round in 1 2 3; do
   done
   echo "matrix $round done"
 done
-# Memory: peak resident set of one run of each cell on each track, a fresh process each.
-for ((i = 0; i < n; i++)); do
-  rows=""
-  while read -r track; do
-    case "$track" in ''|'#'*) continue;; esac
-    for cell in chart_decode_none bundle_decode_none; do
-      kb=$( { /usr/bin/time -l "${bins[$i]}" rss --track "$track" --cell "$cell" > /dev/null; } 2>&1 \
-            | /usr/bin/awk '/maximum resident set size/ {print $1/1024}')
-      [ -z "$kb" ] && continue
-      rows="$rows{\"audio\":\"$track\",\"cell\":\"$cell\",\"kb\":$kb},"
+# Memory: the lowest peak resident set of RSS_REPS runs (default 7) of each cell on each track, a
+# fresh process each. One run varies by a few MB with the allocator and the load, so the trees take
+# turns inside each repetition, and the lowest of the repetitions is kept. A run that fails (a cell
+# the tree has not) leaves no row for that tree.
+RSS_REPS=${RSS_REPS:-7}
+declare -a rows best
+for ((i = 0; i < n; i++)); do rows[$i]=""; done
+while read -r track; do
+  case "$track" in ''|'#'*) continue;; esac
+  for cell in chart_decode_none bundle_decode_none; do
+    for ((i = 0; i < n; i++)); do best[$i]=""; done
+    for ((r = 0; r < RSS_REPS; r++)); do
+      for ((k = 0; k < n; k++)); do
+        i=$(( (k + r) % n ))
+        [ "${best[$i]}" = "fail" ] && continue
+        out=$( { /usr/bin/time -l "${bins[$i]}" rss --track "$track" --cell "$cell" > /dev/null; echo "exit=$?" >&2; } 2>&1 )
+        case "$out" in *"exit=0"*) ;; *) best[$i]="fail"; continue;; esac
+        kb=$(echo "$out" | /usr/bin/awk '/maximum resident set size/ {print $1/1024}')
+        if [ -z "${best[$i]}" ] || [ "$(echo "$kb < ${best[$i]}" | bc)" = 1 ]; then best[$i]=$kb; fi
+      done
     done
-  done < "$TRACKS"
-  echo "{\"rows\":[${rows%,}]}" > "$OUT/${names[$i]}-rss.json"
+    for ((i = 0; i < n; i++)); do
+      [ -z "${best[$i]}" ] || [ "${best[$i]}" = "fail" ] && continue
+      rows[$i]="${rows[$i]}{\"audio\":\"$track\",\"cell\":\"$cell\",\"kb\":${best[$i]}},"
+    done
+  done
+done < "$TRACKS"
+for ((i = 0; i < n; i++)); do
+  echo "{\"rows\":[${rows[$i]%,}]}" > "$OUT/${names[$i]}-rss.json"
 done
 rc=0
 for ((i = 1; i < n; i++)); do

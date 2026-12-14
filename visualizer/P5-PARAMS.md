@@ -151,8 +151,45 @@ clock's `audible`.
 
 ## Live CPU
 
-Pending: the `rhythm_bench` baseline of the live tracker (a gate for any change to `rhythm.rs`,
-`scene/audio.rs` or `scene/signals.rs`) goes here.
+The `rhythm_bench` baseline of the live path (`LiveReplay`: the beat tracker and `scene::audio`, no chart), at `f57974b46`
+(Phase 5a). It is a gate for any change to `rhythm.rs`, `scene/audio.rs` or `scene/signals.rs`: mean at most 1.02x,
+p99 at most 1.05x, worst frame at most 1.10x, and at 60 fps a p99 of at most 0.25 ms (when the baseline is above that,
+the baseline + 5 %; the reviewers confirm it).
+
+Made with the first 10 tracks of `chart-analyzer/bench-tracks.txt` (all dev tracks of the pinned split), as 6 runs of
+`rhythm_bench run --reps 5` of each tree, the trees taking turns, and `rhythm_bench min` (the lowest of each statistic).
+One run alone moves by a factor of two under the load of other processes: the first pair of runs of this phase gave
+mean 1.4 to 1.6x for the same code, and 0.66 to 0.82x in the second pair. The load average of the machine was about 88.
+
+| setting | CPU s per audio s | p50 ms | p99 ms | max ms | frames |
+|---|---|---|---|---|---|
+| 44100hz_20fps_steady | 0.00167 | 0.0461 | 0.2542 | 0.452 | 38436 |
+| 44100hz_30fps_steady | 0.00180 | 0.0356 | 0.2375 | 0.510 | 57651 |
+| 44100hz_60fps_backlog | 0.00198 | 0.0250 | 0.7480 | 1.041 | 83031 |
+| 44100hz_60fps_empty | 0.00224 | 0.0248 | 0.2225 | 0.455 | 119276 |
+| 44100hz_60fps_steady | 0.00220 | 0.0249 | 0.2213 | 0.482 | 115298 |
+| 48000hz_20fps_steady | 0.00169 | 0.0469 | 0.2555 | 0.523 | 38436 |
+| 48000hz_30fps_steady | 0.00182 | 0.0363 | 0.2388 | 0.505 | 57651 |
+| 48000hz_60fps_steady | 0.00222 | 0.0250 | 0.2251 | 0.502 | 115298 |
+
+The 60 fps rows have a p99 of 0.221 and 0.225 ms at the baseline, under the 0.25 ms budget, so the budget is 0.25 ms.
+The backlog row (a frame of 0.6 s in 90) has a p99 of 0.748 ms at the baseline: the budget there is the baseline + 5 %.
+
+The 5a head against it (`rhythm_bench verdict`, the same lowest-of-6 on both trees; Phase 5a changes nothing of the live
+path, so the ratios are about 1.00, and `live_eval compare` of the two trees is equal row for row):
+
+| setting | mean x | p99 x | max x | p99 ms (base, new) |
+|---|---|---|---|---|
+| 44100hz_20fps_steady | 1.007 | 1.006 | 1.098 | 0.2542, 0.2557 |
+| 44100hz_30fps_steady | 1.004 | 1.015 | 0.925 | 0.2375, 0.2411 |
+| 44100hz_60fps_backlog | 0.994 | 0.992 | 1.035 | 0.7480, 0.7418 |
+| 44100hz_60fps_empty | 0.997 | 0.997 | 0.947 | 0.2225, 0.2218 |
+| 44100hz_60fps_steady | 1.001 | 1.002 | 1.032 | 0.2213, 0.2218 |
+| 48000hz_20fps_steady | 1.001 | 0.994 | 0.974 | 0.2555, 0.2540 |
+| 48000hz_30fps_steady | 0.996 | 0.996 | 1.010 | 0.2388, 0.2378 |
+| 48000hz_60fps_steady | 0.993 | 0.985 | 0.997 | 0.2251, 0.2217 |
+
+RESULT: PASS
 
 ## V3
 

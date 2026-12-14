@@ -5,6 +5,7 @@
 //! ```text
 //! rhythm_bench run     --split dev --split-file F --manifest M --tracks LIST [--count 10]
 //!                      [--reps 3] --out bench.json
+//! rhythm_bench min     RUN.json RUN.json ... --out min.json
 //! rhythm_bench verdict --base A.json --new B.json
 //! ```
 //!
@@ -13,6 +14,10 @@
 //! thread CPU time). It reports, per setting, the CPU seconds per second of audio (mean) and the
 //! 50th, 99th percentile and the maximum of a frame's wall time, each the best (lowest) of
 //! `--reps` repetitions, so that load from other processes moves it less.
+//!
+//! `min` keeps, per setting and statistic, the lowest over several runs. A single run of a tree moves
+//! by a factor of two under the load of other processes, so each tree is run several times, the
+//! runs of the trees taking turns, and `verdict` is read on the lowest of each.
 //!
 //! `verdict` fails (exit 1) unless for every setting of BASE that NEW also has: mean <= 1.02x,
 //! p99 <= 1.05x, worst frame <= 1.10x, and at 60 fps the p99 is at most 0.25 ms (when BASE is
@@ -217,17 +222,46 @@ fn verdict(args: &[String]) -> Result<bool> {
     Ok(fails.is_empty())
 }
 
+/// The lowest of each statistic over the settings of several runs.
+fn lowest(runs: &[BTreeMap<String, Value>]) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in runs[0].keys() {
+        let mut cell = runs[0][key].clone();
+        for stat in ["mean", "p50_ms", "p99_ms", "max_ms"] {
+            let low = runs
+                .iter()
+                .filter_map(|r| r.get(key)?[stat].as_f64())
+                .fold(f64::INFINITY, f64::min);
+            cell[stat] = json!(low);
+        }
+        out.insert(key.clone(), cell);
+    }
+    json!({"runs": runs.len(), "settings": out})
+}
+
+fn min_command(args: &[String]) -> Result<()> {
+    let out = flag(args, "--out").context("--out FILE")?;
+    let files: Vec<&String> = args.iter().take_while(|a| !a.starts_with("--")).collect();
+    if files.is_empty() {
+        bail!("rhythm_bench min RUN.json ... --out FILE");
+    }
+    let runs: Vec<_> = files.iter().map(|f| load(f)).collect::<Result<_>>()?;
+    fs::write(out, serde_json::to_string_pretty(&lowest(&runs))? + "\n")?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => run(&args[1..]),
+        Some("min") => min_command(&args[1..]),
         Some("verdict") => {
             if !verdict(&args[1..])? {
                 std::process::exit(1);
             }
             Ok(())
         }
-        _ => bail!("rhythm_bench run|verdict (see the head of the file)"),
+        _ => bail!("rhythm_bench run|min|verdict (see the head of the file)"),
     }
 }
 
@@ -240,6 +274,22 @@ mod tests {
             "44100hz_60fps_steady".to_string(),
             json!({"fps": fps, "mean": mean, "p99_ms": p99, "max_ms": max}),
         )])
+    }
+
+    #[test]
+    fn the_lowest_of_several_runs_is_taken_per_statistic() {
+        let a = cell(60, 0.02, 0.3, 1.0);
+        let b = cell(60, 0.01, 0.4, 0.5);
+        let low = lowest(&[a, b]);
+        let c = &low["settings"]["44100hz_60fps_steady"];
+        assert_eq!(
+            (
+                c["mean"].as_f64(),
+                c["p99_ms"].as_f64(),
+                c["max_ms"].as_f64()
+            ),
+            (Some(0.01), Some(0.3), Some(0.5))
+        );
     }
 
     #[test]

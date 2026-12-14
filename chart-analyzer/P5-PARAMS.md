@@ -230,3 +230,49 @@ Pre-registration: pending.
 Meter confidence. Factors: `meter_margin`. Objective: the ECE of `meter.confidence`. Guards: `beat_f`, `acc1`, `down_f`, `meter_acc`; every `slow_taken` flip is logged.
 
 Pre-registration: pending.
+
+## Perf
+
+The `perf_gate` record of Phase 5a (design 6.2): the same driver (`examples/perf_gate.rs`) built over each tree, each
+under its own `CARGO_TARGET_DIR` (`--release`). Tracks: the 16 of `bench-tracks.txt` (all dev tracks of the pinned
+split), plus the 3 longest dev tracks by file size for the memory runs. 3 complete matrices, interleaved (the trees
+rotate), each the best of 5 repetitions per track; the verdict of a cell is the median of its 3 sums. Machine load
+average about 88 during the runs.
+
+### The 5a head against `f57974b46` (all 8 cells; CPU is thread CPU time)
+
+| cell | base wall s | new wall s | wall x | base cpu s | new cpu s | cpu x |
+|---|---|---|---|---|---|---|
+| bundle_compute_none | 27.20 | 20.20 | 0.742 | 26.57 | 19.46 | 0.732 |
+| bundle_compute_some | 26.73 | 19.53 | 0.730 | 26.52 | 19.41 | 0.732 |
+| bundle_decode_none | 31.90 | 25.13 | 0.788 | 31.74 | 24.83 | 0.782 |
+| bundle_decode_some | 31.87 | 25.16 | 0.789 | 31.58 | 24.88 | 0.788 |
+| chart_compute_none | 26.61 | 19.86 | 0.746 | 26.10 | 19.41 | 0.744 |
+| chart_compute_some | 26.76 | 20.26 | 0.757 | 26.45 | 19.70 | 0.745 |
+| chart_decode_none | 32.08 | 25.45 | 0.793 | 31.52 | 24.76 | 0.786 |
+| chart_decode_some | 32.02 | 25.41 | 0.793 | 31.63 | 25.07 | 0.793 |
+
+RESULT: PASS: every cell at 0.73 to 0.79 of `f57974b46` (limit 1.02), CPU and wall. The speedup is the shifted insert in
+`median_filter1d` (design 6.1.1); the O7 change is on the scan path, which `perf_gate` does not run.
+
+### The 5a head against `ae587d38e` (Phase 0; chart cells only)
+
+| cell | base wall s | new wall s | wall x | base cpu s | new cpu s | cpu x |
+|---|---|---|---|---|---|---|
+| chart_compute_none | 28.22 | 19.86 | 0.704 | 27.70 | 19.41 | 0.701 |
+| chart_decode_none | 34.05 | 25.45 | 0.747 | 33.52 | 24.76 | 0.739 |
+
+RESULT: PASS (0.70 to 0.75 for compute, 0.74 for with decode).
+
+### Peak memory
+
+Peak RSS of one fresh process per track and cell (`/usr/bin/time -l`), the lowest of 7, the trees taking turns inside
+each repetition. The same binary on the same track varies by 2 to 4 MB from run to run (measured: `f57974b46` alone
+gave 36.5 to 38.1 MB on `Chopin_Ballades_1_Zhou06M.wav`), so no single track can show design 2 / 6.2's per-track
+limit of +max(1 MB, 2 %); `perf_gate rss-verdict` gates the sum over all tracks and cells at +2 % and lists the
+tracks over the per-track size as noise.
+
+- against `f57974b46`: 38 tracks and cells, summed peak 901,040 kB against 895,584 kB = 1.0061x; 3 over the per-track
+  size (worst +4,176 kB, `Chopin_Ballades_1_Zhou06M.wav` bundle): PASS.
+- against `ae587d38e` (chart cells): 1.0354x summed. Information only: this is the growth of Phases 1 to 4 (the
+  design's limit is against `f57974b46`); 5a adds none.
