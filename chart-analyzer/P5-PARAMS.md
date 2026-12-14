@@ -351,67 +351,298 @@ builds its feature bank through `compat_v1`, which reads the front fields throug
 
 Onset strength. Factors: `local_seconds`, `local_floor`. Objective: `beat_f`. Guards: `acc1`, `down_f`.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G1` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Grids: `local_seconds` in {1.5, 2.25, 4.5, 6} (incumbent 3), `local_floor` in {0.05, 0.075, 0.15, 0.2} (incumbent 0.1). Constraints: `same_beat_presence`, `drum_auc`. Guards `acc1` and `down_f` are the `eval compare` gates of every select. The compat extractor keeps its own onset strength (`v1_frozen`): only the modern `onset_strength_with` moves.
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G2
 
 Tempo range. Factors: `min_bpm`, `max_bpm` (joint). Objective: `acc2`, then `acc1`. Guards: `beat_f`, CPU.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G2` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+One joint grid, 4 x 4 = 16 points: `min_bpm` in {40, 45, 55, 60} x `max_bpm` in {200, 215, 250, 280} (incumbent 50 / 220; madmom's tempo range 40 / 250 and beat range 55 / 215 are in the grid as anchors). Objective `acc2`, then (a second select) `acc1`. Guards: `beat_f` (in `eval compare`), and CPU: the back-end CPU of the chosen point against CUR, median of 3 interleaved runs of `eval` on the cached fronts, must be <= 1.02 (`tools/p5c/p5c-guards.py cpu`); `meter.rs:49-57` stays decoupled from `min_bpm` and `max_bpm` (hand-written, no formula).
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G3
 
 Octave. Factors: `prior_bpm`, `feel_fast`, `fast_below`. Objective: `acc1`. Guards: `acc2`, and owner rule C3 (no drum-tagged track moves to the slower octave).
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G3` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Grids: `prior_bpm` in {100, 120, 160, 180} (140), `feel_fast` in {2.9, 4.35, 8.7, 11.6} (5.8), `fast_below` in {54, 81, 162, 216} (108). Objective `acc1`. Guards: `acc2`, and owner rule C3 (no drum-tagged track moves to the slower octave), which is the O8 drum-cell rule of the gates: a drum track may change class only to `ok`. Run after G6, G4 and G5 (`song_feel` and the tempo path feed the octave choice).
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G4
 
 Tempo windows. Factors: `tempo_win`, `tempo_step`, inline `tempo lag window`. Objective: `acc1`. Guards: `beat_f`, CPU.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G4` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Grids: `tempo_win` in {4, 6, 12, 16} (8), `tempo_step` in {0.5, 0.75, 1.5, 2} (1), the inline `tempo lag window` in {2, 3, 6, 8} (4; swept through `chart_analyzer::sweep`, the cargo feature `sweep-literals` of the `eval` binary only; values under 4 cannot respond with the default multiples, which reach 4, see `acf_lags`). Objective `acc1`; guards `beat_f` and CPU as in G2.
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G5
 
 Tempo path. Factors: `tempo_change`, `anchor_width`, `multiples`, `double_tolerance`, `evidence_floor`, `bpm_span`, inline `multiple search half-width`. Objective: `acc1`. Guards: `acc2`, `beat_f`.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G5` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Grids: `tempo_change` in {15, 22.5, 45, 60} (30), `anchor_width` in {0.375, 0.5625, 1.125, 1.5} (0.75), `multiples` in 3 variants {no half: (1,1)(2,1)(3,1)(4,1); half at weight 1: (0.5,1)(1,1)(2,1)(3,1)(4,1); to 3 only: (0.5,0.5)(1,1)(2,1)(3,1)} (incumbent (0.5,0.5)(1,1)(2,1)(3,1)(4,1)), `double_tolerance` in {0.05, 0.075, 0.15, 0.2} (0.1), `evidence_floor` in {0.0005, 0.00075, 0.0015, 0.002} (0.001), `bpm_span` in {8, 12, 24, 32} (16), the inline `multiple search half-width` in {0.25, 0.375, 0.75, 1.0} (0.5; the search radius around the multiple m is this times m - 1, cut to whole frames). Objective `acc1` for every factor (`bpm_span` is judged on the tempo, not on `beat_f`). Guards: `acc2` and `beat_f`.
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G6
 
 Feel. Factors: `feel_win`, `feel_step`, `feel_band`. Objective: `acc1` through the octave stage. Guards: Spearman correlation of `feel` with the truth tempo.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G6` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Grids: `feel_win` in {4, 6, 12, 16} (8), `feel_step` in {1, 1.5, 3, 4} (2), `feel_band` in {0.25:12, 1:12, 0.5:6, 0.5:24} (0.5:12). Objective `acc1`. Guard: the Spearman correlation of the chart's `tempo.feel` (a row field `feel`) with the truth tempo over the beat-annotated tracks (cell-balanced pooled; group-bootstrap 95 % lower bound of the difference to CUR must stay above -0.01), computed by `tools/p5c/p5c-guards.py spearman`. `same_beat_presence` and `drum_auc` as constraints.
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G7
 
 Beat tracking. Factors: `beat_tightness`, `skipped_beat`, `half_beat_span`, `half_beat_min`, `near_frames`, inline `beat tail`. Objective: `beat_f`. Guards: `acc1`, CMLt, `down_f`.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G7` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Grids: `beat_tightness` in {50, 75, 150, 200} (100), `skipped_beat` in {1.25, 1.375, 1.75, 2} (1.5), `half_beat_span` in {8, 12, 24, 32} (16), `half_beat_min` in {4, 6, 12, 16} (8), `near_frames` in {1, 2, 4, 6} (3), the inline `beat tail` in {1, 1.5, 3, 4} (2 periods). Objective `beat_f`. Guards: `acc1`, `cmlt` and `down_f` (all gated in `eval compare`).
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G8
 
 Clarity. Factors: `clarity_from`, `clarity_range` (joint), inline `clarity peak half-width`. Objective: `ece_oof5`. Guards: `beat_f`.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G8` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+One joint grid, 4 x 4 = 16 points: `clarity_from` in {0.05, 0.075, 0.15, 0.2} (0.1) x `clarity_range` in {0.125, 0.1875, 0.375, 0.5} (0.25); and the inline `clarity peak half-width` alone in {1, 3, 4, 5} (2 frames). Objective `ece_oof5` (ECE of the beat confidence, nested on the committed outer folds); guard `beat_f` (the `eval compare` gate).
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G9
 
 Beat presence. Factors: `min_pulse`, `pulse_percentile`. Objective: the Youden-optimal OOF threshold against the fixed "usable grid" label. Guards: `beat_f` of the tracks that show beats; exempt from `same_beat_presence`.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G9` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Factor `pulse_percentile` in {50, 62.5, 87.5, 95} (75) with the label of the objective fixed by the incumbent: `usable_grid` = the beats that `min_pulse = 0` forces, at the run's other values, reach beat F >= 0.5 against the truth (the label never uses the candidate's own beats). Objective `youden_usable_grid` on the beat-annotated non-corpus tracks (the 25 SMD `OnsetsCsv` tracks have no beat truth: reported apart). `min_pulse` is the out-of-fold Youden-optimal threshold of the chosen percentile (training folds only), a derived value: it is rounded to 0.05 and then run and gated as a candidate. Exempt from `same_beat_presence` (it is the group that moves beat presence); the gate that no drum-tagged track drops to no beat stays (`eval compare`), and the guard is `beat_f` of the tracks that show beats. `drum_auc` stays a constraint.
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G10
 
 Meter and downbeats. Factors: `downbeat_weights`, `meters`, `meter_min_beats`. Objective: `down_f`, `meter_acc`. Guards: `beat_f`.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G10` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Factors: `meters` (the prior of the 3 against the 4: `4:1:3:w`, w in {0.4, 0.6, 1.0, 1.2}; 0.8), `meter_min_beats` in {8, 12, 24, 32} (16), and `downbeat_weights`: a grouped logistic fit (L2 1e-3, 4 z-scored beat features: harmony change, kick, snare, loudness rise; label: the beat is a truth downbeat, from the beats of the chart matched to the truth within 70 ms) on the training folds of each outer fold and once on all eligible dev tracks, **rescaled to the L1 norm of the incumbent** `[1.0, 0.7, -0.7, 0.3]` (3.0 - 1.7 = L1 2.7) so that `meter_margin` keeps its scale. It is a 4-coefficient linear score with a row in `Params`, not a model. Stability: cosine of each fold's direction with the all-dev fit >= 0.99 in >= 4 of 5 folds. The OOF gain is read by `tools/p5c/p5c-guards.py oof_weights` (fold k scored with the weights fitted without fold k; the cell-balanced group bootstrap of `select`). Objectives: `down_f` and `meter_acc`; guard `beat_f`. `strength_full` is not in this group (design 5.2: it is `none (no truth: beat strength)`).
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## G11
 
 Meter confidence. Factors: `meter_margin`. Objective: the ECE of `meter.confidence`. Guards: `beat_f`, `acc1`, `down_f`, `meter_acc`; every `slow_taken` flip is logged.
 
-Pre-registration: pending.
+Pre-registration (5c). Committed before the first run of the group: look for the commit of the heading
+`## G11` with `git log -S'Pre-registration (5c)' -- chart-analyzer/P5-PARAMS.md`. Data: the 838 non-corpus dev tracks
+(864 dev tracks less the 26 `corpus` ones, which are reported only and never scored), through
+`/Volumes/SSD2T2/tmp/viz-arch/p5/front-cache` (one `Front` per track made at the committed front, shared by every
+group: no group moves a front field). Outer folds: `P5-FOLDS.json` (`FOLDS_SHA256` above), nested selection of
+`eval select --folds`, 2000 group-bootstrap draws, the preconditions and the outcome table of design 5.1.3 and 5.1.7
+(response >= 5 % of the scored tracks, power half-width <= delta, MIN_GAIN 0.002, 4 of 5 folds stable). Each factor is
+swept alone from the incumbent of its group (the values listed), one `eval select` per factor and objective;
+a joint grid is one decision. Gates in every select: `eval compare` CUR -> RUN (step) and BASE -> RUN (cumulative)
+with the O8 drum-cell rule (`--drum-truth`: a drum track changes tempo class only to the Acc1-correct class, which
+excludes the slower octave (owner rule C3), loses at most 0.1 beat F against the truth, and the drum-cell beat F
+lower bound stays above -0.002), `plan_eval compare` (step and cumulative, when the beats change), the constraints
+named below, and the P3b dual gate on every candidate that would otherwise be accepted. A candidate that wins its
+objective and fails only the `plan_eval` tempo gate is **not** waived here: it is reported, and its label is
+`none (swept, unstable: blocked by the plan_eval tempo gate)` until the Lead rules otherwise. When several factors of a
+group are accepted, the combination is run once and gated as one candidate (at most 3 fields change per group). The
+accepted values go to the next group as `--set`. The runs are one `eval` each (`--aux --drum-measure --charts-in-run
+--synthetic`); raw directories are under `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/<group>/`.
+
+Factor `meter_margin` in {0.3, 0.45, 0.9, 1.2} (0.6). Objective `meter_ece` (ECE of `meter.confidence` read as the probability that the Ballroom style's meter is chosen). Because `meter.confidence` takes part in `keeps_slow_grid` (`slow >= fast`), every flip of `slow_taken` against CUR is listed (row field `slow_taken`), and `beat_f`, `acc1`, `down_f` and `meter_acc` are guards (`eval compare` and a `meter_acc` select).
+
+Results: pending (written after the runs, with the commit of this pre-registration).
 
 ## Perf
 
