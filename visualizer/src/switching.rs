@@ -167,6 +167,7 @@ pub fn cut_dressing(
 mod tests {
     use super::*;
     use crate::transition::CutInStyle;
+    use std::f64::consts::LN_2;
 
     /// An override replaces the choice of a switch or a cut, and none brings the choice back.
     #[test]
@@ -380,7 +381,7 @@ mod tests {
         let tau = 0.3f64;
         let up = |t: f64| 1.0 - (-t / tau).exp();
         let down = |t: f64| (-t / tau).exp();
-        let t = tau * std::f64::consts::LN_2;
+        let t = tau * LN_2;
         assert!((up(t) - f64::from(FOLLOWED)).abs() < 1e-12);
         assert!((down(t) - f64::from(FOLLOWED)).abs() < 1e-12);
         // Any other level is crossed at different times on the way up and on the way down.

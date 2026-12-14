@@ -708,6 +708,7 @@ mod tests_support {
 mod tests {
     use super::BeatTracker;
     use super::tests_support::*;
+    use std::f64::consts::TAU;
 
     #[test]
     fn locks_to_a_steady_beat() {
@@ -930,7 +931,7 @@ mod tests {
                     let block: Vec<f32> = (0..441)
                         .map(|i| {
                             let t = t0 + f64::from(i) / 44_100.0;
-                            (gain * 0.5 * (std::f64::consts::TAU * 220.0 * t).sin()) as f32
+                            (gain * 0.5 * (TAU * 220.0 * t).sin()) as f32
                         })
                         .collect();
                     tracker.push(&block, 1);

@@ -27,6 +27,8 @@ mod tests {
 
     use fsio::FsIo;
 
+    type Track = (Vec<[f64; 12]>, Vec<f64>);
+
     use super::*;
 
     /// The dev replay of the analyzer guards (`P5-PARAMS.md#guards`): every dev track through
@@ -53,7 +55,7 @@ mod tests {
         let next = AtomicUsize::new(0);
         let failed = AtomicUsize::new(0);
         let peak = Mutex::new(0.0f64);
-        let tracks: Mutex<Vec<(Vec<[f64; 12]>, Vec<f64>)>> = Mutex::new(vec![]);
+        let tracks: Mutex<Vec<Track>> = Mutex::new(vec![]);
         let fsio = FsIo::new();
         // Pass 1: every track through the real `decode` and `curves::harmonic_change`.
         std::thread::scope(|s| {

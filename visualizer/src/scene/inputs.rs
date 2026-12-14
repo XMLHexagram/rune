@@ -1266,6 +1266,7 @@ mod tests {
     #[test]
     #[ignore = "reads the dev charts; run by hand"]
     fn dev_guard_counts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = std::env::var("GUARD_CHARTS_DIR").expect("GUARD_CHARTS_DIR");
         let out = std::env::var("GUARD_OUT").expect("GUARD_OUT");
         let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
@@ -1273,20 +1274,20 @@ mod tests {
             .filter_map(|e| Some(e.ok()?.path()))
             .collect();
         files.sort();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let planned = std::sync::atomic::AtomicUsize::new(0);
-        let failed = std::sync::atomic::AtomicUsize::new(0);
-        let frames = std::sync::atomic::AtomicUsize::new(0);
+        let next = AtomicUsize::new(0);
+        let planned = AtomicUsize::new(0);
+        let failed = AtomicUsize::new(0);
+        let frames = AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
                     loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(path) = files.get(i) else { break };
                         let text = std::fs::read_to_string(path).unwrap();
                         let Ok(analysis) = serde_json::from_str::<chart_analyzer::Chart>(&text)
                         else {
-                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            failed.fetch_add(1, Ordering::Relaxed);
                             continue;
                         };
                         let duration = analysis.duration;
@@ -1301,7 +1302,7 @@ mod tests {
                         )
                         .is_ok()
                         {
-                            planned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            planned.fetch_add(1, Ordering::Relaxed);
                         }
                         // A normal play of the whole song.
                         let t0 = Instant::now();
@@ -1326,7 +1327,7 @@ mod tests {
                             );
                             wall.tick(now);
                         }
-                        frames.fetch_add(n as usize, std::sync::atomic::Ordering::Relaxed);
+                        frames.fetch_add(n as usize, Ordering::Relaxed);
                     }
                 });
             }
@@ -1338,9 +1339,9 @@ mod tests {
         let peaks = crate::probe::take_peaks();
         let doc = serde_json::json!({
             "charts": files.len(),
-            "unreadable": failed.load(std::sync::atomic::Ordering::Relaxed),
-            "planned": planned.load(std::sync::atomic::Ordering::Relaxed),
-            "played_frames": frames.load(std::sync::atomic::Ordering::Relaxed),
+            "unreadable": failed.load(Ordering::Relaxed),
+            "planned": planned.load(Ordering::Relaxed),
+            "played_frames": frames.load(Ordering::Relaxed),
             "counts": counts.iter().map(|(k, (e, t))| (k.to_string(), serde_json::json!({"executions": e, "triggers": t}))).collect::<serde_json::Map<_, _>>(),
             "peaks": peaks.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>(),
         });
