@@ -15,6 +15,20 @@ pub(crate) fn seen(name: &'static str, tripped: bool) {
     entry.1 += u64::from(tripped);
 }
 
+static PEAKS: Mutex<BTreeMap<&'static str, f64>> = Mutex::new(BTreeMap::new());
+
+/// The largest value of `name` seen so far.
+pub(crate) fn peak(name: &'static str, value: f64) {
+    let mut peaks = PEAKS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = peaks.entry(name).or_insert(value);
+    *entry = entry.max(value);
+}
+
+/// The peaks so far, and starts again.
+pub(crate) fn take_peaks() -> BTreeMap<&'static str, f64> {
+    std::mem::take(&mut *PEAKS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// The counts so far, and starts again from 0.
 pub(crate) fn take() -> BTreeMap<&'static str, (u64, u64)> {
     std::mem::take(&mut *COUNTS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -81,6 +95,7 @@ mod tests {
             }
         });
         let counts = take();
+        let peaks = take_peaks();
         // Pass 2, on the stored chroma: the norms around EPS32, and what ten times and a tenth of
         // it would do to the rounded curve (the curve of a chart has three decimals).
         let eps = f64::from(crate::front::EPS32);
@@ -133,6 +148,7 @@ mod tests {
             "decode_failed": failed.load(Ordering::Relaxed),
             "coarse_frames": tracks.iter().map(|(c, _)| c.len()).sum::<usize>(),
             "largest_abs_sample_of_the_decoded_pcm": *peak.lock().unwrap(),
+            "peaks": peaks.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>(),
             "smallest_nonzero_chroma_norm": min_nonzero,
             "largest_norm_below_eps32": below_max,
             "smallest_norm_from_eps32": above_min,

@@ -203,6 +203,13 @@ pub fn decode_source_with(
         };
         buf.copy_interleaved_ref(decoded);
         #[cfg(test)]
+        crate::probe::peak(
+            "MAX_SAMPLE_MAGNITUDE",
+            buf.samples()
+                .iter()
+                .fold(0.0f64, |m, s| m.max(f64::from(s.abs()))),
+        );
+        #[cfg(test)]
         crate::probe::seen(
             "MAX_SAMPLE_MAGNITUDE",
             buf.samples()

@@ -3,7 +3,7 @@
 phase5-design.md (TASK-4.39 Phase 5, v2), section numbers below refer to it. Phase 5b quotes each
 source at a pinned tag or file hash, with the file and line, and moves the row (or keeps it `none`,
 with its reason). Nothing here changes a value. Rows `N`, `PRIOR_OCTAVES` and `novelty taper` are
-quoted (5b-1); the contract rows below say "Quote pending" until their tests land in 5b-2.
+quoted (5b-1); the contract rows below quote the line of the constant and the test that pins it (5b-2, R2).
 
 ## Library anchors (design 1.6), the sources to quote
 
@@ -84,76 +84,88 @@ Only the taper width is claimed. The value does not change.
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests. madmom `HOP_SIZE = 441.` and `FPS = 100` are only anchors, from another method at another rate.
 
-Quote pending (5b).
+Quote: `src/front.rs:36` (`pub const HOP: usize = 220;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `CN`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; the origin is the prototype.
 
-Quote pending (5b).
+Quote: `src/front.rs:40` (`pub const CN: usize = 4096;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `CHOP`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; the origin is the prototype.
 
-Quote pending (5b).
+Quote: `src/front.rs:41` (`pub const CHOP: usize = 1102;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `TIMBRE_BANDS`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; the origin is the prototype.
 
-Quote pending (5b).
+Quote: `src/front.rs:51` (`pub(crate) const TIMBRE_BANDS: usize = 24;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `TIMBRE_COEFFS`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; librosa `mfcc(n_mfcc=20)` differs and is no source.
 
-Quote pending (5b).
+Quote: `src/front.rs:52` (`pub(crate) const TIMBRE_COEFFS: usize = 12;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `SINC_LEN`
 
 Route: Cc (contract: compat_v1). rubato 0.16.1 sinc resampler; `README.md:194-200` has 256 only as an example, not a default.
 
-Quote pending (5b).
+Quote: `src/decode.rs:43` (`const SINC_LEN: usize = 256;`); the test `the_resampler_filter_is_the_one_of_the_frozen_features` (`src/decode.rs:636`) pins it, and the parity tests hold the resampled PCM that feeds the features.
 
 ### `OVERSAMPLING`
 
 Route: Cc (contract: compat_v1). rubato 0.16.1 sinc resampler; as `SINC_LEN`.
 
-Quote pending (5b).
+Quote: `src/decode.rs:44` (`const OVERSAMPLING: usize = 256;`); the test `the_resampler_filter_is_the_one_of_the_frozen_features` (`src/decode.rs:636`) pins it.
+
+### `CHUNK`
+
+Route: Cc (contract: compat_v1). The resampler's input frames per call (`src/decode.rs:46`, `const CHUNK: usize = 4096;`). For a rate that is not a whole ratio a different chunk moves some output samples by their last bits, so it is part of the `compat_v1` contract: the test `chunk_is_not_structural_it_moves_the_bits_of_a_rate_that_is_not_a_whole_ratio` (`src/decode.rs`) shows it, and the parity tests hold the PCM that feeds the features. No library source: rubato 0.16.1 takes any chunk size.
+
+Quote: `src/decode.rs:46` and the test above.
+
+### `HELD`
+
+Route: Cc (contract: compat_v1). The output the resampler holds back so that the end can be trimmed (`src/decode.rs:284`, `const HELD: usize = 2 * CHUNK;`). It changes buffering only: the test `held_alone_changes_no_sample_bit_for_bit` (`src/decode.rs`) shows the PCM is the same bit for bit for any larger value, so the row stays in the contract only because `CHUNK` (above) is not structural and both feed the scan's `pcm_22k`.
+
+Quote: `src/decode.rs:284` and the test above.
 
 ### `EPS`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code; a denominator guard with no guard claim.
 
-Quote pending (5b).
+Quote: `src/front.rs:45` (`pub const EPS: f64 = 1e-9;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `EPS32`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code; a denominator guard with no guard claim.
 
-Quote pending (5b).
+Quote: `src/front.rs:47` (`pub(crate) const EPS32: f32 = 1e-9;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `spectral flux lag`
 
 Route: Cc (contract: compat_v1). Shared `FrontBuilder` (`front.rs:407-423`): the frame two back; the prototype `analyze.py:136`.
 
-Quote pending (5b).
+Quote: `src/front.rs:420` (the frame two back in `push_spectral_flux`); the test `push_spectral_flux_compares_a_frame_with_the_one_two_before` (`src/front.rs:1535`) pins it, and the prototype is `analyze.py:136`.
 
 ### `SPECTRUM_WIDTH`
 
 Route: Cc (contract: scene API). `visualizer/docs/scenes.md:305-306`. The row is of the visualizer ledger; the source is listed here with the others.
 
-Quote pending (5b).
+Quote: `visualizer/src/scene/audio.rs:13` (`pub const SPECTRUM_WIDTH: usize = 256;`); `visualizer/docs/scenes.md:305` ("256 columns").
 
 ### `SPECTRUM_ROWS`
 
 Route: Cc (contract: scene API). `visualizer/docs/scenes.md:305-306`.
 
-Quote pending (5b).
+Quote: `visualizer/src/scene/audio.rs:15` (`pub const SPECTRUM_ROWS: usize = 128;`); `visualizer/docs/scenes.md:305` ("by 128 rows").
 
 ### `WAVEFORM_WIDTH`
 
 Route: Cc (contract: scene API). `visualizer/docs/scenes.md:305-306`.
 
-Quote pending (5b).
+Quote: `visualizer/docs/scenes.md:306` ("1024 stereo samples"); the constant is `WAVEFORM_WIDTH` in `visualizer/src/scene/audio.rs`.

@@ -6,7 +6,7 @@
 //!             [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR]
 //!             [--waive TEXT]... [--plan-eval BIN [--plan-when beats|always]]
 //!             [--subset dev] [--out FILE] --split dev --split-file FILE --manifest FILE
-//!             [--folds P5-FOLDS.json]
+//!             --folds P5-FOLDS.json
 //! ```
 //!
 //! `--split dev --split-file --manifest` are always needed (none has a default): the files must be the
@@ -2734,9 +2734,12 @@ pub fn run(args: &[String]) -> Result<bool> {
             );
         }
     }
-    if objective.kind == Kind::Youden && a.folds.is_none() {
+    // Every objective is scored on the committed outer folds (design 5.1.2): a choice made on all
+    // of dev and scored on all of dev is in-sample, and a Youden threshold is fitted on training
+    // folds, never on the tracks it scores.
+    if a.folds.is_none() {
         bail!(
-            "{} needs --folds: its threshold is fitted on training folds, never on the tracks it scores",
+            "{} needs --folds P5-FOLDS.json: the choice is made on four folds and scored on the fifth",
             objective.name
         );
     }
@@ -4817,8 +4820,35 @@ echo '{{}}' > "$out/plan.jsonl"
             .map(|r| str_field(r, "audio").to_string())
             .collect();
         let refs: Vec<&str> = audios.iter().map(String::as_str).collect();
+        // The outer folds of the six tracks: one fold each, the last two in the fifth. The pin of
+        // the folds file is its own hash, as `FOLDS_SHA256` is the real file's.
+        let folds: Vec<Vec<String>> = (0..OUTER_FOLDS)
+            .map(|k| {
+                audios
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| (*i).min(OUTER_FOLDS - 1) == k)
+                    .map(|(_, a)| a.clone())
+                    .collect()
+            })
+            .collect();
+        let folds_doc = json!({
+            "seed": DEFAULT_FOLDS_SEED,
+            "split_sha256": guard::SPLIT_SHA256,
+            "manifest_sha256": guard::MANIFEST_SHA256,
+            "folds": folds,
+            "excluded_corpus": [],
+            "hash": folds_hash(&folds),
+        })
+        .to_string();
+        let folds_file = dir.join("P5-FOLDS.json");
+        fs::write(&folds_file, &folds_doc).unwrap();
+        let folds_pin = {
+            use sha2::{Digest, Sha256};
+            format!("{:x}", Sha256::digest(folds_doc.as_bytes()))
+        };
         STAND_IN.with(|s| {
-            *s.borrow_mut() = Some((guard::Pinned::of_dev_tracks(&refs), "pin".to_string()));
+            *s.borrow_mut() = Some((guard::Pinned::of_dev_tracks(&refs), folds_pin));
         });
         let (split_file, manifest) = (dir.join("split.json"), dir.join("manifest.json"));
         let (script, log) = fake_plan_eval(&dir, &split_file, &manifest);
@@ -4841,6 +4871,8 @@ echo '{{}}' > "$out/plan.jsonl"
             dir.join("tables").display().to_string(),
             a("--plan-eval"),
             script.display().to_string(),
+            a("--folds"),
+            folds_file.display().to_string(),
         ];
         Fixture { dir, args, log }
     }
@@ -4891,6 +4923,21 @@ echo '{{}}' > "$out/plan.jsonl"
             !run(&f.args).unwrap(),
             "a plan_eval that fails blocks the candidate"
         );
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn select_needs_the_outer_folds_for_every_objective() {
+        let f = fixture("folds");
+        let mut args = f.args.clone();
+        let i = args.iter().position(|a| a == "--folds").unwrap();
+        args.drain(i..i + 2);
+        let at = args.iter().position(|a| a == "--objective").unwrap() + 1;
+        for o in OBJECTIVES {
+            args[at] = o.name.to_string();
+            let e = run(&args).unwrap_err().to_string();
+            assert!(e.contains("needs --folds"), "{}: {e}", o.name);
+        }
         let _ = fs::remove_dir_all(&f.dir);
     }
 
