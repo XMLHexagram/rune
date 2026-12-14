@@ -1055,7 +1055,10 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
                         m.id, row.class
                     ));
                 }
-                if row.value != m.value {
+                // A mirror's value cell is its path (`mirror_holds` checks it); the table keeps the
+                // frozen number.
+                let mirror = matches!(m.dest, Dest::Class(l) if l.starts_with("C (mirror:"));
+                if !mirror && row.value != m.value {
                     return Err(format!(
                         "{}: the value cell is {:?}, the table says {:?}",
                         m.id, row.value, m.value
@@ -1444,9 +1447,9 @@ fn mirror_holds(m: &Migration, label: &str, env: &Env) -> Result<(), String> {
         .and_then(|n| n.strip_prefix("mirror:"))
         .map_or("", str::trim);
     let row = row_of(&env.rows, id)?.ok_or_else(|| format!("{id}: no row"))?;
-    if row.value != path {
+    if row.value != path && !row.value.starts_with(&format!("{path} as ")) {
         return Err(format!(
-            "{id}: the value cell {:?} is not the path {path:?}",
+            "{id}: the value cell {:?} is not the path {path:?} [as T]",
             row.value
         ));
     }

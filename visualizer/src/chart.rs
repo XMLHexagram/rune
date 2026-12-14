@@ -653,6 +653,11 @@ impl Chart {
             }),
             "chart has an invalid lead stream"
         );
+        #[cfg(test)]
+        crate::probe::seen(
+            "MOTION_OCTAVE_MAX",
+            !(-MOTION_OCTAVE_MAX..=MOTION_OCTAVE_MAX).contains(&chart.motion_octave),
+        );
         anyhow::ensure!(
             (-MOTION_OCTAVE_MAX..=MOTION_OCTAVE_MAX).contains(&chart.motion_octave),
             "chart has an invalid motion octave"
@@ -1479,6 +1484,14 @@ impl SongClock {
         let mut reported = playback.position.as_secs_f64();
         if playback.playing {
             reported += now.saturating_duration_since(at).as_secs_f64();
+        }
+        #[cfg(test)]
+        if let (Some(shown), Some(last), true) = (self.shown, self.last, playback.playing) {
+            crate::probe::seen(
+                "SEEK_THRESHOLD",
+                !(now.saturating_duration_since(last).as_secs_f64() <= SEEK_THRESHOLD
+                    && (reported - shown).abs() <= SEEK_THRESHOLD),
+            );
         }
         let shown = match (self.shown, self.last) {
             (Some(shown), Some(last))
@@ -3831,5 +3844,117 @@ mod tests {
                 .as_ref()
                 .is_some_and(|c| Arc::ptr_eq(c, &upgraded))
         );
+    }
+
+    /// `SEEK_THRESHOLD` (`C (guard: seek_threshold_guard_bounds)`, G2). Domain: in normal play the
+    /// player's report is within 0.1 s of the clock (its report step) and a frame is at most a few
+    /// hundredths of a second after the last, so the largest normal gap is about 0.15 s; a seek
+    /// moves by a second or more. 0.3 s lies strictly between. Both ends, through
+    /// `SongClock::tick`: a report 0.299 s ahead is followed smoothly and one 0.301 s ahead is
+    /// taken as a seek (shown = reported); a frame 0.299 s after the last runs on at the wall
+    /// clock's pace and one 0.301 s after is shown as reported.
+    #[test]
+    fn seek_threshold_guard_bounds() {
+        assert_eq!(SEEK_THRESHOLD, 0.3);
+        let t0 = Instant::now();
+        let playback = |position: f64, at: Instant| Playback {
+            position: Duration::from_secs_f64(position),
+            playing: true,
+            at: Some(at),
+            ..Playback::default()
+        };
+        // A report that is `gap` seconds from where the clock is, one frame later.
+        let after_report = |gap: f64| {
+            let mut clock = SongClock::default();
+            assert_eq!(clock.tick(&playback(10.0, t0), t0), 10.0);
+            let now = t0 + Duration::from_millis(16);
+            (clock.tick(&playback(10.016 + gap, now), now), 10.016 + gap)
+        };
+        let (shown, reported) = after_report(0.299 - 0.016);
+        assert!(shown < reported - 0.2, "SEEK_THRESHOLD 0.299: {shown}");
+        let (shown, reported) = after_report(0.301 - 0.016);
+        assert_eq!(shown, reported, "SEEK_THRESHOLD 0.301");
+        // The time since the clock was looked at.
+        let after_wait = |wait: f64| {
+            let mut clock = SongClock::default();
+            let report = playback(10.0, t0);
+            clock.tick(&report, t0);
+            let now = t0 + Duration::from_secs_f64(wait);
+            (clock.tick(&report, now), 10.0 + wait)
+        };
+        let (shown, reported) = after_wait(0.299);
+        assert!((shown - reported).abs() < 1e-9, "SEEK_THRESHOLD wait 0.299");
+        // 0.301 s later with the report agreeing: reported either way, so test the branch by a
+        // clock that had run ahead of the report by 0.2 s.
+        let mut clock = SongClock::default();
+        let mut report = playback(10.0, t0);
+        clock.tick(&report, t0);
+        report.position = Duration::from_secs_f64(9.8);
+        let late = t0 + Duration::from_secs_f64(0.301);
+        assert_eq!(
+            clock.tick(&report, late),
+            9.8 + 0.301,
+            "SEEK_THRESHOLD wait 0.301"
+        );
+        let mut clock = SongClock::default();
+        clock.tick(&playback(10.0, t0), t0);
+        let soon = t0 + Duration::from_secs_f64(0.299);
+        let shown = clock.tick(&report, soon);
+        assert!(
+            (shown - (9.8 + 0.299)).abs() > 0.05,
+            "SEEK_THRESHOLD wait 0.299 keeps the clock's own pace: {shown}"
+        );
+    }
+
+    /// The consumer in a normal play: the player reports every 0.1 s and the frames come at 60 Hz
+    /// for a minute. The clock never takes a report over its own pace (it never jumps).
+    #[test]
+    fn the_song_clock_in_normal_play_never_takes_a_report_for_a_seek() {
+        let t0 = Instant::now();
+        let mut clock = SongClock::default();
+        let mut last_shown = None;
+        let mut reported = (0.0, t0);
+        for frame in 0..3600 {
+            let now = t0 + Duration::from_secs_f64(f64::from(frame) / 60.0);
+            if f64::from(frame) / 6.0 == (f64::from(frame) / 6.0).floor() {
+                reported = (f64::from(frame) / 60.0 + 0.01, now);
+            }
+            let playback = Playback {
+                position: Duration::from_secs_f64(reported.0),
+                playing: true,
+                at: Some(reported.1),
+                ..Playback::default()
+            };
+            let shown = clock.tick(&playback, now);
+            if let Some(before) = last_shown {
+                let step: f64 = shown - before;
+                assert!(
+                    (step - 1.0 / 60.0).abs() < 0.01,
+                    "frame {frame}: step {step}"
+                );
+            }
+            last_shown = Some(shown);
+        }
+    }
+
+    /// `MOTION_OCTAVE_MAX` (`C (guard: motion_octave_guard_bounds)`, G2). Domain: the analyzer
+    /// writes -1, 0 or 1; 3 is the smallest bound that leaves two octaves of room and is far
+    /// under what a corrupt file could say. Both ends through `Chart::decode`: 3 and -3 are
+    /// decoded, 4 and -4 refused.
+    #[test]
+    fn motion_octave_guard_bounds() {
+        assert_eq!(MOTION_OCTAVE_MAX, 3);
+        let decoded = |octave: i32| {
+            let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+            json["tempo"]["motion_octave"] = octave.into();
+            let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+            Chart::decode(&chart.encode().unwrap())
+        };
+        for octave in [-1, 0, 1, MOTION_OCTAVE_MAX, -MOTION_OCTAVE_MAX] {
+            assert!(decoded(octave).is_ok(), "MOTION_OCTAVE_MAX {octave}");
+        }
+        for octave in [MOTION_OCTAVE_MAX + 1, -(MOTION_OCTAVE_MAX + 1)] {
+            assert!(decoded(octave).is_err(), "MOTION_OCTAVE_MAX {octave}");
+        }
     }
 }

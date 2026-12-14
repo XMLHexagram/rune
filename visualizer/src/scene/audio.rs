@@ -367,6 +367,17 @@ mod tests {
     use super::*;
     use std::f32::consts::TAU;
 
+    /// `FEEL_FFT` is a derivation (`C (derivation: ...)`): the smallest power of two that holds
+    /// the `FEEL_WINDOW` seconds at `FEEL_RATE` samples a second without truncating them
+    /// (`measure` caps the span at it).
+    #[test]
+    fn feel_fft_is_the_smallest_power_of_two_that_holds_the_window() {
+        let samples = (FEEL_WINDOW * FEEL_RATE) as usize;
+        assert_eq!(samples, 800);
+        assert_eq!(FEEL_FFT, samples.next_power_of_two());
+        assert!(FEEL_FFT >= samples && FEEL_FFT / 2 < samples);
+    }
+
     /// The spectrum column `hz` lands on (see `Analyzer::update`'s edges).
     fn column_of(hz: f32) -> f32 {
         SPECTRUM_WIDTH as f32 * (hz / LOW_HZ).ln() / (HIGH_HZ / LOW_HZ).ln()

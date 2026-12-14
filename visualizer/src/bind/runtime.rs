@@ -1389,4 +1389,110 @@ pub(crate) mod tests {
             "{ above = 0.71, below = 0.35, gap = 6.0, lead = 4.0, seconds = [24.0, 16.0, 10.0] }"
         );
     }
+
+    /// The discrete cue strengths the scene signals emit are {1.0, 0.5, 0.3, 0.2}
+    /// (`scene/signals.rs`, `cues`). Each threshold of `runtime.toml` that reads them is a
+    /// routing: it picks a subset of that set, and any value in the stated interval picks the
+    /// same one (`C (routing: ...)`).
+    #[test]
+    fn the_cue_thresholds_route_the_discrete_cue_set() {
+        let binds = RuntimeBindings::embedded();
+        let set = [1.0f32, 0.5, 0.3, 0.2];
+        let above = |x: f32| f32::from_bits(x.to_bits() + 1);
+        let cue = |value: f32| MusicValues {
+            has_chart: 1,
+            cues: 1,
+            cue: value,
+            ..MusicValues::default()
+        };
+        let routed = |trigger: &Trigger, strength: f32| -> Vec<bool> {
+            let trigger = Trigger {
+                strength,
+                ..trigger.clone()
+            };
+            set.iter()
+                .map(|&v| trigger.fires(&cue(v)).is_some())
+                .collect()
+        };
+
+        // moments.strong.strength: 0.8 selects {1.0}; the interval is (0.5, 1.0].
+        let strong = &binds.moments.strong[0];
+        assert_eq!(strong.strength, 0.8, "moments.strong.strength");
+        let only_one = vec![true, false, false, false];
+        for s in [above(0.5), 0.8, 1.0] {
+            assert_eq!(routed(strong, s), only_one, "moments.strong.strength {s}");
+        }
+        assert_ne!(routed(strong, 0.5), only_one);
+        assert_ne!(routed(strong, above(1.0)), only_one);
+
+        // moments.medium@cues.strength: 0.5 selects {1.0, 0.5}; the interval is (0.3, 0.5].
+        let medium = &binds.moments.medium[0];
+        assert_eq!(medium.pick.source.name, "cues");
+        assert_eq!(medium.strength, 0.5, "moments.medium@cues.strength");
+        let two = vec![true, true, false, false];
+        for s in [above(0.3), 0.5] {
+            assert_eq!(routed(medium, s), two, "moments.medium@cues.strength {s}");
+        }
+        assert_ne!(routed(medium, 0.3), two);
+        assert_ne!(routed(medium, above(0.5)), two);
+
+        // look.change.strength (a chart): the same set and interval as the medium moment.
+        // look.change.strength_unlabelled (no chart): 0.0 selects every cue; the interval is
+        // [0.0, 0.2].
+        let looks = &binds.looks;
+        assert_eq!(looks.strength, 0.5, "look.change.strength");
+        assert_eq!(
+            looks.strength_unlabelled, 0.0,
+            "look.change.strength_unlabelled"
+        );
+        let section = |strength: f32| -> Vec<bool> {
+            let l = LookBinds {
+                strength,
+                ..(**looks).clone()
+            };
+            set.iter().map(|&v| l.cue(&cue(v)).is_some()).collect()
+        };
+        for s in [above(0.3), 0.5] {
+            assert_eq!(section(s), two, "look.change.strength {s}");
+        }
+        assert_ne!(section(0.3), two);
+        assert_ne!(section(above(0.5)), two);
+        let unlabelled = |strength_unlabelled: f32| -> Vec<bool> {
+            let l = LookBinds {
+                strength_unlabelled,
+                ..(**looks).clone()
+            };
+            set.iter()
+                .map(|&v| {
+                    let music = MusicValues {
+                        cues: 1,
+                        cue: v,
+                        ..MusicValues::default()
+                    };
+                    l.cue(&music).is_some()
+                })
+                .collect()
+        };
+        let all = vec![true; 4];
+        for s in [0.0, 0.2] {
+            assert_eq!(unlabelled(s), all, "look.change.strength_unlabelled {s}");
+        }
+        assert_ne!(unlabelled(above(0.2)), all);
+
+        // moments.medium@impacts.strength: 0.0 is the lower bound of an impact's non-negative
+        // strength, so the comparison is true for every impact that came; it does not read the
+        // cue set.
+        let impacts = &binds.moments.medium[1];
+        assert_eq!(impacts.pick.source.name, "impacts");
+        assert_eq!(impacts.strength, 0.0, "moments.medium@impacts.strength");
+        for impact in [0.0f32, 0.01, 0.5, 1.0] {
+            let music = MusicValues {
+                impacts: 1,
+                impact,
+                ..MusicValues::default()
+            };
+            assert!(impacts.fires(&music).is_some(), "an impact of {impact}");
+        }
+        assert!(impacts.fires(&MusicValues::default()).is_none());
+    }
 }

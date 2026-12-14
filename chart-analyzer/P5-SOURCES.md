@@ -56,7 +56,7 @@ Class B (the width of the tempo prior). librosa 0.11.0 (git tag `0.11.0`, `https
 
 (`beat.py` itself has the sha256 `b2255477f6d9747c1a85abb340627104ddf5571f9d36777852d0c21a45ae6f00`, 699 lines.)
 
-Ours, `visualizer/src/rhythm.rs:81-82,501-502`: `PRIOR_BPM = 150.0`, `PRIOR_OCTAVES = 1.0`, and `octaves = (bpm / PRIOR_BPM).log2() / PRIOR_OCTAVES; score * (-0.5 * octaves * octaves).exp()`. Since `log2(bpm / c) = log2(bpm) - log2(c)`, this is librosa's expression with `start_bpm = PRIOR_BPM` and `std_bpm = PRIOR_OCTAVES`: the same quantity. Only the **width** matches: `std_bpm = 1.0` octave is librosa's default, and `PRIOR_OCTAVES = 1.0`. The centre differs (150 against 120 bpm), so `PRIOR_BPM` is not claimed. The row is masked in production (`trusted_rhythm`), but the source of its value is exact.
+Ours, `visualizer/src/rhythm.rs:81-82,506-507`: `PRIOR_BPM = 150.0`, `PRIOR_OCTAVES = 1.0`, and `octaves = (bpm / PRIOR_BPM).log2() / PRIOR_OCTAVES; score * (-0.5 * octaves * octaves).exp()`. Since `log2(bpm / c) = log2(bpm) - log2(c)`, this is librosa's expression with `start_bpm = PRIOR_BPM` and `std_bpm = PRIOR_OCTAVES`: the same quantity. Only the **width** matches: `std_bpm = 1.0` octave is librosa's default, and `PRIOR_OCTAVES = 1.0`. The centre differs (150 against 120 bpm), so `PRIOR_BPM` is not claimed. The row is masked in production (`trusted_rhythm`), but the source of its value is exact.
 
 ### `novelty taper`
 
@@ -136,7 +136,7 @@ Quote pending (5b).
 
 ### `spectral flux lag`
 
-Route: Cc (contract: compat_v1). Shared `FrontBuilder` (`front.rs:397-413`): the frame two back; the prototype `analyze.py:136`.
+Route: Cc (contract: compat_v1). Shared `FrontBuilder` (`front.rs:416-432`): the frame two back; the prototype `analyze.py:136`.
 
 Quote pending (5b).
 

@@ -734,6 +734,13 @@ impl Evaluator {
             }
             "pick" => {
                 let options = when.number("options", 0.0)?;
+                #[cfg(test)]
+                crate::probe::peak("MAX_OPTIONS", f64::from(options));
+                #[cfg(test)]
+                crate::probe::seen(
+                    "MAX_OPTIONS",
+                    !(options >= 1.0 && options <= MAX_OPTIONS as f32 && options.fract() == 0.0),
+                );
                 ensure!(
                     options >= 1.0 && options <= MAX_OPTIONS as f32 && options.fract() == 0.0,
                     "`when.options` must be a whole number from 1 to {MAX_OPTIONS}"
@@ -2759,5 +2766,32 @@ mod tests {
             error("source = \"section_label\"\nhow = \"pick\"\nwhen = { options = 3, start = 1 }")
                 .contains("`start` is for a pick of an event source")
         );
+    }
+
+    /// `MAX_OPTIONS` (`C (guard: max_options_guard_bounds)`, G2). Domain: no shipped scene has a
+    /// `pick` of more than 5 options (the dev replay of `P5-PARAMS.md#guards` parses every built-in scene); an index is a `u32` read from an
+    /// `f32` that is exact only below 2^24. 64 lies strictly between. Both ends, through
+    /// `Evaluator::new` on a bind: 64 is accepted, 65, 0, 1.5 refused.
+    #[test]
+    fn max_options_guard_bounds() {
+        assert_eq!(MAX_OPTIONS, 64);
+        let pick = |options: &str| {
+            Evaluator::new(
+                &bind(&format!(
+                    "source = \"bars\"\nhow = \"pick\"\nwhen = {{ options = {options} }}"
+                )),
+                &input([0.0, 1.0], None),
+            )
+            .map(|_| ())
+        };
+        assert!(pick("1").is_ok());
+        assert!(pick("64").is_ok(), "MAX_OPTIONS 64");
+        for refused in ["65", "0", "1.5", "-3"] {
+            let error = format!("{:#}", pick(refused).unwrap_err());
+            assert!(
+                error.contains("`when.options`"),
+                "MAX_OPTIONS {refused}: {error}"
+            );
+        }
     }
 }

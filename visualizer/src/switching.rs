@@ -369,4 +369,34 @@ mod tests {
             ..MusicValues::default()
         }
     }
+
+    /// `FOLLOWED` is a derivation, not a tuned threshold (`C (derivation: ...)`): `locked` is the
+    /// raw 0/1 lock through a one-pole low-pass (`scene/signals.rs`, `approach`), so on and off
+    /// are mirror images, and 0.5 is the level both cross at the same time (`tau * ln 2`).
+    /// `locked` above it, with a tempo, is a followed beat.
+    #[test]
+    fn followed_is_the_symmetric_crossing_of_the_low_passed_lock() {
+        assert_eq!(FOLLOWED, 0.5);
+        let tau = 0.3f64;
+        let up = |t: f64| 1.0 - (-t / tau).exp();
+        let down = |t: f64| (-t / tau).exp();
+        let t = tau * std::f64::consts::LN_2;
+        assert!((up(t) - f64::from(FOLLOWED)).abs() < 1e-12);
+        assert!((down(t) - f64::from(FOLLOWED)).abs() < 1e-12);
+        // Any other level is crossed at different times on the way up and on the way down.
+        for level in [0.3f64, 0.7] {
+            let time_up = -tau * (1.0 - level).ln();
+            let time_down = -tau * level.ln();
+            assert!((time_up - time_down).abs() > 1e-3);
+        }
+        let music = |locked: f32| MusicValues {
+            locked,
+            beat_tempo: 120.0,
+            ..MusicValues::default()
+        };
+        assert!(!crate::course::followed(&music(FOLLOWED)));
+        assert!(crate::course::followed(&music(f32::from_bits(
+            FOLLOWED.to_bits() + 1
+        ))));
+    }
 }

@@ -128,6 +128,10 @@ pub struct Stft {
     /// The next frame to make, and how many samples were pushed.
     next: usize,
     len: usize,
+    /// The samples one pass of `push_flat` takes. Only a test build can change it
+    /// (`FrontBuilder::with_sizes`): a normal build always uses `PUSH`.
+    #[cfg(test)]
+    push_step: usize,
 }
 
 type RealFftPlan = Arc<dyn RealToComplex<f64>>;
@@ -163,6 +167,21 @@ impl Stft {
             base: 0,
             next: 0,
             len: 0,
+            #[cfg(test)]
+            push_step: PUSH,
+        }
+    }
+
+    /// The samples one pass of `push_flat` takes: `PUSH`, or in a test build what
+    /// `FrontBuilder::with_sizes` set.
+    fn push_step(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.push_step
+        }
+        #[cfg(not(test))]
+        {
+            PUSH
         }
     }
 
@@ -212,7 +231,7 @@ impl Stft {
         x: &[f32],
         emit: &mut impl FnMut(&[f32], &[Complex<f64>], bool),
     ) {
-        for part in x.chunks(PUSH) {
+        for part in x.chunks(self.push_step()) {
             self.buf.extend_from_slice(part);
             self.len += part.len();
             while self.next * self.hop + self.n / 2 <= self.len {
@@ -946,6 +965,16 @@ impl FrontBuilder {
         FrontBuilder::with_params(block, &Params::default())
     }
 
+    /// A test-only builder with `push` in place of `PUSH` as well as `block` in place of `BLOCK`:
+    /// the two sizes `PUSH` and `BLOCK` are structural (G1), which `block_and_push_change_nothing_bit_for_bit` shows.
+    #[cfg(test)]
+    fn with_sizes(block: usize, push: usize, params: &Params) -> FrontBuilder {
+        let mut b = FrontBuilder::with_params(block, params);
+        b.fine.push_step = push.max(1);
+        b.coarse.push_step = push.max(1);
+        b
+    }
+
     /// A builder that works as `with_block` does, with `params` in place of the defaults.
     pub fn with_params(block: usize, params: &Params) -> FrontBuilder {
         #[cfg(feature = "count-construction")]
@@ -1257,6 +1286,123 @@ mod tests {
         }
     }
 
+    /// Every output of a front end as raw bits, field by field (`f64` and `f32` through
+    /// `to_bits`, so `-0.0` and a NaN's payload count), and the rows of the coarse spectrum.
+    fn all_bits(f: &Front, coarse: &[Vec<f32>]) -> Vec<(&'static str, Vec<u64>)> {
+        let f64s = |v: &[f64]| -> Vec<u64> { v.iter().map(|x| x.to_bits()).collect() };
+        let mut out = vec![("samples", vec![f.samples as u64])];
+        for (name, v) in [
+            ("raw_low", &f.raw_low),
+            ("raw_mid", &f.raw_mid),
+            ("raw_high", &f.raw_high),
+            ("raw_harmonic", &f.raw_harmonic),
+            ("band_low", &f.band_low),
+            ("band_mid", &f.band_mid),
+            ("band_high", &f.band_high),
+            ("flux", &f.flux),
+            ("loud", &f.loud),
+            ("cent", &f.cent),
+            ("k_power", &f.k_power),
+            ("energy_p", &f.energy_p),
+            ("energy_h", &f.energy_h),
+            ("share_low", &f.share_low),
+            ("share_mid", &f.share_mid),
+            ("share_high", &f.share_high),
+            ("h_low", &f.h_low),
+            ("h_mid", &f.h_mid),
+            ("h_high", &f.h_high),
+        ] {
+            out.push((name, f64s(v)));
+        }
+        out.push((
+            "chroma",
+            f.chroma.iter().flatten().map(|x| x.to_bits()).collect(),
+        ));
+        out.push((
+            "timbre",
+            f.timbre.iter().flatten().map(|x| x.to_bits()).collect(),
+        ));
+        out.push((
+            "dominant_pitch",
+            f.dominant_pitch.iter().map(|&x| u64::from(x)).collect(),
+        ));
+        out.push((
+            "dominant_octave",
+            f.dominant_octave.iter().map(|&x| u64::from(x)).collect(),
+        ));
+        out.push((
+            "band6",
+            f.band6
+                .iter()
+                .flatten()
+                .map(|x| u64::from(x.to_bits()))
+                .collect(),
+        ));
+        out.push((
+            "band12",
+            f.band12
+                .iter()
+                .flatten()
+                .map(|x| u64::from(x.to_bits()))
+                .collect(),
+        ));
+        out.push((
+            "coarse_rows",
+            coarse
+                .iter()
+                .flatten()
+                .map(|x| u64::from(x.to_bits()))
+                .collect(),
+        ));
+        out
+    }
+
+    /// `BLOCK` and `PUSH` are structural (G1): the front end of a song, in every output field and
+    /// in the rows of its coarse spectrum, is bit for bit the same for the production sizes and
+    /// for other sizes of each, over a long song (several blocks), a short one, a flat one
+    /// (silence), and songs cut into odd slices.
+    #[test]
+    fn block_and_push_change_nothing_bit_for_bit() {
+        let params = Params::default();
+        let long = signal(5.6);
+        let flat = vec![0.0f32; 3 * SR];
+        for (name, x) in [
+            ("long", &long[..]),
+            ("short", &long[..CN + 700]),
+            ("flat", &flat[..]),
+            ("empty", &long[..0]),
+        ] {
+            let run = |block: usize, push: usize, slice: usize| {
+                let mut b = FrontBuilder::with_sizes(block, push, &params).with_coarse_rows();
+                x.chunks(slice).for_each(|p| b.push(p));
+                let (front, rows) = b.finish_with_coarse();
+                all_bits(&front, &rows)
+            };
+            // The production sizes (the slice is the caller's, whatever it is).
+            let want = run(BLOCK, PUSH, 100_000);
+            for (block, push) in [
+                (1, PUSH),
+                (17, PUSH),
+                (1000, PUSH),
+                (BLOCK, 1),
+                (BLOCK, 777),
+                (BLOCK, 100_000),
+                (17, 777),
+                (1000, 100_000),
+            ] {
+                for slice in [4099, 100_000] {
+                    let got = run(block, push, slice);
+                    for ((field, a), (_, b)) in want.iter().zip(&got) {
+                        assert_eq!(
+                            a, b,
+                            "{name}: {field} differs for BLOCK {block}, PUSH {push}, slices of {slice}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_song_shorter_than_a_block_or_a_median_is_exact_too() {
         // 0 samples, one frame, a few frames (fewer than the median's 17) and a frame or two
@@ -1376,5 +1522,31 @@ mod tests {
         };
         assert_ne!(front_with(&x, &both).raw_mid, b.raw_mid);
         assert_eq!(front_with(&x, &Params::default()).raw_mid, base.raw_mid);
+    }
+
+    /// The numbers the Semantic Tone features are made from (`C (contract: compat_v1)`): the
+    /// shared front end reads them, `tests/compat_v1_parity.rs` pins the features they make, and
+    /// this pins the numbers themselves, so that a change is seen at once.
+    #[test]
+    fn the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features() {
+        assert_eq!(HOP, 220);
+        assert_eq!(CN, 4096);
+        assert_eq!(CHOP, 1102);
+        assert_eq!(TIMBRE_BANDS, 24);
+        assert_eq!(TIMBRE_COEFFS, 12);
+        assert_eq!(EPS, 1e-9);
+        assert_eq!(EPS32, 1e-9_f32);
+    }
+
+    /// `spectral_flux` compares a frame with the one two frames before: the first two frames are
+    /// 0, the third is the positive change from the first.
+    #[test]
+    fn push_spectral_flux_compares_a_frame_with_the_one_two_before() {
+        let mut l = Rows::new(2);
+        l.data = vec![1.0, 1.0, 5.0, 5.0, 3.0, 0.0, 9.0, 9.0];
+        let (mut out, mut change) = (vec![], vec![]);
+        push_spectral_flux(&mut out, &l, 0, 4, &mut change);
+        // frame 2 against frame 0: (3-1).max(0) + (0-1).max(0) = 2; frame 3 against 1: 4 + 4.
+        assert_eq!(out, vec![0.0, 0.0, 2.0, 8.0]);
     }
 }

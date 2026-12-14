@@ -75,10 +75,12 @@ fn consts(src: &str) -> Vec<(String, usize, String)> {
     let lines: Vec<&str> = src.lines().collect();
     let mut found = vec![];
     for (i, line) in lines.iter().enumerate() {
-        let line = line.trim_start();
+        // The test module is the first `#[cfg(test)]` at the left margin; an indented one is a
+        // probe or an injection inside an item.
         if line.starts_with("#[cfg(test)]") {
             break;
         }
+        let line = line.trim_start();
         let rest = line
             .strip_prefix("pub(crate) ")
             .or_else(|| line.strip_prefix("pub "))
@@ -518,69 +520,223 @@ const FROZEN_NONE: [(&str, &str); 122] = [
 /// list above is history and is never edited. `tests/p5_ledger/mod.rs` has the checks.
 const P5_MIGRATION: [Migration; 122] = [
     class("N", "A", "1024", "anchor:P5-SOURCES.md#n"),
-    pending("HOP", "220"),
-    pending("CN", "4096"),
-    pending("CHOP", "1102"),
-    pending("EPS", "1e-9"),
-    pending("EPS32", "1e-9"),
-    pending("BLOCK", "256"),
-    pending("PUSH", "8192"),
-    pending("TIMBRE_BANDS", "24"),
+    class(
+        "HOP",
+        "C (contract: compat_v1)",
+        "220",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
+    class(
+        "CN",
+        "C (contract: compat_v1)",
+        "4096",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
+    class(
+        "CHOP",
+        "C (contract: compat_v1)",
+        "1102",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
+    class(
+        "EPS",
+        "C (contract: compat_v1)",
+        "1e-9",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
+    class(
+        "EPS32",
+        "C (contract: compat_v1)",
+        "1e-9",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
+    class(
+        "BLOCK",
+        "C (structural: block_and_push_change_nothing_bit_for_bit)",
+        "256",
+        "test:block_and_push_change_nothing_bit_for_bit",
+    ),
+    class(
+        "PUSH",
+        "C (structural: block_and_push_change_nothing_bit_for_bit)",
+        "8192",
+        "test:block_and_push_change_nothing_bit_for_bit",
+    ),
+    class(
+        "TIMBRE_BANDS",
+        "C (contract: compat_v1)",
+        "24",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
     pending("BPM_STEP", "1.0"),
     pending("HARMONICS", "3"),
-    pending("TIMBRE_COEFFS", "12"),
-    pending("MAX_CONSECUTIVE_DECODE_ERRORS", "16"),
-    pending("SINC_LEN", "256"),
-    pending("OVERSAMPLING", "256"),
-    pending("CHUNK", "4096"),
-    pending("MIN_SAMPLE_RATE", "1000"),
-    pending("MAX_SAMPLE_MAGNITUDE", "1.0e12"),
-    pending("HELD", "2 * CHUNK"),
+    class(
+        "TIMBRE_COEFFS",
+        "C (contract: compat_v1)",
+        "12",
+        "test:the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features",
+    ),
+    class(
+        "MAX_CONSECUTIVE_DECODE_ERRORS",
+        "C (guard: max_consecutive_decode_errors_guard_bounds)",
+        "16",
+        "anchor:P5-PARAMS.md#guards",
+    ),
+    class(
+        "SINC_LEN",
+        "C (contract: compat_v1)",
+        "256",
+        "test:the_resampler_filter_is_the_one_of_the_frozen_features",
+    ),
+    class(
+        "OVERSAMPLING",
+        "C (contract: compat_v1)",
+        "256",
+        "test:the_resampler_filter_is_the_one_of_the_frozen_features",
+    ),
+    class(
+        "CHUNK",
+        "C (contract: compat_v1)",
+        "4096",
+        "test:chunk_is_not_structural_it_moves_the_bits_of_a_rate_that_is_not_a_whole_ratio",
+    ),
+    class(
+        "MIN_SAMPLE_RATE",
+        "C (guard: min_sample_rate_guard_bounds)",
+        "1000",
+        "anchor:P5-PARAMS.md#guards",
+    ),
+    class(
+        "MAX_SAMPLE_MAGNITUDE",
+        "C (guard: max_sample_magnitude_guard_bounds)",
+        "1.0e12",
+        "anchor:P5-PARAMS.md#guards",
+    ),
+    class(
+        "HELD",
+        "C (contract: compat_v1)",
+        "2 * CHUNK",
+        "test:held_alone_changes_no_sample_bit_for_bit",
+    ),
     delete(
         "MIN_SECONDS",
         "6.0",
         "test:no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a",
     ),
-    pending("Params::median_size", "17"),
-    pending("Params::median_bins", "17"),
-    pending("Params::compression", "1000.0"),
-    pending("Params::chroma_range", "(80.0, 5000.0)"),
-    pending("Params::chroma_compression", "100.0"),
-    pending("Params::timbre_range", "(60.0, 10000.0)"),
-    pending("Params::timbre_floor", "1e-8"),
-    pending("Params::loud_floor", "1e-10"),
-    pending(
+    class(
+        "Params::median_size",
+        "C (policy-frozen: v1_frozen)",
+        "17",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::median_bins",
+        "C (policy-frozen: v1_frozen)",
+        "17",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::compression",
+        "C (policy-frozen: v1_frozen)",
+        "1000.0",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::chroma_range",
+        "C (policy-frozen: v1_frozen)",
+        "(80.0, 5000.0)",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::chroma_compression",
+        "C (policy-frozen: v1_frozen)",
+        "100.0",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::timbre_range",
+        "C (policy-frozen: v1_frozen)",
+        "(60.0, 10000.0)",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::timbre_floor",
+        "C (policy-frozen: v1_frozen)",
+        "1e-8",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::loud_floor",
+        "C (policy-frozen: v1_frozen)",
+        "1e-10",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
         "Params::raw_low",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 30.0, hi: 160.0, lag: 2 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending(
+    class(
         "Params::raw_mid",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 160.0, hi: 4000.0, lag: 2 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending(
+    class(
         "Params::raw_high",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 5000.0, hi: 11000.0, lag: 2 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending(
+    class(
         "Params::raw_harmonic",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 250.0, hi: 5000.0, lag: 4 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending(
+    class(
         "Params::band_low",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 30.0, hi: 160.0, lag: 2 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending(
+    class(
         "Params::band_mid",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 160.0, hi: 4000.0, lag: 2 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending(
+    class(
         "Params::band_high",
+        "C (policy-frozen: v1_frozen)",
         "FluxBand { lo: 5000.0, hi: 11000.0, lag: 2 }",
+        "test:policy_frozen_fields_equal_v1_frozen",
     ),
-    pending("Params::flux_max_size", "3"),
-    pending("Params::energy_low_end", "160.0"),
-    pending("Params::energy_mid_end", "4000.0"),
-    pending("Params::energy_high_start", "5000.0"),
+    class(
+        "Params::flux_max_size",
+        "C (policy-frozen: v1_frozen)",
+        "3",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::energy_low_end",
+        "C (policy-frozen: v1_frozen)",
+        "160.0",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::energy_mid_end",
+        "C (policy-frozen: v1_frozen)",
+        "4000.0",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
+    class(
+        "Params::energy_high_start",
+        "C (policy-frozen: v1_frozen)",
+        "5000.0",
+        "test:policy_frozen_fields_equal_v1_frozen",
+    ),
     pending("Params::odf_sigma", "1.0"),
     pending("Params::scale_percentile", "98.0"),
     pending("Params::odf_ceiling", "1.5"),
@@ -666,7 +822,13 @@ const P5_MIGRATION: [Migration; 122] = [
     .at("tempo.rs:`tempo_scores`"),
     pending("clarity peak half-width", "+-2 frames = 20 ms").at("tempo.rs:`tempo_diag_with_prior`"),
     pending("beat tail", "the last 2 periods").at("tempo.rs:`dp_beats`"),
-    pending("spectral flux lag", "2 frames back").at("front.rs:`push_spectral_flux`"),
+    class(
+        "spectral flux lag",
+        "C (contract: compat_v1)",
+        "2 frames back",
+        "test:push_spectral_flux_compares_a_frame_with_the_one_two_before",
+    )
+    .at("front.rs:`push_spectral_flux`"),
     pending("section smoothing", "uniform filter of 2 units").at("sections.rs:`smooth`"),
     class(
         "novelty taper",
@@ -688,7 +850,7 @@ const VISUALIZER_IDS: usize = 102;
 const TOTAL_IDS: usize = 224;
 
 /// The IDs whose value the shared `compat_v1` code reads (`C (contract: compat_v1)`).
-const CONTRACT_COMPAT: [&str; 10] = [
+const CONTRACT_COMPAT: [&str; 12] = [
     "HOP",
     "CN",
     "CHOP",
@@ -699,6 +861,8 @@ const CONTRACT_COMPAT: [&str; 10] = [
     "EPS",
     "EPS32",
     "spectral flux lag",
+    "CHUNK",
+    "HELD",
 ];
 
 /// The files `compat_v1::Extractor` builds on.
@@ -1126,7 +1290,7 @@ fn the_protocol_reference_check_sees_what_is_there() {
 /// analysis reads), the file of `Params` itself, whose fields have rows of their own, and `np.rs`,
 /// a port of numpy's own routines (its `BLOCK` is numpy's pairwise-sum block size, a local
 /// constant of the port, which the numbers must match to the last bit).
-const EXEMPT: [(&str, &[&str]); 7] = [
+const EXEMPT: [(&str, &[&str]); 8] = [
     ("lib.rs", &[]),
     ("construction.rs", &[]),
     ("chart.rs", &["ANALYZER", "CHART_VERSION"]),
@@ -1145,6 +1309,8 @@ const EXEMPT: [(&str, &[&str]); 7] = [
         ],
     ),
     ("diag.rs", &["BANDS", "REGION"]),
+    // The test-only counters of the guards (`P5-PARAMS.md#guards`): no constants.
+    ("probe.rs", &[]),
 ];
 
 /// Every `.rs` file under `dir`, as a path relative to `src`.

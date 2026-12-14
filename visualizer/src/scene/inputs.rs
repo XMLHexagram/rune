@@ -281,6 +281,10 @@ impl WallClock {
         let dt = self.last.map_or(0.0, |before| {
             now.saturating_duration_since(before).as_secs_f64()
         });
+        #[cfg(test)]
+        if self.last.is_some() {
+            crate::probe::seen("MAX_WALL_DT", dt > MAX_WALL_DT);
+        }
         self.last = Some(now);
         dt.min(MAX_WALL_DT)
     }
@@ -293,6 +297,8 @@ impl EventCounter {
     pub fn tick(&mut self, beat: f64, bar: f64, section: f64) -> (u32, u32, u32) {
         let crossed = |before: f64, now: f64| {
             let n = now.floor() - before.floor();
+            #[cfg(test)]
+            crate::probe::seen("MAX_JUMP", n > Self::MAX_JUMP || n < 0.0);
             if (1.0..=Self::MAX_JUMP).contains(&n) {
                 n as u32
             } else {
@@ -1205,5 +1211,140 @@ mod tests {
             0.0,
         );
         assert_eq!((m.beats, m.hits), (1, 1));
+    }
+
+    /// `MAX_WALL_DT` (`C (guard: max_wall_dt_guard_bounds)`, G2). Domain: a frame takes at most a
+    /// few hundredths of a second, and a stalled one (a window dragged, a laptop waking) under a
+    /// second; a pause of a minute is not a frame time. 1 s lies strictly between. Both ends,
+    /// through `WallClock::tick`: a frame 0.999 s after the last counts as it was and one 1.001 s
+    /// after counts 1 s.
+    #[test]
+    fn max_wall_dt_guard_bounds() {
+        assert_eq!(MAX_WALL_DT, 1.0);
+        let start = Instant::now();
+        let step = |wait: f64| {
+            let mut clock = WallClock::default();
+            clock.tick(start);
+            clock.tick(start + Duration::from_secs_f64(wait))
+        };
+        assert!((step(0.016) - 0.016).abs() < 1e-9);
+        assert!((step(0.999) - 0.999).abs() < 1e-9, "MAX_WALL_DT 0.999");
+        assert_eq!(step(1.001), MAX_WALL_DT, "MAX_WALL_DT 1.001");
+        assert_eq!(step(3600.0), MAX_WALL_DT);
+    }
+
+    /// `MAX_JUMP` (`C (guard: max_jump_guard_bounds)`, G2). Domain: a counter moves on by at most
+    /// one or two crossings a frame at 4x speed, and a slow frame of `MAX_WALL_DT` at 220 bpm
+    /// moves a beat counter by under 4; a seek moves it by tens. 8 lies strictly between. Both
+    /// ends, through `EventCounter::tick`: a jump of 8 counts 8 and a jump of 9 counts nothing; a
+    /// jump back counts nothing.
+    #[test]
+    fn max_jump_guard_bounds() {
+        assert_eq!(EventCounter::MAX_JUMP, 8.0);
+        let counted = |from: f64, to: f64| {
+            let mut events = EventCounter::default();
+            events.follow(true);
+            events.tick(from, from, from);
+            events.tick(to, to, to)
+        };
+        assert_eq!(counted(10.0, 11.0), (1, 1, 1));
+        assert_eq!(counted(10.0, 18.0), (8, 8, 8), "MAX_JUMP 8");
+        assert_eq!(counted(10.0, 19.0), (0, 0, 0), "MAX_JUMP 9");
+        assert_eq!(counted(19.0, 10.0), (0, 0, 0), "a jump back");
+    }
+
+    /// The dev replay of the visualizer guards (`P5-PARAMS.md#guards`): every dev chart (the
+    /// `eval` dump of `GUARD_CHARTS_DIR`) through the consumers: `crate::chart::Chart::decode` for
+    /// `MOTION_OCTAVE_MAX`; the song played ahead (`plan_builtin`, which runs `Signals`,
+    /// `HitCounter` and `EventCounter` on the chart) for `HIT_MAX_FRAME` and `MAX_JUMP`; a normal
+    /// play (the player reports every 0.1 s, frames at 60 Hz, the whole song) through `SongClock`
+    /// and `WallClock` for `SEEK_THRESHOLD` and `MAX_WALL_DT`; every built-in scene parsed for
+    /// `MAX_OPTIONS`. Run by hand, it writes `GUARD_OUT`:
+    ///
+    /// `GUARD_CHARTS_DIR=... GUARD_OUT=... cargo test --release -p visualizer --lib
+    /// dev_guard_counts -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the dev charts; run by hand"]
+    fn dev_guard_counts() {
+        let dir = std::env::var("GUARD_CHARTS_DIR").expect("GUARD_CHARTS_DIR");
+        let out = std::env::var("GUARD_OUT").expect("GUARD_OUT");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .collect();
+        files.sort();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let planned = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicUsize::new(0);
+        let frames = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(path) = files.get(i) else { break };
+                        let text = std::fs::read_to_string(path).unwrap();
+                        let Ok(analysis) = serde_json::from_str::<chart_analyzer::Chart>(&text)
+                        else {
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        };
+                        let duration = analysis.duration;
+                        let chart = crate::chart::Chart::from_analysis(analysis);
+                        let decoded = crate::chart::Chart::decode(&chart.encode().unwrap());
+                        assert!(decoded.is_ok(), "{}", path.display());
+                        if crate::plan::plan_builtin(
+                            &chart,
+                            "Armillary",
+                            1,
+                            crate::moments::EffectLevel::Default.chances(),
+                        )
+                        .is_ok()
+                        {
+                            planned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        // A normal play of the whole song.
+                        let t0 = Instant::now();
+                        let (mut song, mut wall) =
+                            (crate::chart::SongClock::default(), WallClock::default());
+                        let mut report = (0.0f64, t0);
+                        let n = (duration * 60.0) as u64;
+                        for frame in 0..n {
+                            let t = frame as f64 / 60.0;
+                            let now = t0 + Duration::from_secs_f64(t);
+                            if frame % 6 == 0 {
+                                report = (t, now);
+                            }
+                            song.tick(
+                                &crate::chart::Playback {
+                                    position: Duration::from_secs_f64(report.0),
+                                    playing: true,
+                                    at: Some(report.1),
+                                    ..crate::chart::Playback::default()
+                                },
+                                now,
+                            );
+                            wall.tick(now);
+                        }
+                        frames.fetch_add(n as usize, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        for scene in crate::builtin::scenes() {
+            let _ = scene.source.plan_parts();
+        }
+        let counts = crate::probe::take();
+        let peaks = crate::probe::take_peaks();
+        let doc = serde_json::json!({
+            "charts": files.len(),
+            "unreadable": failed.load(std::sync::atomic::Ordering::Relaxed),
+            "planned": planned.load(std::sync::atomic::Ordering::Relaxed),
+            "played_frames": frames.load(std::sync::atomic::Ordering::Relaxed),
+            "counts": counts.iter().map(|(k, (e, t))| (k.to_string(), serde_json::json!({"executions": e, "triggers": t}))).collect::<serde_json::Map<_, _>>(),
+            "peaks": peaks.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>(),
+        });
+        std::fs::write(&out, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        println!("{doc}");
     }
 }

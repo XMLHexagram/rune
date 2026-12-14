@@ -13,6 +13,8 @@ mod lab;
 mod moments;
 mod plan;
 mod presets;
+#[cfg(test)]
+mod probe;
 mod rhythm;
 mod scene;
 mod switching;

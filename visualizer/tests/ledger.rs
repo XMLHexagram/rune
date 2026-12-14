@@ -192,22 +192,47 @@ fn read(path: &str) -> String {
 /// `none` for now (`pending`). The frozen lists above are history and are never edited.
 /// `chart-analyzer/tests/p5_ledger/mod.rs` has the checks.
 const P5_MIGRATION: [Migration; 102] = [
-    pending("SEEK_THRESHOLD", "0.3"),
+    class(
+        "SEEK_THRESHOLD",
+        "C (guard: seek_threshold_guard_bounds)",
+        "0.3",
+        "anchor:P5-PARAMS.md#guards",
+    ),
     pending("CLOCK_PULL", "0.1"),
     pending("SILENT_LOUDNESS", "0.05"),
     pending("SILENT_SPAN", "1.0"),
     pending("LEVEL_RANK", "0.5"),
-    pending("MOTION_OCTAVE_MAX", "3"),
+    class(
+        "MOTION_OCTAVE_MAX",
+        "C (guard: motion_octave_guard_bounds)",
+        "3",
+        "anchor:P5-PARAMS.md#guards",
+    ),
     pending("CHART_HIT_MIN", "0.3"),
     pending("LIVE_HIT_MIN", "0.5"),
-    pending("HIT_MAX_FRAME", "2.0"),
+    class(
+        "HIT_MAX_FRAME",
+        "C (guard: hit_max_frame_guard_bounds)",
+        "2.0",
+        "anchor:P5-PARAMS.md#guards",
+    ),
     pending("TEMPO_STEP", "2.0"),
     pending("TEMPO_EXACT", "0.5"),
     pending("TEMPO_FEEL_SLOW", "70.0"),
     pending("TEMPO_FEEL_FAST", "110.0"),
     pending("CLOCK_ARRIVED", "0.002"),
-    pending("METER_MIN", "2.0"),
-    pending("METER_MAX", "7.0"),
+    class(
+        "METER_MIN",
+        "C (mirror: chart_analyzer::MIN_LAG_BEATS)",
+        "2.0",
+        "test:the_meter_range_and_the_cue_lock_mirror_their_sources",
+    ),
+    class(
+        "METER_MAX",
+        "C (mirror: chart_analyzer::MAX_LAG_BEATS)",
+        "7.0",
+        "test:the_meter_range_and_the_cue_lock_mirror_their_sources",
+    ),
     pending("LOCK_BEATS", "2.5"),
     pending("LOCK_SMOOTH", "0.3"),
     pending("LEVEL_BINS", "16"),
@@ -215,7 +240,12 @@ const P5_MIGRATION: [Migration; 102] = [
     pending("INTENSITY_ENERGY_FLOOR", "0.6"),
     pending("INTENSITY_ENERGY_SPAN", "1.0"),
     pending("CUE_LIFT", "0.1"),
-    pending("CUE_LOCKED", "0.5"),
+    class(
+        "CUE_LOCKED",
+        "C (mirror: crate::switching::FOLLOWED)",
+        "0.5",
+        "test:the_meter_range_and_the_cue_lock_mirror_their_sources",
+    ),
     pending("NOTE_RISE", "0.35"),
     pending("NOTE_SLOW", "0.6"),
     pending("NOTE_GAP", "0.1"),
@@ -227,13 +257,43 @@ const P5_MIGRATION: [Migration; 102] = [
     pending("IMPACT_DRIVE", "0.55"),
     pending("IMPACT_GAP", "6.0"),
     pending("PULSE_CONFIDENCE", "0.3"),
-    pending("MAX_WALL_DT", "1.0"),
-    pending("MAX_JUMP", "8.0"),
-    pending("FOLLOWED", "0.5"),
+    class(
+        "MAX_WALL_DT",
+        "C (guard: max_wall_dt_guard_bounds)",
+        "1.0",
+        "anchor:P5-PARAMS.md#guards",
+    ),
+    class(
+        "MAX_JUMP",
+        "C (guard: max_jump_guard_bounds)",
+        "8.0",
+        "anchor:P5-PARAMS.md#guards",
+    ),
+    class(
+        "FOLLOWED",
+        "C (derivation: the symmetric crossing of the low-passed 0/1 lock)",
+        "0.5",
+        "test:followed_is_the_symmetric_crossing_of_the_low_passed_lock",
+    ),
     pending("AUDIBLE_FULL", "0.25"),
-    pending("SPECTRUM_WIDTH", "256"),
-    pending("SPECTRUM_ROWS", "128"),
-    pending("WAVEFORM_WIDTH", "1024"),
+    class(
+        "SPECTRUM_WIDTH",
+        "C (contract: scene API)",
+        "256",
+        "doc:docs/scenes.md:305",
+    ),
+    class(
+        "SPECTRUM_ROWS",
+        "C (contract: scene API)",
+        "128",
+        "doc:docs/scenes.md:305",
+    ),
+    class(
+        "WAVEFORM_WIDTH",
+        "C (contract: scene API)",
+        "1024",
+        "doc:docs/scenes.md:306",
+    ),
     pending("FFT_SIZE", "2048"),
     pending(
         "scene/audio.rs::BANDS",
@@ -245,16 +305,51 @@ const P5_MIGRATION: [Migration; 102] = [
     pending("FEEL_WINDOW", "8.0"),
     pending("FEEL_EVERY", "0.5"),
     pending("FEEL_RATE", "100.0"),
-    pending("FEEL_FFT", "1024"),
-    pending("MAX_OPTIONS", "64"),
-    pending("moments.strong.strength", "0.8"),
-    pending("moments.medium@cues.strength", "0.5"),
-    pending("moments.medium@impacts.strength", "0.0"),
+    class(
+        "FEEL_FFT",
+        "C (derivation: next_pow2 of FEEL_WINDOW x FEEL_RATE)",
+        "1024",
+        "test:feel_fft_is_the_smallest_power_of_two_that_holds_the_window",
+    ),
+    class(
+        "MAX_OPTIONS",
+        "C (guard: max_options_guard_bounds)",
+        "64",
+        "anchor:P5-PARAMS.md#guards",
+    ),
+    class(
+        "moments.strong.strength",
+        "C (routing: the cue set {1.0, 0.5, 0.3, 0.2} to {1.0}; interval (0.5, 1.0])",
+        "0.8",
+        "test:the_cue_thresholds_route_the_discrete_cue_set",
+    ),
+    class(
+        "moments.medium@cues.strength",
+        "C (routing: the cue set {1.0, 0.5, 0.3, 0.2} to {1.0, 0.5}; interval (0.3, 0.5])",
+        "0.5",
+        "test:the_cue_thresholds_route_the_discrete_cue_set",
+    ),
+    class(
+        "moments.medium@impacts.strength",
+        "C (derivation: the lower bound of a non-negative strength)",
+        "0.0",
+        "test:the_cue_thresholds_route_the_discrete_cue_set",
+    ),
     pending("director.cadence.below", "0.35"),
     pending("director.cadence.above", "0.71"),
     pending("director.burst.lift", "0.1"),
-    pending("look.change.strength", "0.5"),
-    pending("look.change.strength_unlabelled", "0.0"),
+    class(
+        "look.change.strength",
+        "C (routing: the cue set {1.0, 0.5, 0.3, 0.2} to {1.0, 0.5}; interval (0.3, 0.5])",
+        "0.5",
+        "test:the_cue_thresholds_route_the_discrete_cue_set",
+    ),
+    class(
+        "look.change.strength_unlabelled",
+        "C (routing: the cue set {1.0, 0.5, 0.3, 0.2} to all; interval [0.0, 0.2])",
+        "0.0",
+        "test:the_cue_thresholds_route_the_discrete_cue_set",
+    ),
     pending("HOPS_PER_SECOND", "100.0"),
     pending("WINDOW_SECONDS", "0.02"),
     pending("FLUX_LAG", "2"),
@@ -458,10 +553,12 @@ fn consts(src: &str) -> Vec<(String, usize, String)> {
     let lines: Vec<&str> = src.lines().collect();
     let mut found = vec![];
     for (i, line) in lines.iter().enumerate() {
-        let line = line.trim_start();
+        // The test module is the first `#[cfg(test)]` at the left margin; an indented one is a
+        // probe or an injection inside an item.
         if line.starts_with("#[cfg(test)]") {
             break;
         }
+        let line = line.trim_start();
         let rest = line
             .strip_prefix("pub(crate) ")
             .or_else(|| line.strip_prefix("pub(super) "))

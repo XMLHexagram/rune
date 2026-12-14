@@ -191,6 +191,11 @@ pub struct BeatTracker {
 
 impl BeatTracker {
     pub fn new(sample_rate: u32) -> Self {
+        Self::with_history(sample_rate, HISTORY_SECONDS)
+    }
+
+    /// A tracker that keeps `history` seconds of onset strength (`HISTORY_SECONDS` in production).
+    fn with_history(sample_rate: u32, history: f64) -> Self {
         let sample_rate = sample_rate.max(8_000);
         let hop = (f64::from(sample_rate) / HOPS_PER_SECOND).round() as usize;
         let size = ((f64::from(sample_rate) * WINDOW_SECONDS) as usize).next_power_of_two();
@@ -209,7 +214,7 @@ impl BeatTracker {
             (lo, hi)
         });
         let rate = f64::from(sample_rate) / hop as f64;
-        let odf_len = (HISTORY_SECONDS * rate) as usize;
+        let odf_len = (history * rate) as usize;
         Self {
             sample_rate,
             hop,
@@ -832,5 +837,121 @@ mod tests {
         }
         let (_, between) = run.iter().find(|(t, _)| *t > beats[6] + 0.3).unwrap();
         assert!(between.kick < 0.1, "{between:?}");
+    }
+
+    /// Every field of every step of a run, as raw bits.
+    fn bits(run: &[(f64, super::Rhythm)]) -> Vec<[u64; 8]> {
+        run.iter()
+            .map(|(t, r)| {
+                [
+                    t.to_bits(),
+                    r.bpm.to_bits(),
+                    r.beat.to_bits(),
+                    r.confidence.to_bits(),
+                    r.kick.to_bits(),
+                    r.snare.to_bits(),
+                    r.hat.to_bits(),
+                    r.energy.to_bits(),
+                ]
+            })
+            .collect()
+    }
+
+    fn track_with(history: f64, samples: &[f32]) -> Vec<(f64, super::Rhythm)> {
+        let mut tracker = BeatTracker::with_history(RATE, history);
+        let mut out = Vec::new();
+        for (i, chunk) in samples.chunks(CHUNK).enumerate() {
+            tracker.push(chunk, 1);
+            out.push((
+                (i * CHUNK + chunk.len()) as f64 / f64::from(RATE),
+                tracker.rhythm(),
+            ));
+        }
+        out
+    }
+
+    /// `HISTORY_SECONDS` is not structural, so the row is not `C (structural: ...)`: the comb
+    /// that finds the phase looks back over `COMB_BEATS` beats, as many as the history holds
+    /// (`score_phases`: `beats = COMB_BEATS.min(odf_len / period)`), and the refinement of the
+    /// current tempo searches `SAME_TEMPO` either side of it with no re-clamp to `MIN_BPM`, so a
+    /// period can come to be over 125 hops (at 100 hops a second), for which 8 beats do not fit in
+    /// 10 s of onset strength and do fit in 15 or 20 s. A run over drums at the tempi the search
+    /// reaches is bit for bit the same for the three histories (the first half of the test, a
+    /// fact and no proof); the second half puts the tracker in that state, and the two comb
+    /// scores differ.
+    #[test]
+    fn history_seconds_is_not_structural_a_period_over_125_hops_reads_a_longer_history_differently()
+    {
+        for bpm in [47.0, 90.0, 140.0] {
+            let (samples, _) = drums(30.0, |_| bpm, false);
+            let base = bits(&track_with(super::HISTORY_SECONDS, &samples));
+            for history in [15.0, 20.0] {
+                assert!(
+                    bits(&track_with(history, &samples)) == base,
+                    "at {bpm} bpm, history {history}"
+                );
+            }
+        }
+        // The state a slow drift reaches: the same onset strength, a period of 126 hops.
+        let (samples, _) = drums(30.0, |_| 90.0, false);
+        let comb = |history: f64| -> Vec<u64> {
+            let mut tracker = BeatTracker::with_history(RATE, history);
+            for chunk in samples.chunks(CHUNK) {
+                tracker.push(chunk, 1);
+            }
+            tracker.period = 126.0;
+            tracker.score_phases();
+            tracker.comb.iter().map(|v| v.to_bits()).collect()
+        };
+        let (short, long) = (comb(super::HISTORY_SECONDS), comb(20.0));
+        assert_eq!(short.len(), long.len());
+        assert_ne!(short, long, "10 s keeps 7 beats of 126 hops, 20 s keeps 8");
+    }
+
+    /// `SILENT_POWER` decides the energy where a song comes out of digital silence: the tracker's
+    /// `energy` is 0 while the long power average is under it and `sqrt(short / long)` (at most
+    /// 4) once it is over, so the series steps from exactly 0 to a positive value at the hop
+    /// where the average crosses it: by about 0.2 in a 6 s fade-in and about 0.1 in a song that
+    /// starts at once (the energy of a steady song is about 1). The threshold changes the live output on normal audio, so it is not
+    /// a guard: the row is `none (no truth: silence)`.
+    #[test]
+    fn silent_power_decides_the_energy_at_a_fade_in() {
+        let run = |fade: f64| {
+            let mut tracker = BeatTracker::new(44_100);
+            let mut energy = vec![];
+            for second in 0..8 {
+                for chunk in 0..100 {
+                    let t0 = f64::from(second) + f64::from(chunk) / 100.0;
+                    let gain = if fade > 0.0 {
+                        ((t0 - 1.0) / fade).clamp(0.0, 1.0)
+                    } else {
+                        f64::from(u8::from(t0 >= 1.0))
+                    };
+                    let block: Vec<f32> = (0..441)
+                        .map(|i| {
+                            let t = t0 + f64::from(i) / 44_100.0;
+                            (gain * 0.5 * (std::f64::consts::TAU * 220.0 * t).sin()) as f32
+                        })
+                        .collect();
+                    tracker.push(&block, 1);
+                    energy.push(tracker.rhythm().energy);
+                }
+            }
+            assert!(energy[..100].iter().all(|&e| e == 0.0), "digital silence");
+            energy
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .fold(0.0f64, f64::max)
+        };
+        let slow = run(6.0);
+        assert!(
+            slow > 0.1,
+            "SILENT_POWER: the energy steps by {slow} in a fade-in"
+        );
+        let sudden = run(0.0);
+        assert!(
+            sudden > 0.05,
+            "SILENT_POWER: the energy steps by {sudden} at once"
+        );
     }
 }

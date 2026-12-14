@@ -118,4 +118,34 @@ mod tests {
         assert!((mean_twin - mean).abs() < 0.02, "{mean_twin}");
         assert!(note_density(&[], &[], 10, 5.0).iter().all(|&v| v == 0.0));
     }
+
+    /// `HCDF silence guard` (`C (guard: hcdf_silence_guard_bounds)`, G2). Domain: a chroma frame
+    /// of sound has an L1 norm far above 1e-9 (the smallest of the dev songs is recorded in
+    /// `P5-PARAMS.md#guards`); digital silence has 0. `EPS32` (1e-9) lies strictly between.
+    /// Both ends through `tonal_centroid` and through the consumer `harmonic_change`: a norm under
+    /// `EPS32` gives the same curve as exact silence (no division by a vanishing norm), and a norm
+    /// of `EPS32` itself is not guarded.
+    #[test]
+    fn hcdf_silence_guard_bounds() {
+        let eps = f64::from(crate::front::EPS32);
+        let frame = |norm: f64| {
+            let mut c = [0.0; 12];
+            c[0] = norm;
+            c
+        };
+        assert_eq!(tonal_centroid(&frame(0.0)), [0.0; 6]);
+        assert_eq!(tonal_centroid(&frame(eps * 0.5)), [0.0; 6]);
+        assert_ne!(tonal_centroid(&frame(eps)), [0.0; 6]);
+
+        let curve = |silent: [f64; 12]| {
+            let mut chroma = vec![pitch(&[0, 4, 7]); 40];
+            chroma.extend(vec![silent; 40]);
+            chroma.extend(vec![pitch(&[2, 5, 9]); 40]);
+            harmonic_change(&chroma)
+        };
+        let silence = curve([0.0; 12]);
+        assert!(silence.iter().all(|v| v.is_finite()));
+        assert_eq!(curve(frame(eps * 0.5)), silence, "EPS32 / 2");
+        assert_ne!(curve(frame(eps)), silence, "EPS32");
+    }
 }

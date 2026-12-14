@@ -19,12 +19,15 @@ pub mod front;
 mod front_whole;
 pub mod loudness;
 pub(crate) mod meter;
+pub use meter::{MAX_LAG_BEATS, MIN_LAG_BEATS};
 pub mod ndimage;
 pub mod np;
 pub mod onset_diag;
 pub mod operators;
 pub mod params;
 pub mod prior;
+#[cfg(test)]
+mod probe;
 pub mod pulse;
 pub mod sections;
 pub mod streams;

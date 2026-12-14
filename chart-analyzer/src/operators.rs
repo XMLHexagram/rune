@@ -246,6 +246,8 @@ pub fn peak_pick(
 pub(crate) fn tonal_centroid(chroma: &[f64; 12]) -> [f64; 6] {
     let norm: f64 = chroma.iter().map(|v| v.abs()).sum();
     let mut zeta = [0.0; 6];
+    #[cfg(test)]
+    crate::probe::seen("HCDF silence guard", norm < f64::from(EPS32));
     if norm < f64::from(EPS32) {
         return zeta;
     }

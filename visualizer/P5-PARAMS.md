@@ -7,11 +7,41 @@ at 5a is `#audit`.
 
 ## Guards
 
-Pending 5b (design 3.2): one row per guard constant with its domain interval, its unit test, its
-integration test through the real consumer (`SongClock` or `WallClock` for `SEEK_THRESHOLD`,
-`HIT_MAX_FRAME`, `MAX_WALL_DT`, `MAX_JUMP`; `Chart::decode` for `MOTION_OCTAVE_MAX`; `bind::eval` for
-`MAX_OPTIONS`), and the executions and triggers of a dev replay. `SILENT_POWER` of `rhythm.rs` is a
-candidate too (design 4.4).
+Phase 5b-2 (design 3.2). A guard rejects or neutralises an input outside the musical domain; the
+four conditions of G2 are met for each row of the table: a domain interval with a citation, a unit
+test that pins both ends, a test through the real consumer, and the counts of a dev replay.
+
+How the counts are made (`scene/inputs.rs` test `dev_guard_counts`, run by hand on the 864 dev charts
+of the `eval` dump `/Volumes/SSD2T2/tmp/viz-arch/p5a-base/none/eval/charts`; the raw result is
+`/Volumes/SSD2T2/tmp/viz-arch/p5b-work/guards/visualizer.json`):
+
+- every chart goes through `Chart::from_analysis`, `encode` and `Chart::decode` (`MOTION_OCTAVE_MAX`);
+- the song is played ahead by `plan_builtin` (scene `Armillary`, the plan's fixed step), which runs
+  `Signals`, `HitCounter` and `EventCounter` on the chart (`HIT_MAX_FRAME`, `MAX_JUMP`);
+- the whole song is played as a normal play: the player reports its position every 0.1 s, frames at
+  60 Hz, through `SongClock` and `WallClock` (`SEEK_THRESHOLD`, `MAX_WALL_DT`), 2,542,964 frames in all;
+- every built-in scene is parsed (`MAX_OPTIONS`).
+
+A `#[cfg(test)]` probe (`src/probe.rs`) sits before each comparison and counts how often it ran
+(executions) and how often it took the guard branch (triggers); the production build has none of it.
+`plan_eval` does not run `SongClock`, `WallClock` or `Chart::decode`, so it is not evidence for these rows.
+A replay of normal play has no seeks and no stalls: zero triggers is what a guard that does not touch
+normal audio gives, and the unit tests are where the other side is shown.
+
+| constant | value | domain interval | unit and consumer tests | dev executions | dev triggers |
+|---|---|---|---|---|---|
+| `SEEK_THRESHOLD` | 0.3 s | (0.15, 1) s: the largest normal gap between the clock and a report is the player's 100 ms status step (`chart.rs:43`, `lib/screens/lyrics/lyrics.dart:70`) plus a frame or two (about 0.15 s); a seek moves by a second or more (assumed: the smallest seek of the player is not measured here) | `seek_threshold_guard_bounds` (a report 0.299 and 0.301 s from the clock; a frame 0.299 and 0.301 s after the last), through `SongClock::tick`; `the_song_clock_in_normal_play_never_takes_a_report_for_a_seek` | 2,542,100 | 0 |
+| `MOTION_OCTAVE_MAX` | 3 | [-1, 1] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`); a corrupt file can say any `i32` | `motion_octave_guard_bounds` (3 and -3 decoded, 4 and -4 refused), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
+| `HIT_MAX_FRAME` | 2.0 s | (1, 5) s: song time moves by a frame, at most `MAX_WALL_DT` (1 s) in a stall; a seek is taken as 5 s or more (assumed, not measured) | `hit_max_frame_guard_bounds` (a new onset 2.0 s after the last frame counts, 2.001 s after fires nothing, a seek back fires nothing), through `HitCounter::tick` | 2,542,843 (`HitCounter`) and 2,542,843 (`Signals`) | 0 and 0 |
+| `MAX_WALL_DT` | 1.0 s | (0.5, 60) s: the longest frame of the replay is 16.7 ms and a stall of 0.5 s is already a visible freeze; a pause of a minute is not a frame time | `max_wall_dt_guard_bounds` (0.999 s counts as it was, 1.001 s and an hour count 1 s), through `WallClock::tick`; `the_wall_clock_counts_the_time_between_frames_and_caps_a_long_pause` | 2,542,100 | 0 |
+| `MAX_JUMP` | 8.0 | (3.7, 10) crossings of the beat counter: a slow frame of `MAX_WALL_DT` at 220 bpm moves it by 3.7; a seek of 5 s at 120 bpm moves it by 10 (assumed, as for `HIT_MAX_FRAME`) | `max_jump_guard_bounds` (a jump of 8 counts 8, 9 counts nothing, back counts nothing), through `EventCounter::tick` | 7,628,529 (three counters, 2,542,843 frames) | 0 |
+| `MAX_OPTIONS` | 64 | [1, 5]: no built-in scene has a `pick` of more than 5 options (the peak of the replay); an index is a `u32` read from an `f32`, exact below 2^24 | `max_options_guard_bounds` (64 accepted; 65, 0, 1.5 and -3 refused), through `Evaluator::new` | 1,732 picks parsed | 0 |
+
+`SILENT_POWER` (`rhythm.rs`) is not a guard, by the rule of design 4.4: it gates `energy`, which the
+live path uses. `silent_power_decides_the_energy_at_a_fade_in` shows that the series steps from exactly 0
+to a positive value where the long power average crosses it (by about 0.2 in a 6 s fade-in and about 0.1 in
+a song that starts at once, against an energy of about 1 for a steady song). The threshold changes the
+live output on normal audio, so the row stays `none (no truth: silence)`.
 
 ## E-trace
 
@@ -31,7 +61,7 @@ counts the other lines of that function). A value that nothing reads says "no co
 that is a candidate for deletion in 5b, and nothing is deleted at 5a. This crate has none.
 
 The live tracker `rhythm.rs` has three of its outputs masked in production: `chart::trusted_rhythm`
-(`src/chart.rs:1222-1246`, called at `src/lib.rs:1533`) replaces `bpm`, `beat` and `confidence` by the
+(`src/chart.rs:1227-1251`, called at `src/lib.rs:1535`) replaces `bpm`, `beat` and `confidence` by the
 chart's values, or by 0 when there is no chart. `kick`, `snare`, `hat` and `energy` pass through
 (`..live`). For each of the 39 rows the table says which of these it feeds: 26 rows (the 24
 rows of tempo and the beat clock of design 4.4, `PRIOR_OCTAVES` and `HISTORY_SECONDS`) feed only
@@ -46,43 +76,43 @@ clock's `audible`.
 
 | ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
 |---|---|---|---|---|
-| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1486` (tick +1) | no |
-| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1490` (tick) | no |
-| `SILENT_LOUDNESS` | visualizer | `src/chart.rs:48` | loudness under which a span counts as silent: `src/chart.rs:1300` (silent) | no |
-| `SILENT_SPAN` | visualizer | `src/chart.rs:51` | length of the span before a time that must all be silent: `src/chart.rs:1298` (silent) | no |
+| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1499` (tick +1) | no |
+| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1503` (tick) | no |
+| `SILENT_LOUDNESS` | visualizer | `src/chart.rs:48` | loudness under which a span counts as silent: `src/chart.rs:1305` (silent) | no |
+| `SILENT_SPAN` | visualizer | `src/chart.rs:51` | length of the span before a time that must all be silent: `src/chart.rs:1303` (silent) | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:77` | weight of a section's rank against its energy in the section level: `src/chart.rs:82` (section_level) | no |
-| `MOTION_OCTAVE_MAX` | visualizer | `src/chart.rs:353` | largest motion octave a decoded chart may carry: `src/chart.rs:657` (decode) | no |
-| `CHART_HIT_MIN` | visualizer | `src/scene/signals.rs:25` | chart lead-stream onset strength that makes a hit: `src/scene/signals.rs:165` (chart_onsets) | no |
-| `LIVE_HIT_MIN` | visualizer | `src/scene/signals.rs:28` | live onset level that makes a hit: `src/scene/signals.rs:178` (live_onset +1) | no |
-| `HIT_MAX_FRAME` | visualizer | `src/scene/signals.rs:31` | largest song-time step in one frame in which hits are still counted: `src/scene/signals.rs:97` (tick +1) | no |
-| `TEMPO_STEP` | visualizer | `src/scene/signals.rs:203` | tempo change that restarts the tempo glide: `src/scene/signals.rs:346` (follow) | no |
-| `TEMPO_EXACT` | visualizer | `src/scene/signals.rs:206` | distance under which the tempo counts as reached: `src/scene/signals.rs:352` (follow) | no |
-| `TEMPO_FEEL_SLOW` | visualizer | `src/scene/signals.rs:212` | tempo (bpm) that the slowest feel stands for: `src/scene/signals.rs:314` (tempo_from_feel) | no |
-| `TEMPO_FEEL_FAST` | visualizer | `src/scene/signals.rs:213` | tempo (bpm) that the fastest feel stands for: `src/scene/signals.rs:314` (tempo_from_feel) | no |
-| `CLOCK_ARRIVED` | visualizer | `src/scene/signals.rs:217` | distance under which the clock counts as arrived at its target: `src/scene/signals.rs:585` (run_clock) | no |
-| `METER_MIN` | visualizer | `src/scene/signals.rs:222` | lowest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:470` (tick +1) | no |
-| `METER_MAX` | visualizer | `src/scene/signals.rs:223` | highest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:470` (tick +1) | no |
-| `LOCK_BEATS` | visualizer | `src/scene/signals.rs:226` | beats without a beat event after which the lock is lost: `src/scene/signals.rs:607` (follow_lock) | no |
-| `LOCK_SMOOTH` | visualizer | `src/scene/signals.rs:228` | time constant of the smoothed `locked` value: `src/scene/signals.rs:608` (follow_lock) | no |
-| `LEVEL_BINS` | visualizer | `src/scene/signals.rs:243` | bins of the heard-level history that the level rank reads: `src/scene/signals.rs:392` (follow), `src/scene/signals.rs:430` (default), `src/scene/signals.rs:657` (level) | no |
-| `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:244` | time constant of the level history's forgetting: `src/scene/signals.rs:653` (level) | no |
-| `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:245` | section energy that reads 0 intensity: `src/scene/signals.rs:636` (follow_energy) | no |
-| `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:246` | section energy span that reads full intensity: `src/scene/signals.rs:636` (follow_energy) | no |
-| `CUE_LIFT` | visualizer | `src/scene/signals.rs:249` | rise of the section energy that makes a cue a lift: `src/scene/signals.rs:680` (cues) | no |
-| `CUE_LOCKED` | visualizer | `src/scene/signals.rs:259` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:689` (cues) | no |
-| `NOTE_RISE` | visualizer | `src/scene/signals.rs:266` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:732` (notes +2) | no |
-| `NOTE_SLOW` | visualizer | `src/scene/signals.rs:268` | time constant of the slow average of the mids: `src/scene/signals.rs:741` (notes) | no |
-| `NOTE_GAP` | visualizer | `src/scene/signals.rs:270` | least time between two notes (chart and live): `src/scene/signals.rs:721` (notes +1) | no |
-| `NOTE_MIN_STRENGTH` | visualizer | `src/scene/signals.rs:273` | weakest strength a live note gets: `src/scene/signals.rs:738` (notes) | no |
-| `CHART_NOTE_MIN` | visualizer | `src/scene/signals.rs:274` | chart harmonic onset strength that makes a chart note: `src/scene/signals.rs:720` (notes) | no |
-| `BAND_ATTACK` | visualizer | `src/scene/signals.rs:282` | attack time of the smoothed band levels: `src/scene/signals.rs:759` (follow_bands) | no |
-| `BAND_RELEASE` | visualizer | `src/scene/signals.rs:283` | release time of the smoothed band levels: `src/scene/signals.rs:761` (follow_bands) | no |
-| `IMPACT_LEVEL` | visualizer | `src/scene/signals.rs:286` | onset level above which an impact can fire: `src/scene/signals.rs:775` (impacts +1) | no |
-| `IMPACT_DRIVE` | visualizer | `src/scene/signals.rs:287` | drive above which an impact can fire: `src/scene/signals.rs:779` (impacts) | no |
-| `IMPACT_GAP` | visualizer | `src/scene/signals.rs:288` | least time between two impacts: `src/scene/signals.rs:780` (impacts) | no |
-| `PULSE_CONFIDENCE` | visualizer | `src/scene/inputs.rs:19` | live confidence from which the live beat counts as trusted: `src/scene/inputs.rs:322` (beat_trusted) | yes: `rhythm.confidence` is 0 without a chart after `trusted_rhythm`, so the `>=` never decides there; with a chart `has_chart` short-circuits it |
-| `MAX_WALL_DT` | visualizer | `src/scene/inputs.rs:21` | longest wall-clock step one frame advances: `src/scene/inputs.rs:285` (tick) | no |
-| `MAX_JUMP` | visualizer | `src/scene/inputs.rs:290` | most beats, bars or sections one frame may cross before the jump is counted as a seek: `src/scene/inputs.rs:296` (tick) | no |
+| `MOTION_OCTAVE_MAX` | visualizer | `src/chart.rs:353` | largest motion octave a decoded chart may carry: `src/chart.rs:662` (decode) | no |
+| `CHART_HIT_MIN` | visualizer | `src/scene/signals.rs:25` | chart lead-stream onset strength that makes a hit: `src/scene/signals.rs:172` (chart_onsets) | no |
+| `LIVE_HIT_MIN` | visualizer | `src/scene/signals.rs:28` | live onset level that makes a hit: `src/scene/signals.rs:185` (live_onset +1) | no |
+| `HIT_MAX_FRAME` | visualizer | `src/scene/signals.rs:31` | largest song-time step in one frame in which hits are still counted: `src/scene/signals.rs:104` (tick +1) | no |
+| `TEMPO_STEP` | visualizer | `src/scene/signals.rs:210` | tempo change that restarts the tempo glide: `src/scene/signals.rs:353` (follow) | no |
+| `TEMPO_EXACT` | visualizer | `src/scene/signals.rs:213` | distance under which the tempo counts as reached: `src/scene/signals.rs:359` (follow) | no |
+| `TEMPO_FEEL_SLOW` | visualizer | `src/scene/signals.rs:219` | tempo (bpm) that the slowest feel stands for: `src/scene/signals.rs:321` (tempo_from_feel) | no |
+| `TEMPO_FEEL_FAST` | visualizer | `src/scene/signals.rs:220` | tempo (bpm) that the fastest feel stands for: `src/scene/signals.rs:321` (tempo_from_feel) | no |
+| `CLOCK_ARRIVED` | visualizer | `src/scene/signals.rs:224` | distance under which the clock counts as arrived at its target: `src/scene/signals.rs:599` (run_clock) | no |
+| `METER_MIN` | visualizer | `src/scene/signals.rs:229` | lowest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:484` (tick +1) | no |
+| `METER_MAX` | visualizer | `src/scene/signals.rs:230` | highest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:484` (tick +1) | no |
+| `LOCK_BEATS` | visualizer | `src/scene/signals.rs:233` | beats without a beat event after which the lock is lost: `src/scene/signals.rs:621` (follow_lock) | no |
+| `LOCK_SMOOTH` | visualizer | `src/scene/signals.rs:235` | time constant of the smoothed `locked` value: `src/scene/signals.rs:622` (follow_lock) | no |
+| `LEVEL_BINS` | visualizer | `src/scene/signals.rs:250` | bins of the heard-level history that the level rank reads: `src/scene/signals.rs:399` (follow), `src/scene/signals.rs:437` (default), `src/scene/signals.rs:671` (level) | no |
+| `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:251` | time constant of the level history's forgetting: `src/scene/signals.rs:667` (level) | no |
+| `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:252` | section energy that reads 0 intensity: `src/scene/signals.rs:650` (follow_energy) | no |
+| `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:253` | section energy span that reads full intensity: `src/scene/signals.rs:650` (follow_energy) | no |
+| `CUE_LIFT` | visualizer | `src/scene/signals.rs:256` | rise of the section energy that makes a cue a lift: `src/scene/signals.rs:694` (cues) | no |
+| `CUE_LOCKED` | visualizer | `src/scene/signals.rs:266` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:703` (cues) | no |
+| `NOTE_RISE` | visualizer | `src/scene/signals.rs:273` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:746` (notes +2) | no |
+| `NOTE_SLOW` | visualizer | `src/scene/signals.rs:275` | time constant of the slow average of the mids: `src/scene/signals.rs:755` (notes) | no |
+| `NOTE_GAP` | visualizer | `src/scene/signals.rs:277` | least time between two notes (chart and live): `src/scene/signals.rs:735` (notes +1) | no |
+| `NOTE_MIN_STRENGTH` | visualizer | `src/scene/signals.rs:280` | weakest strength a live note gets: `src/scene/signals.rs:752` (notes) | no |
+| `CHART_NOTE_MIN` | visualizer | `src/scene/signals.rs:281` | chart harmonic onset strength that makes a chart note: `src/scene/signals.rs:734` (notes) | no |
+| `BAND_ATTACK` | visualizer | `src/scene/signals.rs:289` | attack time of the smoothed band levels: `src/scene/signals.rs:773` (follow_bands) | no |
+| `BAND_RELEASE` | visualizer | `src/scene/signals.rs:290` | release time of the smoothed band levels: `src/scene/signals.rs:775` (follow_bands) | no |
+| `IMPACT_LEVEL` | visualizer | `src/scene/signals.rs:293` | onset level above which an impact can fire: `src/scene/signals.rs:789` (impacts +1) | no |
+| `IMPACT_DRIVE` | visualizer | `src/scene/signals.rs:294` | drive above which an impact can fire: `src/scene/signals.rs:793` (impacts) | no |
+| `IMPACT_GAP` | visualizer | `src/scene/signals.rs:295` | least time between two impacts: `src/scene/signals.rs:794` (impacts) | no |
+| `PULSE_CONFIDENCE` | visualizer | `src/scene/inputs.rs:19` | live confidence from which the live beat counts as trusted: `src/scene/inputs.rs:328` (beat_trusted) | yes: `rhythm.confidence` is 0 without a chart after `trusted_rhythm`, so the `>=` never decides there; with a chart `has_chart` short-circuits it |
+| `MAX_WALL_DT` | visualizer | `src/scene/inputs.rs:21` | longest wall-clock step one frame advances: `src/scene/inputs.rs:289` (tick) | no |
+| `MAX_JUMP` | visualizer | `src/scene/inputs.rs:294` | most beats, bars or sections one frame may cross before the jump is counted as a seek: `src/scene/inputs.rs:302` (tick) | no |
 | `FOLLOWED` | visualizer | `src/switching.rs:10` | `locked` above which the beat is followed and `beat_tempo` is used for durations: `src/bind/level.rs:30` (of), `src/bind/runtime.rs:35` (counts_here), `src/bind/runtime.rs:863` (fade_length), `src/course.rs:90` (followed), `src/inspect.rs:545` (of), `src/scene/director.rs:667` (tick), `src/scene/director.rs:997` (enter), `src/switching.rs:46` (beat_seconds) | no |
 | `AUDIBLE_FULL` | visualizer | `src/bind/sources.rs:21` | loudness that reads as fully audible: `src/bind/sources.rs:26` (audible) | no |
 | `SPECTRUM_WIDTH` | visualizer | `src/scene/audio.rs:13` | bins of the display spectrum a scene reads (scene API): `src/scene/audio.rs:196` (new), `src/scene/audio.rs:285` (update +5), `src/scene/mod.rs:921` (downsample_spectrum) | no |
@@ -97,7 +127,7 @@ clock's `audible`.
 | `FEEL_EVERY` | visualizer | `src/scene/audio.rs:33` | least time between live feel measures: `src/scene/audio.rs:103` (push) | no |
 | `FEEL_RATE` | visualizer | `src/scene/audio.rs:36` | rate the live level change is resampled to for the feel: `src/scene/audio.rs:111` (measure +2) | no |
 | `FEEL_FFT` | visualizer | `src/scene/audio.rs:37` | FFT size of the live feel measure: `src/scene/audio.rs:61` (new), `src/scene/audio.rs:111` (measure +1) | no |
-| `MAX_OPTIONS` | visualizer | `src/bind/eval.rs:28` | most options a `when.options` may declare: `src/bind/eval.rs:738` (compile +1) | no |
+| `MAX_OPTIONS` | visualizer | `src/bind/eval.rs:28` | most options a `when.options` may declare: `src/bind/eval.rs:745` (compile +1) | no |
 | `moments.strong.strength` | visualizer | `runtime.toml:28` | how strong a cue must be to count as a strong moment: `src/bind/runtime.rs:510` (Trigger::of reads `strength`), `src/bind/runtime.rs:519` (Trigger::fires: a reading at or above it is a strong moment) | no |
 | `moments.medium@cues.strength` | visualizer | `runtime.toml:39` | how strong a cue must be to count as a medium moment: `src/bind/runtime.rs:510` (Trigger::of reads `strength`), `src/bind/runtime.rs:519` (Trigger::fires: a cue at or above it is a medium moment) | no |
 | `moments.medium@impacts.strength` | visualizer | `runtime.toml:45` | how strong an impact must be to count as a medium moment: `src/bind/runtime.rs:510` (Trigger::of reads `strength`), `src/bind/runtime.rs:519` (Trigger::fires: an impact at or above it is a medium moment) | no |
@@ -106,48 +136,48 @@ clock's `audible`.
 | `director.burst.lift` | visualizer | `runtime.toml:113` | the energy lift of the next section that starts a burst of cuts: `src/bind/runtime.rs:693` (reads `lift`), `src/bind/runtime.rs:758` (the burst fires when the next section lifts the energy by at least it) | no |
 | `look.change.strength` | visualizer | `runtime.toml:130` | the cue strength that changes the look at a labelled section: `src/bind/runtime.rs:815` (reads `strength`), `src/bind/runtime.rs:848` (a labelled section cue at or above it changes the look) | no |
 | `look.change.strength_unlabelled` | visualizer | `runtime.toml:130` | the cue strength that changes the look at an unlabelled cue: `src/bind/runtime.rs:816` (reads `strength_unlabelled`), `src/bind/runtime.rs:846` (a cue with no section label at or above it changes the look) | no |
-| `HOPS_PER_SECOND` | visualizer | `src/rhythm.rs:55` | hop rate of the live tracker [every output: the hop and `rate` that every time constant divides by: kick/snare/hat/energy (kept) and bpm/beat/confidence (masked)]: `src/rhythm.rs:195` (new) | partly: kick/snare/hat/energy are kept, bpm/beat/confidence are masked |
-| `WINDOW_SECONDS` | visualizer | `src/rhythm.rs:57` | window of the live tracker's spectrum [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:196` (new) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
-| `FLUX_LAG` | visualizer | `src/rhythm.rs:59` | frames back the live flux compares with [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:225` (new), `src/rhythm.rs:369` (flux) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
-| `rhythm.rs::BANDS` | visualizer | `src/rhythm.rs:61` | edges of the live tracker's three onset bands [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:206` (new) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
-| `COMPRESSION` | visualizer | `src/rhythm.rs:63` | log compression of the live spectrum [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:367` (flux) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
-| `FLUX_FLOOR` | visualizer | `src/rhythm.rs:65` | floor of a band's running flux average [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:321` (step) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
-| `FLUX_AVERAGE_SECONDS` | visualizer | `src/rhythm.rs:67` | time constant of a band's running flux average [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:315` (step) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
-| `HISTORY_SECONDS` | visualizer | `src/rhythm.rs:70` | length of the live onset history [the length of the onset history that only tempo and the clock read: bpm/beat/confidence (masked)]: `src/rhythm.rs:212` (new) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `TEMPO_WINDOW_SECONDS` | visualizer | `src/rhythm.rs:72` | span of the history the live tempo reads [bpm/beat/confidence (masked)]: `src/rhythm.rs:404` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `TEMPO_MIN_SECONDS` | visualizer | `src/rhythm.rs:74` | history needed before the live tempo is estimated [bpm/beat/confidence (masked)]: `src/rhythm.rs:399` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `TEMPO_EVERY` | visualizer | `src/rhythm.rs:76` | hops between live tempo estimates [bpm/beat/confidence (masked)]: `src/rhythm.rs:341` (step) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `MIN_BPM` | visualizer | `src/rhythm.rs:77` | slowest live tempo (the longest lag) [bpm/beat/confidence (masked)]: `src/rhythm.rs:427` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `MAX_BPM` | visualizer | `src/rhythm.rs:78` | fastest live tempo (the shortest lag) [bpm/beat/confidence (masked)]: `src/rhythm.rs:426` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `PRIOR_BPM` | visualizer | `src/rhythm.rs:81` | centre of the live tempo prior [bpm/beat/confidence (masked)]: `src/rhythm.rs:501` (tempo_score) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `PRIOR_OCTAVES` | visualizer | `src/rhythm.rs:82` | width of the live tempo prior in octaves [bpm/beat/confidence (masked)]: `src/rhythm.rs:501` (tempo_score) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `MULTIPLES` | visualizer | `src/rhythm.rs:86` | multiples of a live lag scored, with their weights [bpm/beat/confidence (masked)]: `src/rhythm.rs:487` (tempo_score) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `SAME_TEMPO` | visualizer | `src/rhythm.rs:88` | lag ratio under which two live tempi are the same [bpm/beat/confidence (masked)]: `src/rhythm.rs:449` (estimate_tempo +2) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `KEEP_SHARE` | visualizer | `src/rhythm.rs:90` | share of the best score a current live tempo keeps to stay [bpm/beat/confidence (masked)]: `src/rhythm.rs:460` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `RIVAL_ESTIMATES` | visualizer | `src/rhythm.rs:92` | estimates in a row that a rival tempo needs to take over [bpm/beat/confidence (masked)]: `src/rhythm.rs:469` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `TEMPO_FOLLOW` | visualizer | `src/rhythm.rs:94` | how fast the live period follows a new estimate [bpm/beat/confidence (masked)]: `src/rhythm.rs:462` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `COMB_BEATS` | visualizer | `src/rhythm.rs:97` | beats in the phase comb [bpm/beat/confidence (masked)]: `src/rhythm.rs:515` (score_phases) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `COMB_DECAY` | visualizer | `src/rhythm.rs:98` | decay of the comb's weight per beat back [bpm/beat/confidence (masked)]: `src/rhythm.rs:525` (score_phases) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `LOCK_GAIN` | visualizer | `src/rhythm.rs:101` | gain of the phase correction of the live beat clock [bpm/beat/confidence (masked)]: `src/rhythm.rs:614` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `RATE_GAIN` | visualizer | `src/rhythm.rs:102` | gain of the rate correction of the live beat clock [bpm/beat/confidence (masked)]: `src/rhythm.rs:611` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `MAX_RATE_CHANGE` | visualizer | `src/rhythm.rs:103` | most the clock's rate changes in one correction [bpm/beat/confidence (masked)]: `src/rhythm.rs:614` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `MAX_RATE_DRIFT` | visualizer | `src/rhythm.rs:104` | most the clock's rate drifts from the tempo [bpm/beat/confidence (masked)]: `src/rhythm.rs:613` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `DRIFT_LEAK_SECONDS` | visualizer | `src/rhythm.rs:106` | time constant at which the drift leaks back to 1 [bpm/beat/confidence (masked)]: `src/rhythm.rs:612` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `PHASE_REACH` | visualizer | `src/rhythm.rs:108` | fraction of a beat the clock looks around its expected phase [bpm/beat/confidence (masked)]: `src/rhythm.rs:574` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `RIVAL_PHASE` | visualizer | `src/rhythm.rs:110` | score ratio at which a rival phase beats the near one [bpm/beat/confidence (masked)]: `src/rhythm.rs:590` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `RIVAL_PHASE_SECONDS` | visualizer | `src/rhythm.rs:111` | time a rival phase must lead to take over [bpm/beat/confidence (masked)]: `src/rhythm.rs:592` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `CONFIDENCE_SECONDS` | visualizer | `src/rhythm.rs:113` | time constant of the live confidence [bpm/beat/confidence (masked)]: `src/rhythm.rs:579` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `UNSURE` | visualizer | `src/rhythm.rs:116` | confidence under which the live clock starts to unlock [bpm/beat/confidence (masked)]: `src/rhythm.rs:581` (advance_clock +1) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `UNLOCK_SECONDS` | visualizer | `src/rhythm.rs:118` | time unsure before the clock unlocks [bpm/beat/confidence (masked)]: `src/rhythm.rs:583` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1222-1246`, called at `lib.rs:1533`) replaces |
-| `ONSET_DECAY_SECONDS` | visualizer | `src/rhythm.rs:121` | decay time of a live onset level (kick, snare, hat) [kick/snare/hat (kept)]: `src/rhythm.rs:316` (step) | no: kick/snare/hat pass through `trusted_rhythm` unchanged |
-| `PEAK_DECAY_SECONDS` | visualizer | `src/rhythm.rs:122` | decay time of the peak a live hit is scaled by [kick/snare/hat (kept)]: `src/rhythm.rs:317` (step) | no: kick/snare/hat pass through `trusted_rhythm` unchanged |
-| `MIN_PEAK` | visualizer | `src/rhythm.rs:125` | smallest peak a live hit is scaled by [kick/snare/hat (kept)]: `src/rhythm.rs:232` (new), `src/rhythm.rs:332` (step) | no: kick/snare/hat pass through `trusted_rhythm` unchanged |
-| `ENERGY_SHORT_SECONDS` | visualizer | `src/rhythm.rs:127` | time constant of the short live power average [energy (kept); `power_short` also gates `audible` of the beat clock (masked)]: `src/rhythm.rs:304` (step) | partly: energy is kept, the clock's use is masked |
-| `ENERGY_LONG_SECONDS` | visualizer | `src/rhythm.rs:128` | time constant of the long live power average [energy (kept)]: `src/rhythm.rs:305` (step) | no: energy passes through `trusted_rhythm` unchanged |
-| `SILENT_POWER` | visualizer | `src/rhythm.rs:129` | power under which the live energy is 0 and the clock hears nothing [energy (kept) and `audible` of the beat clock (masked)]: `src/rhythm.rs:277` (rhythm), `src/rhythm.rs:577` (advance_clock) | partly: energy is kept, the clock's use is masked |
-| `onset event strength` | visualizer | `src/chart.rs:1014` | the strength a scene gets for a low, mid or high chart onset event: `src/chart.rs:1014` (events_in: a low, mid or high onset event's strength is clamped to 0.05..1), read as `ev.strength` by three scenes: Endless Subway (sim.rs, lines 142 and 156), Aquarium (mod.rs, line 252) and Pixel City (schedule.rs, line 153) | no |
-| `section accent strength` | visualizer | `src/chart.rs:1027` | the strength a scene gets for a section-start accent event: `src/chart.rs:1027` (events_in: a section start's accent strength is the section energy clamped to 0.5..1), read as `ev.strength` by the same three scenes for the `Accent` kind (EV_ACCENT) | no |
-| `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:313` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:313` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
+| `HOPS_PER_SECOND` | visualizer | `src/rhythm.rs:55` | hop rate of the live tracker [every output: the hop and `rate` that every time constant divides by: kick/snare/hat/energy (kept) and bpm/beat/confidence (masked)]: `src/rhythm.rs:200` (new) | partly: kick/snare/hat/energy are kept, bpm/beat/confidence are masked |
+| `WINDOW_SECONDS` | visualizer | `src/rhythm.rs:57` | window of the live tracker's spectrum [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:201` (new) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
+| `FLUX_LAG` | visualizer | `src/rhythm.rs:59` | frames back the live flux compares with [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:230` (new), `src/rhythm.rs:374` (flux) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
+| `rhythm.rs::BANDS` | visualizer | `src/rhythm.rs:61` | edges of the live tracker's three onset bands [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:211` (new) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
+| `COMPRESSION` | visualizer | `src/rhythm.rs:63` | log compression of the live spectrum [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:372` (flux) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
+| `FLUX_FLOOR` | visualizer | `src/rhythm.rs:65` | floor of a band's running flux average [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:326` (step) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
+| `FLUX_AVERAGE_SECONDS` | visualizer | `src/rhythm.rs:67` | time constant of a band's running flux average [kick/snare/hat (kept) and, through the onset curve, bpm/beat/confidence (masked)]: `src/rhythm.rs:320` (step) | partly: kick/snare/hat are kept (`..live`), the onset curve that feeds tempo and beat is masked |
+| `HISTORY_SECONDS` | visualizer | `src/rhythm.rs:70` | length of the live onset history [the length of the onset history that only tempo and the clock read: bpm/beat/confidence (masked)]: `src/rhythm.rs:194` (new) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `TEMPO_WINDOW_SECONDS` | visualizer | `src/rhythm.rs:72` | span of the history the live tempo reads [bpm/beat/confidence (masked)]: `src/rhythm.rs:409` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `TEMPO_MIN_SECONDS` | visualizer | `src/rhythm.rs:74` | history needed before the live tempo is estimated [bpm/beat/confidence (masked)]: `src/rhythm.rs:404` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `TEMPO_EVERY` | visualizer | `src/rhythm.rs:76` | hops between live tempo estimates [bpm/beat/confidence (masked)]: `src/rhythm.rs:346` (step) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `MIN_BPM` | visualizer | `src/rhythm.rs:77` | slowest live tempo (the longest lag) [bpm/beat/confidence (masked)]: `src/rhythm.rs:432` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `MAX_BPM` | visualizer | `src/rhythm.rs:78` | fastest live tempo (the shortest lag) [bpm/beat/confidence (masked)]: `src/rhythm.rs:431` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `PRIOR_BPM` | visualizer | `src/rhythm.rs:81` | centre of the live tempo prior [bpm/beat/confidence (masked)]: `src/rhythm.rs:506` (tempo_score) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `PRIOR_OCTAVES` | visualizer | `src/rhythm.rs:82` | width of the live tempo prior in octaves [bpm/beat/confidence (masked)]: `src/rhythm.rs:506` (tempo_score) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `MULTIPLES` | visualizer | `src/rhythm.rs:86` | multiples of a live lag scored, with their weights [bpm/beat/confidence (masked)]: `src/rhythm.rs:492` (tempo_score) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `SAME_TEMPO` | visualizer | `src/rhythm.rs:88` | lag ratio under which two live tempi are the same [bpm/beat/confidence (masked)]: `src/rhythm.rs:454` (estimate_tempo +2) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `KEEP_SHARE` | visualizer | `src/rhythm.rs:90` | share of the best score a current live tempo keeps to stay [bpm/beat/confidence (masked)]: `src/rhythm.rs:465` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `RIVAL_ESTIMATES` | visualizer | `src/rhythm.rs:92` | estimates in a row that a rival tempo needs to take over [bpm/beat/confidence (masked)]: `src/rhythm.rs:474` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `TEMPO_FOLLOW` | visualizer | `src/rhythm.rs:94` | how fast the live period follows a new estimate [bpm/beat/confidence (masked)]: `src/rhythm.rs:467` (estimate_tempo) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `COMB_BEATS` | visualizer | `src/rhythm.rs:97` | beats in the phase comb [bpm/beat/confidence (masked)]: `src/rhythm.rs:520` (score_phases) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `COMB_DECAY` | visualizer | `src/rhythm.rs:98` | decay of the comb's weight per beat back [bpm/beat/confidence (masked)]: `src/rhythm.rs:530` (score_phases) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `LOCK_GAIN` | visualizer | `src/rhythm.rs:101` | gain of the phase correction of the live beat clock [bpm/beat/confidence (masked)]: `src/rhythm.rs:619` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `RATE_GAIN` | visualizer | `src/rhythm.rs:102` | gain of the rate correction of the live beat clock [bpm/beat/confidence (masked)]: `src/rhythm.rs:616` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `MAX_RATE_CHANGE` | visualizer | `src/rhythm.rs:103` | most the clock's rate changes in one correction [bpm/beat/confidence (masked)]: `src/rhythm.rs:619` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `MAX_RATE_DRIFT` | visualizer | `src/rhythm.rs:104` | most the clock's rate drifts from the tempo [bpm/beat/confidence (masked)]: `src/rhythm.rs:618` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `DRIFT_LEAK_SECONDS` | visualizer | `src/rhythm.rs:106` | time constant at which the drift leaks back to 1 [bpm/beat/confidence (masked)]: `src/rhythm.rs:617` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `PHASE_REACH` | visualizer | `src/rhythm.rs:108` | fraction of a beat the clock looks around its expected phase [bpm/beat/confidence (masked)]: `src/rhythm.rs:579` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `RIVAL_PHASE` | visualizer | `src/rhythm.rs:110` | score ratio at which a rival phase beats the near one [bpm/beat/confidence (masked)]: `src/rhythm.rs:595` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `RIVAL_PHASE_SECONDS` | visualizer | `src/rhythm.rs:111` | time a rival phase must lead to take over [bpm/beat/confidence (masked)]: `src/rhythm.rs:597` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `CONFIDENCE_SECONDS` | visualizer | `src/rhythm.rs:113` | time constant of the live confidence [bpm/beat/confidence (masked)]: `src/rhythm.rs:584` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `UNSURE` | visualizer | `src/rhythm.rs:116` | confidence under which the live clock starts to unlock [bpm/beat/confidence (masked)]: `src/rhythm.rs:586` (advance_clock +1) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `UNLOCK_SECONDS` | visualizer | `src/rhythm.rs:118` | time unsure before the clock unlocks [bpm/beat/confidence (masked)]: `src/rhythm.rs:588` (advance_clock) | yes: feeds only bpm/beat/confidence, which `chart::trusted_rhythm` (`chart.rs:1227-1251`, called at `lib.rs:1535`) replaces |
+| `ONSET_DECAY_SECONDS` | visualizer | `src/rhythm.rs:121` | decay time of a live onset level (kick, snare, hat) [kick/snare/hat (kept)]: `src/rhythm.rs:321` (step) | no: kick/snare/hat pass through `trusted_rhythm` unchanged |
+| `PEAK_DECAY_SECONDS` | visualizer | `src/rhythm.rs:122` | decay time of the peak a live hit is scaled by [kick/snare/hat (kept)]: `src/rhythm.rs:322` (step) | no: kick/snare/hat pass through `trusted_rhythm` unchanged |
+| `MIN_PEAK` | visualizer | `src/rhythm.rs:125` | smallest peak a live hit is scaled by [kick/snare/hat (kept)]: `src/rhythm.rs:237` (new), `src/rhythm.rs:337` (step) | no: kick/snare/hat pass through `trusted_rhythm` unchanged |
+| `ENERGY_SHORT_SECONDS` | visualizer | `src/rhythm.rs:127` | time constant of the short live power average [energy (kept); `power_short` also gates `audible` of the beat clock (masked)]: `src/rhythm.rs:309` (step) | partly: energy is kept, the clock's use is masked |
+| `ENERGY_LONG_SECONDS` | visualizer | `src/rhythm.rs:128` | time constant of the long live power average [energy (kept)]: `src/rhythm.rs:310` (step) | no: energy passes through `trusted_rhythm` unchanged |
+| `SILENT_POWER` | visualizer | `src/rhythm.rs:129` | power under which the live energy is 0 and the clock hears nothing [energy (kept) and `audible` of the beat clock (masked)]: `src/rhythm.rs:282` (rhythm), `src/rhythm.rs:582` (advance_clock) | partly: energy is kept, the clock's use is masked |
+| `onset event strength` | visualizer | `src/chart.rs:1019` | the strength a scene gets for a low, mid or high chart onset event: `src/chart.rs:1019` (events_in: a low, mid or high onset event's strength is clamped to 0.05..1), read as `ev.strength` by three scenes: Endless Subway (sim.rs, lines 142 and 156), Aquarium (mod.rs, line 252) and Pixel City (schedule.rs, line 153) | no |
+| `section accent strength` | visualizer | `src/chart.rs:1032` | the strength a scene gets for a section-start accent event: `src/chart.rs:1032` (events_in: a section start's accent strength is the section energy clamped to 0.5..1), read as `ev.strength` by the same three scenes for the `Accent` kind (EV_ACCENT) | no |
+| `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:320` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:320` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
 
 ## Live CPU
 

@@ -93,6 +93,13 @@ impl HitCounter {
     /// The hits since the last frame and the envelope now.
     pub fn tick(&mut self, input: &HitInput) -> (u32, f32) {
         let has_chart = input.chart.is_some();
+        #[cfg(test)]
+        if let Some(before) = self.time {
+            crate::probe::seen(
+                "HIT_MAX_FRAME@HitCounter",
+                !(0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)),
+            );
+        }
         let steady = self.time.is_some_and(|before| {
             (0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)) && self.chart == has_chart
         });
@@ -219,8 +226,8 @@ const CLOCK_ARRIVED: f64 = 0.002;
 /// burst.
 const FLOW_MAX: f64 = 3.0;
 /// The fewest and the most beats a bar of `meter` has, and the meter without a chart.
-const METER_MIN: f64 = 2.0;
-const METER_MAX: f64 = 7.0;
+const METER_MIN: f64 = chart_analyzer::MIN_LAG_BEATS;
+const METER_MAX: f64 = chart_analyzer::MAX_LAG_BEATS;
 const METER_DEFAULT: f64 = 4.0;
 /// How long without a beat (in beats of the tempo) `locked` holds before it falls.
 pub const LOCK_BEATS: f64 = 2.5;
@@ -256,7 +263,7 @@ pub const CUE_IDLE: f64 = 16.0;
 const CUE_BAR_STRENGTH: f64 = 0.3;
 const CUE_IDLE_STRENGTH: f64 = 0.2;
 /// The `locked` from which the beat counts as steady enough to count bars for cues.
-const CUE_LOCKED: f64 = 0.5;
+const CUE_LOCKED: f64 = crate::switching::FOLLOWED as f64;
 /// The least time (seconds) between two cues: a later one is dropped.
 pub const CUE_GAP: f64 = 4.0;
 /// The time constant (seconds) of `cue` fading.
@@ -451,6 +458,13 @@ impl Signals {
     pub fn tick(&mut self, input: &SignalInput, m: &mut MusicValues) {
         let first = self.time.is_none();
         let has_chart = input.chart.is_some();
+        #[cfg(test)]
+        if let Some(before) = self.time {
+            crate::probe::seen(
+                "HIT_MAX_FRAME@Signals",
+                !(0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)),
+            );
+        }
         let steady = self.time.is_some_and(|before| {
             (0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)) && self.chart == has_chart
         });
@@ -794,6 +808,15 @@ mod tests {
 
     /// The wall time of one frame in these tests.
     const DT: f64 = 0.05;
+
+    /// The three mirrors hold the number of the constant they are defined as (the value the scene
+    /// had before they were mirrors).
+    #[test]
+    fn the_meter_range_and_the_cue_lock_mirror_their_sources() {
+        assert_eq!(METER_MIN, 2.0);
+        assert_eq!(METER_MAX, 7.0);
+        assert_eq!(CUE_LOCKED, 0.5);
+    }
 
     /// A chart that has no beats and whose lead (stream 1, low) has had `count` onsets, the
     /// last at `time` with `strength`.
@@ -2339,5 +2362,27 @@ mod tests {
         };
         assert_eq!(cues(&drummed), cues(&drumless));
         assert!(drummed.iter().map(|m| m.cues).sum::<u32>() >= 3);
+    }
+
+    /// `HIT_MAX_FRAME` (`C (guard: hit_max_frame_guard_bounds)`, G2). Domain: song time moves by
+    /// a frame, at most `MAX_WALL_DT` (1 s) in a stall; a seek moves it by 5 s or more. 2 s lies
+    /// strictly between. Both ends, through `HitCounter::tick` and `Signals::tick`: a frame 2 s
+    /// after the last still counts the new onset of the lead, and one 2.001 s after fires nothing
+    /// (a seek or a stall).
+    #[test]
+    fn hit_max_frame_guard_bounds() {
+        assert_eq!(HIT_MAX_FRAME, 2.0);
+        let rhythm = Rhythm::default();
+        let hits_after = |gap: f64| {
+            let mut hits = HitCounter::default();
+            let before = beatless(0, 0.0, 0.0);
+            frame(&mut hits, Some(&before), &rhythm, 10.0);
+            let onset = beatless(1, 10.0 + gap, 0.8);
+            frame(&mut hits, Some(&onset), &rhythm, 10.0 + gap).0
+        };
+        assert_eq!(hits_after(0.5), 1);
+        assert_eq!(hits_after(HIT_MAX_FRAME), 1, "HIT_MAX_FRAME 2.0");
+        assert_eq!(hits_after(HIT_MAX_FRAME + 0.001), 0, "HIT_MAX_FRAME 2.001");
+        assert_eq!(hits_after(-0.5), 0, "a seek back");
     }
 }
