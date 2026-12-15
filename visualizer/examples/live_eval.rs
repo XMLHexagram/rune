@@ -8,8 +8,9 @@
 //! ```
 //!
 //! For each track and setting `run` records the SHA-256 of
-//! - `raw`: the tracker's own rhythm (`bpm`, `beat`, `confidence`, `kick`, `snare`, `hat`,
-//!   `energy`, as bits) after every frame;
+//! - `raw`: the tracker's own rhythm that production reads (`kick`, `snare`, `hat`, `energy`, as
+//!   bits) after every frame. Up to Phase 5c it also held `bpm`, `beat` and `confidence`; the tracker
+//!   no longer computes them (`P5-PARAMS.md#o6`), so they are not in the digest;
 //! - `masked`: the rhythm the scene is given (`trusted_rhythm`, here with no chart);
 //! - `music`: the `hits` and `notes` counts, their envelopes and the energy of every frame;
 //!
@@ -43,11 +44,23 @@ use visualizer::{BeatTracker, LiveReplay, Rhythm};
 
 use replay::{Setting, decode_track, frames, resample, settings};
 
+/// Every field of a rhythm, as bits: the masked rhythm the scene is given has all seven.
 fn rhythm_bits(r: &Rhythm) -> [u64; 7] {
     [
         r.bpm.to_bits(),
         r.beat.to_bits(),
         r.confidence.to_bits(),
+        r.kick.to_bits(),
+        r.snare.to_bits(),
+        r.hat.to_bits(),
+        r.energy.to_bits(),
+    ]
+}
+
+/// The fields of the tracker's own rhythm that production reads (`kick`, `snare`, `hat`, `energy`):
+/// `bpm`, `beat` and `confidence` are replaced by `trusted_rhythm` and are not part of the tracker.
+fn tracker_bits(r: &Rhythm) -> [u64; 4] {
+    [
         r.kick.to_bits(),
         r.snare.to_bits(),
         r.hat.to_bits(),
@@ -71,10 +84,10 @@ fn replay_track(x: &[f32], setting: Setting, events: bool) -> Result<Value> {
     for (i, r) in frames(x.len(), setting).into_iter().enumerate() {
         tracker.push(&x[r.clone()], 1);
         let f = live.frame(&x[r], dt, None, (i as f64 * dt, true));
-        if rhythm_bits(&f.raw) != rhythm_bits(&tracker.rhythm()) {
+        if tracker_bits(&f.raw) != tracker_bits(&tracker.rhythm()) {
             bail!("frame {i}: the replay's raw rhythm is not the tracker's own");
         }
-        for b in rhythm_bits(&f.raw) {
+        for b in tracker_bits(&f.raw) {
             raw.update(b.to_le_bytes());
         }
         for b in rhythm_bits(&f.rhythm) {
