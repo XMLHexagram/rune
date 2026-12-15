@@ -338,13 +338,13 @@ const P5_MIGRATION: [Migration; 102] = [
     ),
     keep_none(
         "NOTE_RISE",
-        "swept, unstable: optimum 0.18 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "swept, unstable: (v) five L4 fields above the 3-field cap, kept by the Lead's decision; note: optimum 0.18 at the x0.5 screening edge, not bracketed, solo piano truth only",
         "0.35",
         "anchor:P5-PARAMS.md#l4",
     ),
     keep_none(
         "NOTE_SLOW",
-        "swept, unstable: optimum 0.3 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "swept, unstable: (v) five L4 fields above the 3-field cap, kept by the Lead's decision; note: optimum 0.3 at the x0.5 screening edge, not bracketed, solo piano truth only",
         "0.6",
         "anchor:P5-PARAMS.md#l4",
     ),
@@ -357,7 +357,7 @@ const P5_MIGRATION: [Migration; 102] = [
     ),
     keep_none(
         "CHART_NOTE_MIN",
-        "swept, unstable: optimum 0.15 at the x0.5 screening edge in 5/5 folds, not bracketed",
+        "swept, unstable: (i) to (iii) pass in 5/5 folds (+0.0190), (iv) and (v) not run, kept by the Lead's decision; note: optimum 0.15 at the x0.5 screening edge, not bracketed, solo piano truth only",
         "0.3",
         "anchor:P5-PARAMS.md#v3",
     ),
@@ -448,19 +448,19 @@ const P5_MIGRATION: [Migration; 102] = [
     ),
     keep_none(
         "LEVEL_ATTACK",
-        "swept, unstable: optimum 0.015 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "swept, unstable: (v) five L4 fields above the 3-field cap, kept by the Lead's decision; note: optimum 0.015 at the x0.5 screening edge, not bracketed, solo piano truth only",
         "0.03",
         "anchor:P5-PARAMS.md#l4",
     ),
     keep_none(
         "LEVEL_RELEASE",
-        "swept, unstable: optimum 0.075 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "swept, unstable: (v) five L4 fields above the 3-field cap, kept by the Lead's decision; note: optimum 0.075 at the x0.5 screening edge, not bracketed, solo piano truth only",
         "0.15",
         "anchor:P5-PARAMS.md#l4",
     ),
     keep_none(
         "LEVEL_AVERAGE",
-        "swept, unstable: optimum 2.5 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "swept, unstable: (v) five L4 fields above the 3-field cap, kept by the Lead's decision; note: optimum 2.5 at the x0.5 screening edge, not bracketed, solo piano truth only",
         "5.0",
         "anchor:P5-PARAMS.md#l4",
     ),

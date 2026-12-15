@@ -327,6 +327,34 @@ RESULT: PASS
 
 All 8 settings pass, with a wide margin: the mean is 0.52 to 0.64 of the base, the p99 0.15 to 0.45 and the worst frame 0.24 to 0.39. That is the cost of the tempo estimate and the beat clock that O6 removed. At 60 fps the p99 is 0.034 ms (steady) and 0.035 ms (empty) against the gate of 0.25 ms. The raw `run` files of every round are in `/Volumes/SSD2T2/tmp/viz-arch/p5d/rhythm/` (`aa-*.json`, `ab-*.json`, with their logs and `head-built`).
 
+**Every round, compact** (ratio NEW / BASE inside each pair, as `CPU mean / CPU p99 / wall p99 / wall max`; the verdict above is the median of the CPU columns, the wall columns are kept for the record and are not gated). From the raw `run` files, no re-run. **Deviation of the host:** the pre-registered condition was a quiet host; the real load average was 6.35 to 42.53 while the runs went. The pass of the A/A at 8 of 8 settings (above) is what calibrates the A/B run on this host, not the quiet host.
+
+A/A (`aa-b` / `aa-a`):
+
+| setting | round 1 | round 2 | round 3 | round 4 | round 5 |
+|---|---|---|---|---|---|
+| 44100hz_20fps_steady | 1.00/1.00/0.99/0.67 | 1.00/0.98/0.97/0.84 | 1.14/1.20/1.20/2.50 | 0.91/1.15/1.15/5.43 | 0.92/0.76/0.77/0.10 |
+| 44100hz_30fps_steady | 1.00/1.01/1.00/0.62 | 0.99/0.98/0.97/1.18 | 0.91/0.87/0.70/0.19 | 0.99/0.96/1.00/2.38 | 0.77/0.66/0.59/0.01 |
+| 44100hz_60fps_backlog | 1.00/1.01/1.01/0.87 | 0.99/0.99/0.99/1.47 | 0.97/1.01/0.97/0.67 | 0.90/0.99/0.82/0.09 | 0.79/0.93/0.85/0.02 |
+| 44100hz_60fps_empty | 1.00/0.99/0.99/0.83 | 0.99/0.99/0.98/0.03 | 1.24/1.34/1.18/0.28 | 0.78/0.66/0.69/0.82 | 0.71/0.59/0.58/0.02 |
+| 44100hz_60fps_steady | 1.00/1.00/1.00/21.09 | 0.99/0.97/0.97/0.86 | 0.78/0.75/0.98/4.47 | 1.05/1.02/1.00/0.91 | 1.00/0.97/0.76/0.13 |
+| 48000hz_20fps_steady | 1.01/0.99/1.00/1.23 | 0.99/0.99/0.97/0.94 | 0.79/0.99/0.28/5.92 | 1.07/1.17/1.46/95.64 | 0.74/0.57/0.54/0.98 |
+| 48000hz_30fps_steady | 1.01/1.00/1.02/0.47 | 0.94/0.96/0.94/0.37 | 0.84/0.84/0.83/0.15 | 1.04/1.00/1.03/1.67 | 1.05/1.23/1.26/0.68 |
+| 48000hz_60fps_steady | 1.01/1.01/1.01/1.53 | 1.00/1.00/1.00/1.00 | 0.82/0.62/0.57/0.03 | 1.06/1.03/1.06/2.64 | 0.97/0.95/0.94/1.18 |
+
+A/B (`head` / `base`):
+
+| setting | round 1 | round 2 | round 3 | round 4 | round 5 |
+|---|---|---|---|---|---|
+| 44100hz_20fps_steady | 0.52/0.22/0.25/0.22 | 0.53/0.22/0.24/0.49 | 0.55/0.24/0.28/1.28 | 0.52/0.23/0.25/0.55 | 0.55/0.22/0.23/0.35 |
+| 44100hz_30fps_steady | 0.55/0.19/0.21/0.96 | 0.56/0.18/0.18/0.48 | 0.56/0.20/0.24/1.18 | 0.55/0.18/0.20/0.31 | 0.55/0.18/0.18/0.40 |
+| 44100hz_60fps_backlog | 0.58/0.44/0.44/0.57 | 0.59/0.46/0.46/0.47 | 0.59/0.44/0.44/0.26 | 0.60/0.45/0.45/0.40 | 0.58/0.45/0.45/0.33 |
+| 44100hz_60fps_empty | 0.64/0.15/0.16/0.55 | 0.64/0.14/0.14/0.37 | 0.64/0.15/0.16/0.38 | 0.66/0.15/0.16/0.49 | 0.65/0.17/0.20/5.19 |
+| 44100hz_60fps_steady | 0.63/0.14/0.15/1.00 | 0.63/0.14/0.15/0.26 | 0.68/0.15/0.16/0.27 | 0.64/0.15/0.16/0.39 | 0.65/0.15/0.15/0.32 |
+| 48000hz_20fps_steady | 0.51/0.22/0.22/0.16 | 0.52/0.21/0.22/0.50 | 0.53/0.22/0.25/0.23 | 0.52/0.23/0.25/0.43 | 0.53/0.22/0.23/0.42 |
+| 48000hz_30fps_steady | 0.55/0.18/0.18/0.16 | 0.55/0.18/0.18/0.30 | 0.59/0.19/0.22/0.39 | 0.55/0.19/0.20/0.33 | 0.56/0.20/0.25/0.61 |
+| 48000hz_60fps_steady | 0.64/0.17/0.22/0.76 | 0.63/0.15/0.15/0.19 | 0.62/0.14/0.15/0.13 | 0.65/0.16/0.17/0.58 | 0.65/0.15/0.16/0.37 |
+
 ### History of the measurement (every run is kept)
 
 1. **R1: the lowest of each statistic over 6 interleaved runs** (`rhythm_bench min`). It took statistics of different runs
@@ -540,7 +568,7 @@ Phase 5d-0: Owner decision O6 (2026-12-14, the owner answered "那就去掉？" 
 
 **Zero difference of the production surface, field by field.** What production reads of the tracker is `kick`, `snare`, `hat` and `energy` (through `trusted_rhythm`: `bpm`, `beat` and `confidence` are replaced) and nothing else. `live_eval` at `5d-0a` (the tree before the deletion, with the digest changed to those four fields) against `5d-0` (the head), 10 tracks of `p5c-gates/live/tracks.txt` (dev), 8 settings (44.1 and 48 kHz, 20, 30 and 60 fps, a backlog pattern and an empty-frame pattern), run with `--events`:
 
-- `raw` (the tracker's `kick`, `snare`, `hat`, `energy` as bits after every frame), `masked` (all seven fields of the rhythm the scene is given), `music` (hits, notes, energy of every frame), `hits`, `notes`, `events` (impacts, cues and `decisions`, the SHA-256 of the five event counts of every frame) and `shape` (the SHA-256 of the envelopes and levels of every frame): **80 rows, 0 differ** (`live_eval compare`, `PASS`). `p5d-gates/live/o6-vs-5d0a.txt`.
+- `raw` (the tracker's `kick`, `snare`, `hat`, `energy` as bits after every frame), `masked` (all seven fields of the rhythm the scene is given), `music` (hits, notes, energy of every frame), `hits`, `notes`, `events` (impacts, cues and `decisions`, the SHA-256 of the five event counts of every frame) and `shape` (the SHA-256 of the envelopes and levels of every frame): **80 rows, 0 differ** (`live_eval compare`, `PASS`). `p5d-gates/live/compare-5d0a.txt`.
 - `5d-0a` against `5f85f39e8` (the 5c head, its own run `p5c-gates/live/head.json`, with the schema it had): `frames`, `masked`, `music`, `hits` and `notes` are equal in all 80 rows. Only `raw` differs, in all 80, because its digest held `bpm`, `beat` and `confidence` and now does not: that is the change of schema, and the four fields it keeps are those of the first item. The totals are 26,424 hits and 14,035 notes.
 - The `live_eval` equivalence check (the replay's raw rhythm is the tracker's own, frame by frame) runs inside every `run`.
 
@@ -586,14 +614,16 @@ Every candidate's measured numbers and the reason it was not taken are written b
 
 ### Results
 
-Run of `notes_protocol.py run` on the pre-registered commit `31b6c84a5` (the 25 SMD dev tracks, 136 cached `note_eval` runs, the data in `/Volumes/SSD2T2/tmp/viz-arch/p5d/work/result-run.json`). Chart F50 over the 25 tracks: incumbent 0.7935; the nested pipeline (both parameters at the screened edge) 0.8206.
+Run of `notes_protocol.py run` on the pre-registered commit `31b6c84a5` (the 25 SMD dev tracks, 68 cached `note_eval` runs (25 chart, 43 live; 136 files with the `.json.cfg` sidecars), the data in `/Volumes/SSD2T2/tmp/viz-arch/p5d/work/result-run.json`). Chart F50 over the 25 tracks: incumbent 0.7935; the nested pipeline (both parameters at the screened edge) 0.8206.
 
 | parameter | incumbent | chosen in the 5 folds | OOF gain (90 % CI), half-width | screened values: gain vs incumbent | label |
 |---|---|---|---|---|---|
 | `CHART_NOTE_MIN` | 0.3 | 0.15 in 5/5 | +0.0190 (+0.0150, +0.0230), 0.0040 | 0.15 +0.0190; 0.22 +0.0169; 0.45 -0.0626; 0.6 -0.1537 | `none (swept, unstable: optimum 0.15 at the x0.5 screening edge in 5/5 folds, not bracketed)` |
 | `NOTE_GAP` | 0.1 | 0.05 in 5/5 | +0.0082 (+0.0025, +0.0146), 0.0061 | 0.05 +0.0082; 0.075 +0.0060; 0.15 -0.0432; 0.2 -0.0953 | `none (underpowered)` |
 
-Both had a response (25 of 25 tracks change). `NOTE_GAP` is `underpowered` first, by the order of design 5.1.7: the 90 % half-width 0.0061 is above delta 0.005, although 5 of 5 folds chose 0.05 and the lower bound is above 0.002. The live guard of `NOTE_GAP` (live F50 at 44.1 kHz and 60 fps, the fold's `NOTE_GAP` against 0.1) is +0.0001 (90 % CI -0.000003, +0.00016): it does not constrain. `CHART_NOTE_MIN` passes (i) to (iii) of `D (fit)`, but **every screened optimum sits on the lowest screened value (x0.5)**: the grid did not bracket an optimum, so a fit is not shown, only that a lower threshold is better down to 0.15. It is labelled `swept, unstable` with that cause, and the gain is not hidden: +0.019 of chart F50.
+Both had a response (25 of 25 tracks change; a proxy count of the tracks whose F or number of notes moves, not a counter inside the branch, so a branch counter is needed before any `D` is claimed). `NOTE_GAP` is `underpowered` first, by the order of design 5.1.7: the 90 % half-width 0.0061 is above delta 0.005, although 5 of 5 folds chose 0.05 and the lower bound is above 0.002. The live guard of `NOTE_GAP` (live F50 at 44.1 kHz and 60 fps, the fold's `NOTE_GAP` against 0.1) is +0.0001 (90 % CI -0.000003, +0.00016): it does not constrain.
+
+**Three layers for `CHART_NOTE_MIN`.** (1) The script's own output is `D (fit) pending gates (iv) and (v)`: 5 of 5 folds chose 0.15, the lower 90 % bound of the OOF gain is 0.0150 (above 0.002) and the half-width 0.0040 is at most delta, so (i) to (iii) pass. (2) Gates (iv) (`plan_eval compare`, `same_beat_presence`) and (v) (perf) were not run: the Lead decided to keep the production value (option C) before they were due. (3) After the decision, two remarks that are not conditions of the pre-registration: the optimum 0.15 is on the lowest screened value (x0.5), so it is not bracketed; and the truth is solo piano only. The cell in `PARAMS.md` and `tests/ledger.rs` says it in the same words. The gain is not hidden: +0.019 of chart F50.
 
 **Decision of the Lead (5d, option C).** No value changes. Lifting condition: a new pre-registration with a grid that reaches below x0.5 (x0.25), the same folds, and an owner hand test of the note density on non-piano music (SMD is solo piano only; the notes of `emoji-tunnel` and `bellamy` and the Phase 4c rule `notes -> hits` for drumless music show it). Until then `CHART_NOTE_MIN` stays 0.3 and `NOTE_GAP` 0.1, the player is unchanged, and `plan_eval compare --strict` of 5d against the 5a base is zero diff.
 
@@ -629,7 +659,17 @@ Phase 5d, L4 (design 5.4): the live notes, `NOTE_RISE` (`scene/signals.rs`, 0.35
 
 ### Results
 
-Base: the incumbent with `NOTE_GAP` 0.1 (V3 changed nothing). Live F50 over the 25 tracks, incumbent -> the nested pipeline with all five fields at the screened edge: 44.1 kHz 20/30/60 fps 0.1809/0.2104/0.2264 -> 0.2916/0.3598/0.4173; 48 kHz 20/30/60 fps 0.1897/0.2220/0.2384 -> 0.3044/0.3771/0.4357. No setting falls (the guard of 0.005 holds everywhere). Every fold chose the same five values.
+**Base of the run (correction).** The pre-registered chain V3 -> L4 ran as written: in each fold k, and in the all-dev run, the base of L4 is the incumbent with the `NOTE_GAP` that V3 chose, which is **0.05** in 5 of 5 folds and in the all-dev run (`result-run.json`, `L4.bases`, `L4.final_base`). So every single-parameter gain and 90 % CI in the table is conditional on `NOTE_GAP` = 0.05, not on the production 0.1. V3 then left `NOTE_GAP` at 0.1 (`underpowered`), so the production value is still 0.1 and no gain below is claimed at 0.1.
+
+Live F50 over the 25 tracks, 44.1 kHz at 20/30/60 fps and 48 kHz at 20/30/60 fps:
+
+| tree | 44.1 kHz 20 / 30 / 60 | 48 kHz 20 / 30 / 60 |
+|---|---|---|
+| production (`NOTE_GAP` 0.1, all six fields at their values) | 0.1809 / 0.2104 / 0.2264 | 0.1897 / 0.2220 / 0.2384 |
+| L4 base (`NOTE_GAP` 0.05 only) | 0.1811 / 0.2109 / 0.2265 | 0.1900 / 0.2224 / 0.2385 |
+| the nested pipeline: `NOTE_GAP` 0.05 and the five L4 fields at the screened edge | 0.2916 / 0.3598 / 0.4173 | 0.3044 / 0.3771 / 0.4357 |
+
+At 44.1 kHz and 60 fps that is 0.226448 (production), 0.226514 (`NOTE_GAP` alone), 0.417299 (all six). The step 0.2264 to 0.4173 is therefore the joint change of six fields (the five L4 fields and `NOTE_GAP`) against the production, nearly all of it from the five L4 fields. No setting falls (the guard of 0.005 holds everywhere). Every fold chose the same five values. The "worst other setting" column is also against the `NOTE_GAP` 0.05 base.
 
 | parameter | incumbent | chosen in the 5 folds | OOF gain at 44.1 kHz, 60 fps (90 % CI), half-width | worst other setting | screened values: gain vs incumbent | label |
 |---|---|---|---|---|---|---|
@@ -639,6 +679,12 @@ Base: the incumbent with `NOTE_GAP` 0.1 (V3 changed nothing). Live F50 over the 
 | `LEVEL_RELEASE` | 0.15 | 0.075 in 5/5 | +0.0431 (+0.0369, +0.0488), 0.0059 | +0.0372 | 0.075 +0.0431; 0.11 +0.0213; 0.22 -0.0231; 0.3 -0.0428 | swept, unstable |
 | `LEVEL_AVERAGE` | 5.0 | 2.5 in 5/5 | +0.0090 (+0.0047, +0.0140), 0.0047 | +0.0093 | 2.5 +0.0090; 3.8 +0.0057; 7.5 -0.0059; 10.0 -0.0063 | swept, unstable |
 
-Each had a response (25 of 25 tracks) and passed (i) to (iii) of `D (fit)` one by one. They are all `none (swept, unstable: ...)`, the exact cells are in `PARAMS.md`, for two causes that hold for all five and that the protocol could not settle: (1) **the optimum of each is on the lowest screened value (x0.5), no value is bracketed**; (2) **taking them together changes five fields, above the cap of three fields of the pre-registration (v)**, and taking only three of them has no pre-registered rule. Another limit that is not a label reason but is a reason for a hand test: the truth is 25 solo piano tracks (about 1286 onsets each; the incumbent tells about 235 notes per track, the lower values tell many more), with no truth for a flicker of the visuals on rock, pop or electronic music, and the live notes change the density of `notes` and `hits` in the 11 scenes (the Phase 4c rule `notes -> hits` for drumless music).
+**Three layers, kept apart.**
+
+1. *The script's own output* (`result-run.json`, `judge`): all five L4 fields, and `CHART_NOTE_MIN` of `#v3`, come out as `D (fit) pending gates (iv) and (v)`: the same value in 5 of 5 folds, the lower 90 % bound of the OOF gain above 0.002 (`CHART_NOTE_MIN` 0.0150, `NOTE_RISE` 0.0333, `NOTE_SLOW` 0.0167, `LEVEL_ATTACK` 0.0337, `LEVEL_RELEASE` 0.0369, `LEVEL_AVERAGE` 0.0047) and the half-width at most delta. The protocol did not call any of them unstable.
+2. *A deviation from the pre-registration (L4).* The pre-registration says at most three fields change. `notes_protocol.py` merged the winners of its two grids and so produced a candidate of five fields (six with `NOTE_GAP`). That candidate is out of the cap (v), and it is an exploratory result, not a pre-registered one. Next time the pre-registration must either cap the pool at three fields or say how the acceptance trims it.
+3. *The Lead's decision after the run (option C): keep the production values.* For the five L4 fields the stated reason is (v): five fields above the cap of three. Two remarks come after it and are not conditions of the pre-registration: the optimum of each is on the lowest screened value (x0.5), so no value is bracketed; and the truth is 25 solo piano tracks (about 1286 onsets each; the incumbent tells about 235 notes per track, the lower values tell many more), with no truth for a flicker of the visuals on rock, pop or electronic music, while the live notes change the density of `notes` and `hits` in the 11 scenes (the Phase 4c rule `notes -> hits` for drumless music).
+
+The exact cells are in `PARAMS.md` and `tests/ledger.rs`, in the same words. *Response count:* "25 of 25 tracks change" is a count of tracks whose F or number of notes moves, a proxy, not a counter inside the branch. Before any `D` is claimed, a branch counter must be added.
 
 **Decision of the Lead (5d, option C).** No value changes; the numbers above are the complete record, none of the gains is hidden. Lifting condition: a new pre-registration that extends the grid below x0.5 (x0.25) and picks at most three fields, with the owner's hand test of the note and hit density on non-piano music (design 3.5, with the Phase 4d hand test). `LEVEL_*` are `scene/audio.rs` constants that also feed the other live levels; their effect on `live_eval` digests would be visible in every scene.

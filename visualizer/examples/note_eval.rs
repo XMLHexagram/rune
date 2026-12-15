@@ -258,9 +258,13 @@ fn parse_settings(text: Option<&str>) -> Result<Vec<Setting>> {
             let (rate, fps) = part
                 .split_once(':')
                 .with_context(|| format!("{part}: RATE:FPS"))?;
+            let (rate, fps): (u32, u32) = (rate.parse()?, fps.parse()?);
+            if rate == 0 || fps == 0 || fps > rate {
+                bail!("{part}: RATE and FPS must be above 0 and FPS at most RATE");
+            }
             Ok(Setting {
-                rate: rate.parse()?,
-                fps: fps.parse()?,
+                rate,
+                fps,
                 pattern: Pattern::Steady,
             })
         })
@@ -388,6 +392,18 @@ mod tests {
     use std::f64::consts::TAU;
 
     use super::*;
+
+    #[test]
+    fn settings_are_checked_and_a_zero_or_a_step_of_zero_is_refused() {
+        let ok = parse_settings(Some("44100:60,48000:20")).unwrap();
+        assert_eq!(
+            (ok[0].rate, ok[0].fps, ok[1].rate, ok[1].fps),
+            (44100, 60, 48000, 20)
+        );
+        for bad in ["44100:0", "0:60", "44100:44101", "44100", "x:1"] {
+            assert!(parse_settings(Some(bad)).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_chord_is_one_onset_and_the_score_counts_them() {
