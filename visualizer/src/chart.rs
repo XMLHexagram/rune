@@ -1821,7 +1821,7 @@ impl Analysis {
 }
 
 /// A player and a render loop made up, to replay the song clock: the player reports its position
-/// every 100 ms (`PROGRESS_INTERVAL`, each report arriving up to `jitter` seconds off), the loop
+/// every 100 ms (`PROGRESS_INTERVAL`, each report arriving up to `jitter` seconds early or late), the loop
 /// ticks the clock `fps` times a second, and the music is paused, seeked and resumed as the test
 /// says. Time is a number of seconds from a start; nothing here waits.
 #[cfg(test)]
@@ -1859,6 +1859,8 @@ pub(crate) mod clock_replay {
         pub frames: Vec<Frame>,
         /// When the report that carried the last seek arrived.
         pub seek_arrival: f64,
+        /// How late each report came (negative: early), every one sent, seeks included.
+        pub lateness: Vec<f64>,
     }
 
     impl Player {
@@ -1882,6 +1884,7 @@ pub(crate) mod clock_replay {
                 in_flight: vec![],
                 frames: vec![],
                 seek_arrival: 0.0,
+                lateness: vec![],
             }
         }
 
@@ -1901,8 +1904,11 @@ pub(crate) mod clock_replay {
         fn send(&mut self, upto: f64) {
             while self.playback.playing && self.k as f64 / 10.0 <= upto {
                 let sent = self.k as f64 / 10.0;
-                let arrival = sent + self.noise() * self.jitter;
-                self.in_flight.push((arrival.max(sent), sent + self.offset));
+                let late = self.noise() * self.jitter;
+                self.lateness.push(late);
+                // Only the very first report cannot come before the start of the replay.
+                self.in_flight
+                    .push(((sent + late).max(0.0), sent + self.offset));
                 self.k += 1;
             }
         }
@@ -1953,9 +1959,12 @@ pub(crate) mod clock_replay {
             self.offset = to - self.t;
             if self.playback.playing {
                 let sent = self.k as f64 / 10.0;
-                let arrival = sent + self.noise() * self.jitter;
-                self.in_flight.push((arrival.max(sent), sent + self.offset));
-                self.seek_arrival = arrival.max(sent);
+                let late = self.noise() * self.jitter;
+                self.lateness.push(late);
+                // A report cannot arrive before the frame that is already drawn.
+                let arrival = (sent + late).max(self.t + 1e-9);
+                self.in_flight.push((arrival, sent + self.offset));
+                self.seek_arrival = arrival;
                 self.k += 1;
             } else {
                 // A seek while paused is reported at once (`set_playback`).
@@ -1992,6 +2001,49 @@ pub(crate) mod clock_replay {
             self.k = (self.t * 10.0).ceil() as u64;
             self.tick()
         }
+    }
+
+    /// The clock as it was before Wave A A2b-3: 0.1 of the gap a frame whatever the frame rate,
+    /// and a tick after a pause is smoothed if it is near enough and soon enough.
+    pub fn old_clock(prev: Option<(f64, f64)>, frame: &Frame) -> f64 {
+        let reported = frame.position
+            + if frame.playing {
+                frame.t - frame.at
+            } else {
+                0.0
+            };
+        match prev {
+            Some((shown, last))
+                if frame.playing
+                    && frame.t - last <= SEEK_THRESHOLD
+                    && (reported - shown).abs() <= SEEK_THRESHOLD =>
+            {
+                let ahead = shown + (frame.t - last);
+                ahead + (reported - ahead) * CLOCK_PULL
+            }
+            _ => reported,
+        }
+    }
+
+    /// What the old clock shows on each of `frames` (the same reports the new one was given).
+    pub fn old_series(frames: &[Frame]) -> Vec<f64> {
+        let mut prev = None;
+        frames
+            .iter()
+            .map(|f| {
+                let shown = old_clock(prev, f);
+                prev = Some((shown, f.t));
+                shown
+            })
+            .collect()
+    }
+
+    /// What the smooth-pull branch of `SongClock::tick` gives on `frame`, after `prev` was shown:
+    /// the clock's own pace, then the share of the gap that the frame's time closes.
+    pub fn smooth_pull(prev: &Frame, frame: &Frame) -> f64 {
+        let step = frame.t - prev.t;
+        let ahead = prev.shown + step;
+        ahead + (frame.reported - ahead) * (1.0 - (1.0 - CLOCK_PULL).powf(60.0 * step))
     }
 }
 
@@ -4034,27 +4086,7 @@ mod tests {
         );
     }
 
-    /// The clock as it was before Wave A A2b-3: 0.1 of the gap a frame whatever the frame rate, and
-    /// a tick after a pause is smoothed if it is near enough and soon enough.
-    fn old_clock(prev: Option<(f64, f64)>, frame: &clock_replay::Frame) -> f64 {
-        let reported = frame.position
-            + if frame.playing {
-                frame.t - frame.at
-            } else {
-                0.0
-            };
-        match prev {
-            Some((shown, last))
-                if frame.playing
-                    && frame.t - last <= SEEK_THRESHOLD
-                    && (reported - shown).abs() <= SEEK_THRESHOLD =>
-            {
-                let ahead = shown + (frame.t - last);
-                ahead + (reported - ahead) * CLOCK_PULL
-            }
-            _ => reported,
-        }
-    }
+    use clock_replay::old_clock;
 
     const FRAME_RATES: [f64; 4] = [20.0, 30.0, 60.0, 120.0];
 
@@ -4090,65 +4122,91 @@ mod tests {
         }
     }
 
+    /// The frames outside `[0, HIT_MAX_FRAME]` of a shown-time series: a step back or one over
+    /// the bound, the frames on which a hit or a counter would refuse the step.
+    pub(super) fn rejected_steps(frames: &[clock_replay::Frame], shown: &[f64]) -> Vec<usize> {
+        use crate::scene::signals::HIT_MAX_FRAME;
+        (1..frames.len())
+            .filter(|&i| !(0.0..=HIT_MAX_FRAME).contains(&(shown[i] - shown[i - 1])))
+            .collect()
+    }
+
+    /// The replay of the two clock tests: reports 100 ms apart, each up to 10 ms late or early
+    /// (really both ways), a +5 s seek and then a -2 s one.
+    fn two_seeks(fps: f64) -> (clock_replay::Player, [usize; 2]) {
+        let mut p = clock_replay::Player::new(fps, 0.01);
+        p.play(3.0);
+        p.seek(p.t + 10.0 + 5.0);
+        let first = p.seek_arrival;
+        p.play(2.0);
+        // The music was at t + 15; now it is at t + 13: two seconds back.
+        p.seek(p.t + 13.0);
+        let second = p.seek_arrival;
+        p.play(2.0);
+        let seeks = [first, second].map(|a| p.frames.iter().position(|f| f.t >= a).unwrap());
+        (p, seeks)
+    }
+
     /// Reports 100 ms apart, each up to 10 ms late or early, a +5 s seek and a -2 s one, at four
-    /// frame rates: no frame jumps without a seek, a seek shows in the first frame after the report
-    /// that carries it, and only the two seek frames are outside `HIT_MAX_FRAME`.
+    /// frame rates: the clock takes the smooth-pull branch on every frame but the two that carry
+    /// a seek (and the first), so there is no false snap; a seek shows in the first frame after the
+    /// report that carries it; and only the two seek frames are outside `HIT_MAX_FRAME`.
     #[test]
     fn the_song_clock_makes_no_false_snap_and_finds_a_real_seek_in_one_frame() {
-        use crate::scene::signals::HIT_MAX_FRAME;
         for fps in FRAME_RATES {
-            let mut p = clock_replay::Player::new(fps, 0.01);
-            p.play(3.0);
-            p.seek(p.t + 10.0 + 5.0);
-            let first = p.seek_arrival;
-            p.play(2.0);
-            p.seek(p.t + 10.0 + 5.0 - 2.0 - 5.0);
-            let second = p.seek_arrival;
-            p.play(2.0);
-            let jumped: Vec<usize> = (1..p.frames.len())
-                .filter(|&i| {
-                    let step = p.frames[i].shown - p.frames[i - 1].shown;
-                    let wall = p.frames[i].t - p.frames[i - 1].t;
-                    (step - wall).abs() > 0.02
-                })
-                .collect();
-            let want: Vec<usize> = [first, second]
-                .iter()
-                .map(|a| p.frames.iter().position(|f| f.t >= *a).unwrap())
-                .collect();
-            assert_eq!(jumped, want, "{fps} fps");
-            for &i in &want {
-                let f = &p.frames[i];
-                assert!((f.shown - f.reported).abs() < 1e-9, "{fps} fps: {f:?}");
+            let (p, want) = two_seeks(fps);
+            // The jitter really goes both ways, and by more than a frame at 120 fps in places.
+            assert!(p.lateness.iter().any(|&l| l < -0.005), "{fps} fps: early");
+            assert!(p.lateness.iter().any(|&l| l > 0.005), "{fps} fps: late");
+            assert!(p.lateness.iter().all(|l| l.abs() <= 0.01 + 1e-12));
+            let mut smooth = 0;
+            let mut snapped = vec![];
+            for i in 1..p.frames.len() {
+                let (prev, f) = (&p.frames[i - 1], &p.frames[i]);
+                let pull = clock_replay::smooth_pull(prev, f);
+                // 1e-9: the clock reads time in whole nanoseconds, the replay in f64 seconds.
+                if (f.shown - pull).abs() < 1e-9 {
+                    smooth += 1;
+                } else {
+                    assert!((f.shown - f.reported).abs() < 1e-9, "{fps} fps: {f:?}");
+                    snapped.push(i);
+                }
             }
+            assert_eq!(snapped, want, "{fps} fps: the frames that did not follow");
+            assert_eq!(smooth, p.frames.len() - 1 - want.len(), "{fps} fps");
+            // The seek frames really jump: +5 s and -2 s.
+            let jump = |i: usize| p.frames[i].shown - p.frames[i - 1].shown;
+            assert!(jump(want[0]) > 4.9 && jump(want[1]) < -1.9, "{fps} fps");
             // The frames outside [0, HIT_MAX_FRAME] are the seek frames, the same set as before.
-            let outside: Vec<usize> = (1..p.frames.len())
-                .filter(|&i| {
-                    !(0.0..=HIT_MAX_FRAME).contains(&(p.frames[i].shown - p.frames[i - 1].shown))
-                })
-                .collect();
-            assert_eq!(outside, want, "{fps} fps");
+            let new: Vec<f64> = p.frames.iter().map(|f| f.shown).collect();
+            let old = clock_replay::old_series(&p.frames);
+            assert_eq!(rejected_steps(&p.frames, &new), want, "{fps} fps");
+            assert_eq!(
+                rejected_steps(&p.frames, &old),
+                rejected_steps(&p.frames, &new),
+                "{fps} fps: the old clock's set"
+            );
         }
     }
 
-    /// At 60 frames a second the clock is the old one: 0.1 of the gap a frame is `1 - 0.9^1`, so
-    /// over reports with jitter and two seeks the two differ by rounding only.
+    /// At 60 frames a second the clock is the old one: 0.1 of the gap a frame is `1 - 0.9^1`, and
+    /// `1 - 0.9` is `0.1` to 2 ULP (not exactly), so over reports with jitter both ways and two
+    /// seeks (+5 s, -2 s) the two differ by that and by the clock's whole nanoseconds, under 1e-9.
     #[test]
     fn the_song_clock_at_60_fps_is_the_old_clock() {
-        let mut p = clock_replay::Player::new(60.0, 0.01);
-        p.play(3.0);
-        p.seek(p.t + 10.0 + 5.0);
-        p.play(2.0);
-        p.seek(p.t + 10.0 + 5.0 - 2.0 - 5.0);
-        p.play(3.0);
-        let mut prev = None;
-        let mut worst = 0.0f64;
-        for f in &p.frames {
-            let old = old_clock(prev, f);
-            worst = worst.max((old - f.shown).abs());
-            prev = Some((old, f.t));
-        }
+        let (p, _) = two_seeks(60.0);
+        let old = clock_replay::old_series(&p.frames);
+        let worst = p
+            .frames
+            .iter()
+            .zip(&old)
+            .map(|(f, old)| (old - f.shown).abs())
+            .fold(0.0f64, f64::max);
         assert!(worst < 1e-9, "{worst}");
+        // The weights, exactly: 1 - 0.9 is within 2 ULP of 0.1.
+        let ulp = 0.1f64.next_up() - 0.1;
+        assert!(((1.0 - (1.0 - CLOCK_PULL)) - CLOCK_PULL).abs() <= 2.0 * ulp);
+        assert!(((1.0 - (1.0 - CLOCK_PULL).powf(1.0)) - CLOCK_PULL).abs() <= 2.0 * ulp);
     }
 
     /// The first frame after a pause shows where the music is, whatever the clock showed last,

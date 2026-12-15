@@ -57,6 +57,7 @@ fn start() -> (Visualizer, Feeder, Arc<Mutex<Vec<FrameSnapshot>>>) {
         consumer: tap.take_consumer().expect("PCM consumer"),
         channels: tap.channels(),
         sample_rate: tap.sample_rate(),
+        track_starts: Box::new(|_, starts| starts.clear()),
         on_consumer_abandoned: Box::new(on_consumer_abandoned),
     };
     let snapshots = Arc::new(Mutex::new(Vec::new()));

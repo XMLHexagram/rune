@@ -1226,41 +1226,74 @@ mod tests {
         assert_eq!(step(3600.0), MAX_WALL_DT);
     }
 
+    /// What an `EventCounter` at 220 bpm does with a shown-time series: the frames on which it
+    /// counted (with how many) and the frames on which it refused a jump (a seek).
+    fn counted_and_ignored(shown: &[f64]) -> (Vec<(usize, u32)>, Vec<usize>) {
+        let mut counter = EventCounter::default();
+        let mut before = None;
+        let (mut counted, mut ignored) = (vec![], vec![]);
+        for (i, &time) in shown.iter().enumerate() {
+            let beat = time * 220.0 / 60.0;
+            let (n, _, _) = counter.tick(beat, 0.0, 0.0);
+            if let Some(before) = before {
+                let crossed = f64::floor(beat) - f64::floor(before);
+                if (1.0..=EventCounter::MAX_JUMP).contains(&crossed) {
+                    assert_eq!(f64::from(n), crossed, "frame {i}");
+                    counted.push((i, n));
+                } else {
+                    assert_eq!(n, 0);
+                    if crossed != 0.0 {
+                        ignored.push(i);
+                    }
+                }
+            }
+            before = Some(beat);
+        }
+        (counted, ignored)
+    }
+
     /// The song clock gives the counter whole crossings, a frame at a time, at any frame rate: at
     /// 220 bpm no frame of normal play crosses more than `MAX_JUMP` beats, none is swallowed, and
-    /// only the two seeks (+5 s, -2 s) count nothing. The set of frames the counter ignores is the
-    /// seek frames, as with the clock that pulled a share a frame (`HIT_MAX_FRAME` the same, in
-    /// `chart.rs`).
+    /// only the two seeks (+5 s, -2 s) count nothing. On the same reports, the old clock (a share
+    /// of the gap a frame) and the new one refuse the same frames (as `HIT_MAX_FRAME` does in
+    /// `chart.rs`) and count the same beats, a beat on the edge of a frame at most a frame apart.
     #[test]
     fn the_song_clock_never_makes_the_counter_swallow_a_beat_but_at_a_seek() {
-        use crate::chart::clock_replay::Player;
+        use crate::chart::clock_replay::{Player, old_series};
         for fps in [20.0, 30.0, 60.0, 120.0] {
             let mut p = Player::new(fps, 0.01);
             p.play(3.0);
             p.seek(p.t + 10.0 + 5.0);
+            let first = p.seek_arrival;
             p.play(2.0);
-            p.seek(p.t + 10.0 + 5.0 - 2.0 - 5.0);
+            // The music was at t + 15; now it is at t + 13: two seconds back.
+            p.seek(p.t + 13.0);
+            let second = p.seek_arrival;
             p.play(2.0);
-            let mut counter = EventCounter::default();
-            let mut before = None;
-            let mut ignored = vec![];
-            for (i, f) in p.frames.iter().enumerate() {
-                let beat = f.shown * 220.0 / 60.0;
-                let (n, _, _) = counter.tick(beat, 0.0, 0.0);
-                if let Some(before) = before {
-                    let crossed = f64::floor(beat) - f64::floor(before);
-                    if (1.0..=EventCounter::MAX_JUMP).contains(&crossed) {
-                        assert_eq!(f64::from(n), crossed, "{fps} fps, frame {i}");
-                    } else {
-                        assert_eq!(n, 0);
-                        if crossed != 0.0 {
-                            ignored.push(i);
-                        }
-                    }
-                }
-                before = Some(beat);
+            let seeks: Vec<usize> = [first, second]
+                .iter()
+                .map(|a| p.frames.iter().position(|f| f.t >= *a).unwrap())
+                .collect();
+            let new: Vec<f64> = p.frames.iter().map(|f| f.shown).collect();
+            let (counted, ignored) = counted_and_ignored(&new);
+            assert_eq!(ignored, seeks, "{fps} fps");
+            let (old_counted, old_ignored) = counted_and_ignored(&old_series(&p.frames));
+            assert_eq!(old_ignored, ignored, "{fps} fps: the old clock's refusals");
+            // A beat that falls between two shown times, a hair of a frame apart in the two
+            // clocks (the old one pulls a share a frame, the new one a share a second), can be
+            // counted a frame earlier or later; never lost, never twice.
+            assert_eq!(
+                old_counted.len(),
+                counted.len(),
+                "{fps} fps: the beats counted"
+            );
+            for (old, new) in old_counted.iter().zip(&counted) {
+                assert_eq!(old.1, new.1, "{fps} fps");
+                assert!(
+                    old.0.abs_diff(new.0) <= 1,
+                    "{fps} fps: {old:?} against {new:?}"
+                );
             }
-            assert_eq!(ignored.len(), 2, "{fps} fps: {ignored:?}");
         }
     }
 

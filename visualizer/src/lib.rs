@@ -155,6 +155,9 @@ const PAUSED_POLL: Duration = Duration::from_millis(50);
 /// How far the paused song's place must move to count as sought.
 const SOUGHT: Duration = Duration::from_millis(10);
 
+/// See [`PcmInput::track_starts`].
+pub type TrackStarts = Box<dyn Fn(usize, &mut Vec<(usize, u64)>) + Send + Sync>;
+
 /// The audio the visualizer listens to.
 pub struct PcmInput {
     /// Interleaved samples, `-1..1`.
@@ -163,6 +166,12 @@ pub struct PcmInput {
     pub channels: Arc<AtomicU32>,
     /// Sample rate of the samples (0 while unknown).
     pub sample_rate: Arc<AtomicU32>,
+    /// Where each track starts in the ring, which only the producer knows: called with the number
+    /// of samples the consumer has just taken, it fills the list with `(index of the first
+    /// sample, track)` for each track that starts among them. So the tail of one track is never
+    /// taken for the head of the next. `Box::new(|_, starts| starts.clear())` for a ring with no
+    /// tracks in it.
+    pub track_starts: TrackStarts,
     /// Callback to get a new consumer when the old one is abandoned.
     pub on_consumer_abandoned: Box<dyn Fn() -> Option<Consumer<f32>> + Send + Sync>,
 }
@@ -1313,8 +1322,9 @@ fn run(
     // so a paused worker redraws when the window or tier changes under it.
     let mut drawn_viewport: Option<(u32, u32, u32, u8)> = None;
     let mut tracker = BeatTracker::new(sample_rate);
-    // The song the tracker has heard (`Playback::generation`): a new one starts it over.
-    let mut tracker_song = lock(&shared.playback).generation;
+    // The track the tracker has heard (`PcmMarks`): the first sample of a new one starts it over.
+    let mut tracker_source = 0u64;
+    let mut source_starts: Vec<(usize, u64)> = Vec::new();
     // When the render thread last read the time of day, and what it read (see LOCAL_TIME_EVERY).
     let mut local_time: Option<(Instant, Option<f32>)> = None;
     let mut feed_spectrum_active = false;
@@ -1390,12 +1400,8 @@ fn run(
         } else {
             drain(&mut input.consumer, &mut pcm);
         }
+        (input.track_starts)(pcm.len(), &mut source_starts);
 
-        let song = lock(&shared.playback).generation;
-        if song != tracker_song {
-            tracker_song = song;
-            tracker.restart();
-        }
         let sample_rate = input.sample_rate.load(Ordering::Relaxed);
         match sample_rate {
             0 => {}
@@ -1405,7 +1411,13 @@ fn run(
             }
             _ => {}
         }
-        tracker.push(&pcm, channels);
+        push_by_track(
+            &mut tracker,
+            &mut tracker_source,
+            &pcm,
+            channels,
+            &source_starts,
+        );
         keep_recent(&mut pcm, channels, sample_rate);
         match lock(&shared.feed_spectrum).clone() {
             Some(spectrum) => {
@@ -1945,6 +1957,32 @@ fn drain(consumer: &mut Consumer<f32>, pcm: &mut Vec<f32>) {
         pcm.extend_from_slice(second);
         chunk.commit_all();
     }
+}
+
+/// Feed `pcm` to the tracker, track by track. `starts` says where each track begins in `pcm`
+/// (`PcmMarks::consume`): the samples before the first start go to the track the tracker has
+/// heard (`heard`), and the tracker starts over just before the first sample of a track it has
+/// not heard, so the tail of the old track never reaches the new one and the head of the new
+/// one is heard whole.
+fn push_by_track(
+    tracker: &mut BeatTracker,
+    heard: &mut u64,
+    pcm: &[f32],
+    channels: usize,
+    starts: &[(usize, u64)],
+) {
+    let mut at = 0;
+    for &(start, source) in starts {
+        // A start in the middle of a frame is not one; marks come at frame edges.
+        let start = start.min(pcm.len()).max(at);
+        tracker.push(&pcm[at..start], channels);
+        at = start;
+        if source != *heard {
+            *heard = source;
+            tracker.restart();
+        }
+    }
+    tracker.push(&pcm[at..], channels);
 }
 
 /// Keep at most the last quarter second of `pcm`.
@@ -2683,6 +2721,165 @@ mod tests {
             );
 
             let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// A change of track in the PCM ring: the tail of the old one and the head of the new one can
+/// be in it at once, and the tracker must hear the new track from its first sample as a tracker
+/// made for it would, bit for bit.
+#[cfg(test)]
+mod track_change {
+    use super::*;
+    use playback::pcm_tap::PcmTap;
+    use rodio::buffer::SamplesBuffer;
+    use std::num::NonZero;
+
+    const RATE: u32 = 44_100;
+    const CHANNELS: usize = 2;
+
+    /// Interleaved stereo with a click every half second over low noise, `frames` long.
+    fn music(frames: usize, seed: u32, level: f32) -> Vec<f32> {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(frames * CHANNELS);
+        for frame in 0..frames {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0;
+            let into_beat = frame % (RATE as usize / 2);
+            let click = if into_beat < 2_000 {
+                (1.0 - into_beat as f32 / 2_000.0) * (into_beat as f32 * 0.05).sin()
+            } else {
+                0.0
+            };
+            let sample = (noise * 0.05 + click) * level;
+            out.extend([sample, sample * 0.9]);
+        }
+        out
+    }
+
+    fn source(samples: &[f32]) -> SamplesBuffer {
+        SamplesBuffer::new(
+            NonZero::new(CHANNELS as u16).unwrap(),
+            NonZero::new(RATE).unwrap(),
+            samples.to_vec(),
+        )
+    }
+
+    fn snapshot(tracker: &BeatTracker) -> [u64; 4] {
+        let r = tracker.rhythm();
+        [r.kick, r.snare, r.hat, r.energy].map(f64::to_bits)
+    }
+
+    /// What the render loop does with the ring each frame (`run`), in the same order.
+    struct Listener {
+        consumer: Consumer<f32>,
+        starts: TrackStarts,
+        tracker: BeatTracker,
+        heard: u64,
+        pcm: Vec<f32>,
+        marks: Vec<(usize, u64)>,
+        /// Whether the marks are used (the old behaviour is a test of the test).
+        by_track: bool,
+    }
+
+    impl Listener {
+        fn new(tap: &Arc<PcmTap>, by_track: bool) -> Self {
+            let marks = tap.marks();
+            Self {
+                consumer: tap.take_consumer().unwrap(),
+                starts: Box::new(move |count, starts| marks.consume(count, starts)),
+                tracker: BeatTracker::new(RATE),
+                heard: 0,
+                pcm: Vec::new(),
+                marks: Vec::new(),
+                by_track,
+            }
+        }
+
+        fn frame(&mut self) {
+            drain(&mut self.consumer, &mut self.pcm);
+            (self.starts)(self.pcm.len(), &mut self.marks);
+            if !self.by_track {
+                self.marks.clear();
+            }
+            push_by_track(
+                &mut self.tracker,
+                &mut self.heard,
+                &self.pcm,
+                CHANNELS,
+                &self.marks,
+            );
+        }
+    }
+
+    fn fresh(b: &[f32]) -> [u64; 4] {
+        let mut tracker = BeatTracker::new(RATE);
+        tracker.push(b, CHANNELS);
+        snapshot(&tracker)
+    }
+
+    /// The tail of A and the head of B are in the ring when the loop drains it once.
+    #[test]
+    fn the_tail_of_one_track_and_the_head_of_the_next_in_one_drain_are_told_apart() {
+        // A ends in the middle of a hop and of a batch of the tap; B is quieter.
+        let a = music(RATE as usize / 2 + 123, 1, 1.0);
+        let b = music(RATE as usize * 6 / 10 + 77, 2, 0.1);
+        let expect = fresh(&b);
+        let run = |by_track: bool| {
+            let tap = PcmTap::new();
+            tap.set_enabled(true);
+            let mut listener = Listener::new(&tap, by_track);
+            tap.wrap(source(&a)).for_each(drop);
+            tap.wrap(source(&b)).for_each(drop);
+            listener.frame();
+            assert_eq!(
+                listener.pcm.len(),
+                a.len() + b.len(),
+                "both are in the ring"
+            );
+            snapshot(&listener.tracker)
+        };
+        assert_eq!(run(true), expect, "B is heard from its first sample, alone");
+        assert_ne!(
+            run(false),
+            expect,
+            "without the marks A's tail is in B's tracker"
+        );
+    }
+
+    /// The change of track falls inside, or exactly at the edge of, a drain, wherever the loop
+    /// happens to look: the output after B is always that of a tracker made for B.
+    #[test]
+    fn a_change_of_track_during_the_drain_never_loses_the_head_or_keeps_the_tail() {
+        let a = music(RATE as usize / 2 + 123, 3, 1.0);
+        let b = music(RATE as usize * 7 / 10 + 31, 4, 0.1);
+        let expect = fresh(&b);
+        // Samples the audio thread plays between two looks of the loop (an even number, whole
+        // frames); the tap hands its batches over as they fill (1024 samples) or at the end.
+        for step in [2, 500, 1_024, 1_026, 4_000, 20_001 & !1, 100_000] {
+            let tap = PcmTap::new();
+            tap.set_enabled(true);
+            let mut listener = Listener::new(&tap, true);
+            for samples in [&a, &b] {
+                let mut played = tap.wrap(source(samples));
+                loop {
+                    let mut taken = 0;
+                    while taken < step && played.next().is_some() {
+                        taken += 1;
+                    }
+                    listener.frame();
+                    if taken < step {
+                        break;
+                    }
+                }
+            }
+            listener.frame();
+            assert_eq!(
+                snapshot(&listener.tracker),
+                expect,
+                "looks every {step} samples"
+            );
+            assert_eq!(listener.heard, 2, "the second track the tap saw");
         }
     }
 }

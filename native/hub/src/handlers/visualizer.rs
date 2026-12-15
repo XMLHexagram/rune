@@ -140,6 +140,10 @@ impl Signal for StartVisualizerRequest {
             consumer,
             channels: tap.channels(),
             sample_rate: tap.sample_rate(),
+            track_starts: {
+                let marks = tap.marks();
+                Box::new(move |count, starts| marks.consume(count, starts))
+            },
             on_consumer_abandoned: Box::new(on_consumer_abandoned),
         };
         visualizer.set_frame_listener(Some(Arc::new(|snapshot| {

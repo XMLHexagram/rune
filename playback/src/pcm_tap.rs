@@ -12,6 +12,7 @@
 //! the ring in batches. Batches hold whole frames and go into the ring whole or not at all, and
 //! staging only starts at a frame boundary, so the consumer always sees aligned interleaved frames.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -26,7 +27,91 @@ pub const PCM_TAP_CAPACITY: usize = 1 << 17;
 /// Samples staged on the audio thread before they are moved to the ring.
 const BATCH: usize = 1024;
 
+/// Most track starts the log holds at once. It is allocated up front, because the audio thread
+/// writes to it; a consumer that does not read for this many track changes loses batches.
+const MARKS_CAPACITY: usize = 64;
+
+/// Where each source (track) starts in the ring, counted in samples that went into the ring.
+///
+/// The ring carries no tag of its own, so a consumer that wants to know which track a sample
+/// belongs to reads this log: the producer notes a mark before the first batch of every new
+/// source, and the consumer asks for the marks of the samples it has just popped
+/// ([`PcmMarks::consume`]). With it a consumer can tell the tail of one track from the head of
+/// the next even when both are in the ring at once.
+pub struct PcmMarks {
+    log: Mutex<MarkLog>,
+}
+
+struct MarkLog {
+    /// Samples that went into the ring, in total.
+    written: u64,
+    /// Samples the consumer has taken out, in total.
+    read: u64,
+    /// The source the last batch came from (0 when none yet or after a new ring).
+    last_source: u64,
+    /// `(first sample, source)` for each source start not yet taken.
+    marks: VecDeque<(u64, u64)>,
+}
+
+impl PcmMarks {
+    fn new() -> Self {
+        Self {
+            log: Mutex::new(MarkLog {
+                written: 0,
+                read: 0,
+                last_source: 0,
+                marks: VecDeque::with_capacity(MARKS_CAPACITY),
+            }),
+        }
+    }
+
+    /// Audio thread: note a batch of `len` samples of `source` that is about to go into the ring.
+    /// Returns false (the batch must be dropped) when the log is busy or full.
+    fn note(&self, source: u64, len: usize) -> bool {
+        let Ok(mut log) = self.log.try_lock() else {
+            return false;
+        };
+        if source != log.last_source {
+            if log.marks.len() >= MARKS_CAPACITY {
+                return false;
+            }
+            let at = log.written;
+            log.marks.push_back((at, source));
+            log.last_source = source;
+        }
+        log.written += len as u64;
+        true
+    }
+
+    /// A new ring: nothing queued is left, so the next batch starts a mark of its own.
+    fn reset(&self) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        log.read = log.written;
+        log.last_source = 0;
+        log.marks.clear();
+    }
+
+    /// Consumer: the consumer has just taken `count` samples out of the ring. Fills `out` with
+    /// `(index of the first sample, source)` for each source that starts among them, in order.
+    pub fn consume(&self, count: usize, out: &mut Vec<(usize, u64)>) {
+        out.clear();
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = log.read;
+        let end = start + count as u64;
+        while let Some(&(at, source)) = log.marks.front() {
+            if at >= end {
+                break;
+            }
+            log.marks.pop_front();
+            out.push((at.saturating_sub(start) as usize, source));
+        }
+        log.read = end;
+    }
+}
+
 pub struct PcmTap {
+    marks: Arc<PcmMarks>,
+    next_source: AtomicU64,
     enabled: AtomicBool,
     channels: Arc<AtomicU32>,
     sample_rate: Arc<AtomicU32>,
@@ -44,6 +129,8 @@ impl PcmTap {
     pub fn with_capacity(capacity: usize) -> Arc<Self> {
         let (producer, consumer) = RingBuffer::new(capacity);
         Arc::new(Self {
+            marks: Arc::new(PcmMarks::new()),
+            next_source: AtomicU64::new(1),
             enabled: AtomicBool::new(false),
             channels: Arc::new(AtomicU32::new(0)),
             sample_rate: Arc::new(AtomicU32::new(0)),
@@ -64,6 +151,11 @@ impl PcmTap {
     /// Current generation of the ring buffer. Increments on each recreation.
     pub fn generation(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.generation)
+    }
+
+    /// Where each track starts in the ring (see [`PcmMarks`]).
+    pub fn marks(&self) -> Arc<PcmMarks> {
+        Arc::clone(&self.marks)
     }
 
     /// Channel count of the current source (0 before the first track).
@@ -113,6 +205,7 @@ impl PcmTap {
         let old_consumer = (*consumer_guard).replace(new_consumer);
         drop(old_producer);
         drop(old_consumer);
+        self.marks.reset();
 
         // Increment generation to invalidate old sources
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -153,12 +246,13 @@ impl PcmTap {
             position: 0,
             active: false,
             source_generation: self.generation.load(Ordering::Relaxed),
+            source_id: self.next_source.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     /// Move staged samples to the ring, dropping all of them if the producer is busy or the ring
     /// cannot take them all (a partial batch would split a frame and shift the channels).
-    fn push(&self, samples: &[f32], source_generation: u64) {
+    fn push(&self, samples: &[f32], source_generation: u64, source_id: u64) {
         if let Ok(mut producer) = self.producer.try_lock()
             && let Ok(mut chunk) = producer.write_chunk_uninit(samples.len())
         {
@@ -167,6 +261,11 @@ impl PcmTap {
             // generation won't match and we discard the batch, preventing old-format samples
             // from reaching the new-format consumer.
             if source_generation != self.generation.load(Ordering::Relaxed) {
+                return;
+            }
+            // The mark goes in before the samples, so a consumer never pops samples whose
+            // source it cannot find.
+            if !self.marks.note(source_id, samples.len()) {
                 return;
             }
             let (first, second) = chunk.as_mut_slices();
@@ -195,6 +294,8 @@ pub struct PcmTapSource<S: Source> {
     /// The generation when this source was created - if this doesn't match current generation,
     /// this source should not write to the ring
     source_generation: u64,
+    /// Which source this is, for [`PcmMarks`] (never 0).
+    source_id: u64,
 }
 
 impl<S: Source> PcmTapSource<S> {
@@ -204,8 +305,11 @@ impl<S: Source> PcmTapSource<S> {
         }
         // Only flush if we're still on the current generation
         if self.source_generation == self.tap.generation.load(Ordering::Relaxed) {
-            self.tap
-                .push(&self.staged[..self.len], self.source_generation);
+            self.tap.push(
+                &self.staged[..self.len],
+                self.source_generation,
+                self.source_id,
+            );
         }
         self.len = 0;
     }
@@ -318,6 +422,29 @@ mod tests {
         }
         assert_eq!(tap.channels().load(Ordering::Relaxed), 2);
         assert_eq!(tap.sample_rate().load(Ordering::Relaxed), 48_000);
+    }
+
+    #[test]
+    fn each_source_starts_a_mark_at_its_first_sample() {
+        let tap = PcmTap::new();
+        tap.set_enabled(true);
+        let marks = tap.marks();
+        let mut consumer = tap.take_consumer().unwrap();
+        let _: Vec<f32> = tap.wrap(source(vec![1; 3000])).collect();
+        let _: Vec<f32> = tap.wrap(source(vec![2; 1000])).collect();
+        let mut taken = 0;
+        while consumer.pop().is_ok() {
+            taken += 1;
+        }
+        assert_eq!(taken, 4000);
+        let mut starts = Vec::new();
+        // Only the first part is taken at first: the second source's mark stays for later.
+        marks.consume(2000, &mut starts);
+        assert_eq!(starts, [(0, 1)]);
+        marks.consume(2000, &mut starts);
+        assert_eq!(starts, [(1000, 2)]);
+        marks.consume(0, &mut starts);
+        assert!(starts.is_empty());
     }
 
     #[test]
