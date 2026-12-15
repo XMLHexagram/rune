@@ -1373,9 +1373,10 @@ fn run(options: &Options) -> Result<()> {
         items = load_tracks(tracks, charts, options.manifest.as_deref())?;
         // A row of another split is an error, never dropped quietly (the list was not made by a
         // dev run).
-        if let Some(i) = items.iter().find(|i| i.split != "dev") {
+        let read = open.split().to_string();
+        if let Some(i) = items.iter().find(|i| i.split != read) {
             bail!(
-                "{} is of split `{}` in {}: only dev rows are read",
+                "{} is of split `{}` in {}: only {read} rows are read",
                 i.audio,
                 i.split,
                 tracks.display()
@@ -2382,10 +2383,12 @@ fn tolerances_markdown(rows: &[Value]) -> String {
     md
 }
 
-/// `--split` of a command that reads runs: `dev`, and given (never defaulted).
+/// `--split` of a command that reads runs: `dev` (or `test`, in a build with `final-test-confirm`),
+/// and given (never defaulted).
 fn require_dev(split: Option<&str>) -> Result<()> {
     match split {
         Some("dev") => Ok(()),
+        Some("test") if guard::test_allowed() => Ok(()),
         Some(other) => bail!("--split {other} is refused: only dev may be read in this phase"),
         None => bail!("--split dev is needed"),
     }
@@ -3143,7 +3146,8 @@ mod tests {
         assert!(e.contains("series files differ"), "{e}");
         // The identity a run writes is the pinned one, never another split.
         assert!(require_dev(Some("dev")).is_ok());
-        for split in [None, Some("test"), Some("excluded"), Some("all")] {
+        assert_eq!(require_dev(Some("test")).is_ok(), guard::test_allowed());
+        for split in [None, Some("excluded"), Some("all")] {
             assert!(require_dev(split).is_err(), "{split:?}");
         }
     }
