@@ -1440,6 +1440,7 @@ pub async fn list_semantic_tag_frequencies(
 mod stream_tests {
     use super::*;
     use chart_analyzer::compat_v1::{CoarseRowSink, CollectRows, Extractor};
+    use std::f32::consts::TAU;
 
     /// The whole-song sub-band energy over every coarse row at once, as the pipeline made it before
     /// the rows streamed: the independent oracle of [`SubbandEnergy`].
@@ -1476,9 +1477,7 @@ mod stream_tests {
                     .wrapping_add(1442695040888963407);
                 let noise = ((seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
                 let t = i as f32 / 22_050.0;
-                0.3 * (t * 440.0 * std::f32::consts::TAU).sin()
-                    + 0.2 * (t * 3500.0 * std::f32::consts::TAU).sin()
-                    + 0.1 * noise
+                0.3 * (t * 440.0 * TAU).sin() + 0.2 * (t * 3500.0 * TAU).sin() + 0.1 * noise
             })
             .collect()
     }

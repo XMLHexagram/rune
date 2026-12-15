@@ -155,7 +155,8 @@ impl FieldDigests {
     }
 }
 
-/// The row of one track at one setting.
+/// The row of one track at one setting, without the per-field digests (the tests' shorthand).
+#[cfg(test)]
 fn replay_track(x: &[f32], setting: Setting, events: bool) -> Result<Value> {
     replay_track_with(x, setting, events, false)
 }
