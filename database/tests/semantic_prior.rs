@@ -23,8 +23,8 @@ use fsio::FsIo;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue, ColumnTrait, Database, DatabaseConnection, EntityTrait,
-    IntoActiveModel, QueryFilter,
+    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectOptions, Database, DatabaseConnection,
+    EntityTrait, IntoActiveModel, QueryFilter,
 };
 use semantic_tone::{
     SemanticToneStudentModel, SemanticToneVocab, StudentPrediction, default_model,
@@ -36,7 +36,15 @@ use uuid::Uuid;
 const MODEL: &str = CALIBRATED_MODEL_SHA256;
 
 async fn setup() -> Result<DatabaseConnection> {
-    let db = Database::connect("sqlite::memory:").await?;
+    // One connection that never expires: every pooled connection of `sqlite::memory:` is its own
+    // empty database, and the quantisation test runs for longer than the pool's idle timeout.
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options
+        .max_connections(1)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None);
+    let db = Database::connect(options).await?;
     fixtures::migrate(&db, Uuid::new_v4()).await?;
     Ok(db)
 }
