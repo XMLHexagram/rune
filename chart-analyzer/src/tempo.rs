@@ -453,11 +453,11 @@ fn tempo_path(
                 .collect()
         })
         .collect();
-    viterbi(
-        &emit,
-        &bpm.iter().map(|b| b.log2()).collect::<Vec<_>>(),
-        p.tempo_change,
-    )
+    // The windows are `tempo_step` apart, which `viterbi` reads from `p` (the path is found in
+    // continuous time, see `viterbi_dt`; a default step is a unit window and changes no bit).
+    // (These lines keep the numbering of the audit rows of `P5-PARAMS.md`.)
+    let log_bpm: Vec<f64> = bpm.iter().map(|b| b.log2()).collect();
+    viterbi(&emit, &log_bpm, p)
 }
 
 /// The octave record of `tempo_diag`: `js` are the lag indices of the prior's choice, the final
@@ -502,12 +502,28 @@ fn octave_evidence(
     }
 }
 
+/// The length of a window step in the units of the default step: the windows' actual hop in
+/// whole frames over the default hop's. 1 for the default `tempo_step`.
+fn window_dt(p: &Params) -> f64 {
+    ((p.tempo_step * FPS) as usize) as f64 / ((Params::default().tempo_step * FPS) as usize) as f64
+}
+
 /// The best path through the windows' `emit` log-probabilities (windows by lags), paying
 /// `tempo_change` per octave squared of change between consecutive windows; `log_bpm` is the
-/// octave of every lag.
-fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64], tempo_change: f64) -> Vec<usize> {
+/// octave of every lag. The windows are `window_dt(p)` apart.
+fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64], p: &Params) -> Vec<usize> {
+    viterbi_dt(emit, log_bpm, p.tempo_change, window_dt(p))
+}
+
+/// [`viterbi`] in continuous time: the octave of the tempo is a random walk whose variance grows
+/// with time, so a window `dt` long holds `dt` times the evidence of a unit window, and a change
+/// of `d` octaves in it costs `tempo_change d^2 / dt` (a tempo that goes the same way over twice the
+/// time pays half; a ramp of any number of steps pays the same). With `dt` of exactly 1 the
+/// two factors are IEEE identities (`x * 1.0` and `x / 1.0` are `x`), so the path of a unit step is
+/// the discrete one to the bit.
+fn viterbi_dt(emit: &[Vec<f64>], log_bpm: &[f64], tempo_change: f64, dt: f64) -> Vec<usize> {
     let n = log_bpm.len();
-    let mut best = emit[0].clone();
+    let mut best: Vec<f64> = emit[0].iter().map(|e| e * dt).collect();
     let mut back = vec![vec![0usize; n]; emit.len()];
     let mut next = vec![0.0; n];
     for w in 1..emit.len() {
@@ -515,13 +531,13 @@ fn viterbi(emit: &[Vec<f64>], log_bpm: &[f64], tempo_change: f64) -> Vec<usize> 
             // The first of the equal best predecessors, as np.argmax.
             let (mut arg, mut top) = (0, f64::NEG_INFINITY);
             for from in 0..n {
-                let cand = best[from] - tempo_change * (log_bpm[from] - log_bpm[to]).powi(2);
+                let cand = best[from] - tempo_change * (log_bpm[from] - log_bpm[to]).powi(2) / dt;
                 if cand > top {
                     (arg, top) = (from, cand);
                 }
             }
             back[w][to] = arg;
-            next[to] = top + emit[w][to];
+            next[to] = top + emit[w][to] * dt;
         }
         mem::swap(&mut best, &mut next);
     }
@@ -845,5 +861,154 @@ mod tests {
         let (plain, ev_plain) = tempo_diag(&odf, 10.0, 0.0, &fast);
         assert_eq!(ev_plain.j_final, ev.j_final);
         assert_eq!(t.periods, plain.periods);
+    }
+
+    /// The path as `viterbi` made it before the continuous-time form: unit windows, no `dt`.
+    fn viterbi_unit(emit: &[Vec<f64>], log_bpm: &[f64], tempo_change: f64) -> Vec<usize> {
+        let n = log_bpm.len();
+        let mut best = emit[0].clone();
+        let mut back = vec![vec![0usize; n]; emit.len()];
+        let mut next = vec![0.0; n];
+        for w in 1..emit.len() {
+            for to in 0..n {
+                let (mut arg, mut top) = (0, f64::NEG_INFINITY);
+                for from in 0..n {
+                    let cand = best[from] - tempo_change * (log_bpm[from] - log_bpm[to]).powi(2);
+                    if cand > top {
+                        (arg, top) = (from, cand);
+                    }
+                }
+                back[w][to] = arg;
+                next[to] = top + emit[w][to];
+            }
+            mem::swap(&mut best, &mut next);
+        }
+        let mut path = vec![0; emit.len()];
+        path[emit.len() - 1] = argmax(&best);
+        for w in (1..emit.len()).rev() {
+            path[w - 1] = back[w][path[w]];
+        }
+        path
+    }
+
+    fn pseudo(seed: &mut u64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn a_unit_window_step_is_the_discrete_path_to_the_bit() {
+        // The default step is one window of `dt` 1: `x * 1.0` and `x / 1.0` change nothing.
+        assert_eq!(window_dt(&Params::default()), 1.0);
+        let mut seed = 7;
+        let log_bpm: Vec<f64> = (0..40).map(|j| (60.0 + 4.0 * j as f64).log2()).collect();
+        for case in 0..30 {
+            let windows = 3 + case % 11;
+            let emit: Vec<Vec<f64>> = (0..windows)
+                .map(|_| {
+                    (0..40)
+                        .map(|_| -3.0 * pseudo(&mut seed) * if case % 5 == 0 { 0.0 } else { 1.0 })
+                        .collect()
+                })
+                .collect();
+            for tempo_change in [0.0, 5.0, 30.0, 300.0] {
+                assert_eq!(
+                    viterbi_dt(&emit, &log_bpm, tempo_change, 1.0),
+                    viterbi_unit(&emit, &log_bpm, tempo_change),
+                    "case {case} change {tempo_change}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_step_is_the_hop_in_whole_frames_over_the_default_hop() {
+        let at = |step: f64| {
+            window_dt(&Params {
+                tempo_step: step,
+                ..Params::default()
+            })
+        };
+        assert_eq!(at(1.0), 1.0);
+        assert_eq!(at(0.5), 50.0 / 100.0);
+        assert_eq!(at(0.25), 25.0 / 100.0);
+        assert_eq!(at(2.0), 2.0);
+    }
+
+    /// A tempo that ramps over the same time is tracked the same at any step: the cost of a ramp
+    /// is `tempo_change (octaves)^2 / time`, however many windows it is cut into. (Charged per
+    /// window it would grow with the number of windows.)
+    #[test]
+    fn a_ramp_costs_the_same_at_any_step() {
+        let tempo_change = 30.0;
+        let log_bpm: Vec<f64> = (0..81).map(|j| 0.0 + j as f64 * 0.0125).collect();
+        let track = |windows: usize| -> Vec<f64> {
+            // The truth goes from octave 0.2 to 0.8 over 16 time units: the evidence is a sharp
+            // bump on it, `windows` windows of `16 / windows` each.
+            let dt = 16.0 / windows as f64;
+            let emit: Vec<Vec<f64>> = (0..windows)
+                .map(|w| {
+                    let truth = 0.2 + 0.6 * (w as f64 + 0.5) / windows as f64;
+                    log_bpm
+                        .iter()
+                        .map(|l| -2.0 * ((l - truth) / 0.05).powi(2))
+                        .collect()
+                })
+                .collect();
+            let path = viterbi_dt(&emit, &log_bpm, tempo_change, dt);
+            // The path at the tenths of the song, whichever windows hold them.
+            (0..10)
+                .map(|k| log_bpm[path[((k as f64 + 0.5) * windows as f64 / 10.0) as usize]])
+                .collect()
+        };
+        let (coarse, fine) = (track(20), track(80));
+        for (a, b) in coarse.iter().zip(&fine) {
+            assert!((a - b).abs() <= 0.0125 * 3.0, "{coarse:?} vs {fine:?}");
+        }
+    }
+
+    /// What reads the autocorrelation of a window, for the default multiples: `tempo_scores` up to
+    /// `round(m lag_max) + trunc(half (m - 1))` and the clarity up to `2 lag_max + 2`. The default
+    /// window of 485 lags holds both with room (the row is the lags 0..=485); a window of
+    /// exactly the reach gives the same scores to the bit. The window is still `none`: the literal
+    /// 4 is the longest default multiple, and a window made of the reach alone would differ from
+    /// this one where the row is longer than the segment (`tempo_win` under about 5 s).
+    #[test]
+    fn the_default_window_holds_every_read_and_a_window_of_the_reach_reads_the_same() {
+        let p = Params::default();
+        let lag_max = tempo_lags(&p).last().copied().unwrap();
+        let reach = p
+            .multiples
+            .iter()
+            .map(|&(m, _)| {
+                let s = if m > 1.0 { 0.5 * (m - 1.0) } else { 0.0 };
+                round_half_even(m * lag_max as f64) as usize + s.trunc() as usize
+            })
+            .max()
+            .unwrap()
+            .max(2 * lag_max + 2);
+        assert_eq!((lag_max, reach), (120, 481));
+        assert!(reach <= acf_lags(&p), "{reach} vs {}", acf_lags(&p));
+        let x: Vec<f64> = (0..p.tempo_win as usize * 3 * FPS as usize)
+            .map(|i| {
+                if i % 53 < 3 {
+                    1.0
+                } else {
+                    ((i * 7919) % 13) as f64 / 40.0
+                }
+            })
+            .collect();
+        let full = window_acfs(&x, &p);
+        let cut: Vec<Vec<f64>> = full.acfs.iter().map(|a| a[..=reach].to_vec()).collect();
+        let (_, a) = tempo_scores(&full.acfs, &p);
+        let (_, b) = tempo_scores(&cut, &p);
+        assert!(
+            a.iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .all(|(u, v)| u.to_bits() == v.to_bits())
+        );
     }
 }
