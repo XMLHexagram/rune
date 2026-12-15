@@ -9,6 +9,10 @@ name = "chart_analyzer"
 path = "src/lib.rs"
 
 [features]
+default = ["simd"]
+# Lane-parallel kernels (`src/simd.rs`, `fearless_simd`), bit for bit the scalar results (no FMA, no
+# reordered sums). Off: the scalar code runs, and `--no-default-features` builds on every target.
+simd = ["dep:fearless_simd"]
 # Counts what an analysis builds (decodes, STFTs, HPSS, fronts), per thread, so that a test can say
 # that every entry point builds each of them once (design §6.3). Off in the player.
 count-construction = []
@@ -22,6 +26,7 @@ final-test-confirm = []
 anyhow = "1.0.98"
 fsio = { path = "../fsio" }
 fsio_media_source = { path = "../fsio-media-source" }
+fearless_simd = { version = "1.2.0", optional = true }
 realfft = "3.4.0"
 rubato = "0.16.1"
 serde = { version = "1.0.219", features = ["derive"] }

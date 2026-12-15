@@ -111,10 +111,14 @@ pub fn cache_key(p: &Params) -> u64 {
         include_str!("../../src/ndimage.rs"),
         include_str!("../../src/np.rs"),
         include_str!("../../src/decode.rs"),
+        include_str!("../../src/simd.rs"),
     ] {
         text.push_str(src);
         text.push('\u{0}');
     }
+    // Which lane-parallel kernels run: a Front made with other kernels is never reused.
+    text.push_str(&chart_analyzer::simd_config());
+    text.push('\u{0}');
     text.push_str(&front_values(p));
     fnv1a(text.as_bytes())
 }

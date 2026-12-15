@@ -447,12 +447,20 @@ struct HpssScratch {
     res: Vec<f32>,
     buf: Vec<f32>,
     sorted: Vec<f32>,
+    #[cfg(feature = "simd")]
+    m17: crate::simd::Median17Scratch,
 }
 
 /// The median of each bin over `size` frames of `rows` (the harmonic part stands out).
 fn median_over_time_into(rows: &[f32], bins: usize, size: usize, scratch: &mut HpssScratch) {
     let frames = rows.len() / bins;
     scratch.hm.resize(rows.len(), 0.0);
+    // The 17-frame median (the default) runs lane-parallel on the domain its proof covers.
+    #[cfg(feature = "simd")]
+    if size == 17 && crate::simd::median17_over_time(rows, bins, &mut scratch.hm, &mut scratch.m17)
+    {
+        return;
+    }
     scratch.col.resize(frames, 0.0);
     scratch.res.resize(frames, 0.0);
     for b in 0..bins {
@@ -485,6 +493,11 @@ fn median_over_time_into(rows: &[f32], bins: usize, size: usize, scratch: &mut H
 /// The median over `size` bins of each frame of `rows` (the percussive part stands out).
 fn median_over_bins_into(rows: &[f32], bins: usize, size: usize, scratch: &mut HpssScratch) {
     scratch.pm.resize(rows.len(), 0.0);
+    #[cfg(feature = "simd")]
+    if size == 17 && crate::simd::median17_over_bins(rows, bins, &mut scratch.pm, &mut scratch.m17)
+    {
+        return;
+    }
     for (row, res) in rows.chunks(bins).zip(scratch.pm.chunks_mut(bins)) {
         median_filter1d(row, size, &mut scratch.buf, &mut scratch.sorted, res);
     }

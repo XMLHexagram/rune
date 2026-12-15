@@ -29,6 +29,8 @@ pub mod prior;
 #[cfg(test)]
 mod probe;
 pub mod sections;
+#[cfg(feature = "simd")]
+pub mod simd;
 pub mod streams;
 pub mod tempo;
 
@@ -319,3 +321,16 @@ fn finish(
 
 #[doc(hidden)]
 pub mod sweep;
+
+/// Which lane-parallel kernels run (`simd:v1(median17)`, or `scalar`), for the key of a cache of
+/// results (`examples/support/front_cache.rs`): a result made with other kernels is never reused.
+pub fn simd_config() -> String {
+    #[cfg(feature = "simd")]
+    {
+        simd::config()
+    }
+    #[cfg(not(feature = "simd"))]
+    {
+        "scalar".to_string()
+    }
+}
