@@ -90,7 +90,7 @@ $GIT log --format='%H%n%B%n----' 2a074e572..HEAD > "$G/messages.txt"
 [ ! -s "$G/attribution-hits.txt" ] && echo "no-ai-attribution rc=0" >> "$S" || echo "no-ai-attribution rc=1" >> "$S"
 run no-hardcoded-paths test -z "$(/usr/bin/grep -rnE '/Vol[u]mes|/Users/hexagr[a]m' chart-analyzer/tools/wave-a/ database/examples/rss_scan.rs)"
 run no-pycache test -z "$(find chart-analyzer/tools -name __pycache__)"
-run no-test-split-flags test -z "$($GIT diff 2a074e572..HEAD -- '*.rs' '*.sh' | /usr/bin/grep -E '^\+.*(--all-features|--features final-test-confirm|split test)')"
+run no-test-split-flags test -z "$($GIT diff 2a074e572..HEAD -- '*.rs' '*.sh' ':!chart-analyzer/tools/wave-a/gates-a1.sh' | /usr/bin/grep -E '^\+.*(--all-features|--features final-test-confirm|split test)')"
 run no-temp-worktree test "$($GIT worktree list | /usr/bin/grep -c 'wave-a-base')" = 0
 $GIT status --short > "$G/status-at-end.txt"
 [ ! -s "$G/status-at-end.txt" ] && echo "status-clean-at-end rc=0" >> "$S" || echo "status-clean-at-end rc=1" >> "$S"

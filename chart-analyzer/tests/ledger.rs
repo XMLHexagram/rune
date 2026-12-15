@@ -1714,7 +1714,7 @@ fn the_protocol_reference_check_sees_what_is_there() {
 /// analysis reads), the file of `Params` itself, whose fields have rows of their own, and `np.rs`,
 /// a port of numpy's own routines (its `BLOCK` is numpy's pairwise-sum block size, a local
 /// constant of the port, which the numbers must match to the last bit).
-const EXEMPT: [(&str, &[&str]); 9] = [
+const EXEMPT: [(&str, &[&str]); 10] = [
     ("lib.rs", &[]),
     ("construction.rs", &[]),
     ("chart.rs", &["ANALYZER", "CHART_VERSION"]),
@@ -1738,6 +1738,10 @@ const EXEMPT: [(&str, &[&str]); 9] = [
     // The override cells of the inline literals for the Phase 5c sweeps (`sweep-literals`, off in
     // every shipped build): the defaults stay at their call sites in `tempo.rs`; no constants.
     ("sweep.rs", &["NAMES", "UNSET"]),
+    // The lane-parallel kernels (Wave A, `simd` feature): bit for bit the scalar code, with sizes
+    // that are the 17 of the median's window (`median_size`, `median_bins`: policy-frozen) and a
+    // version of the kernel set for cache keys. They carry no parameter of their own.
+    ("simd.rs", &["W", "R", "KERNEL_VERSION"]),
 ];
 
 /// Every `.rs` file under `dir`, as a path relative to `src`.

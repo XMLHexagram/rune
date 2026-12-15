@@ -84,31 +84,31 @@ Only the taper width is claimed. The value does not change.
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests. madmom `HOP_SIZE = 441.` and `FPS = 100` are only anchors, from another method at another rate.
 
-Quote: `src/front.rs:36` (`pub const HOP: usize = 220;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:36` (`pub const HOP: usize = 220;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `CN`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; the origin is the prototype.
 
-Quote: `src/front.rs:40` (`pub const CN: usize = 4096;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:40` (`pub const CN: usize = 4096;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `CHOP`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; the origin is the prototype.
 
-Quote: `src/front.rs:41` (`pub const CHOP: usize = 1102;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:41` (`pub const CHOP: usize = 1102;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `TIMBRE_BANDS`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; the origin is the prototype.
 
-Quote: `src/front.rs:51` (`pub(crate) const TIMBRE_BANDS: usize = 24;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:51` (`pub(crate) const TIMBRE_BANDS: usize = 24;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `TIMBRE_COEFFS`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code and the parity tests; librosa `mfcc(n_mfcc=20)` differs and is no source.
 
-Quote: `src/front.rs:52` (`pub(crate) const TIMBRE_COEFFS: usize = 12;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:52` (`pub(crate) const TIMBRE_COEFFS: usize = 12;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `SINC_LEN`
 
@@ -138,19 +138,19 @@ Quote: `src/decode.rs:284` and the test above.
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code; a denominator guard with no guard claim.
 
-Quote: `src/front.rs:45` (`pub const EPS: f64 = 1e-9;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:45` (`pub const EPS: f64 = 1e-9;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `EPS32`
 
 Route: Cc (contract: compat_v1). Shared `compat_v1` code; a denominator guard with no guard claim.
 
-Quote: `src/front.rs:47` (`pub(crate) const EPS32: f32 = 1e-9;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1522`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
+Quote: `src/front.rs:47` (`pub(crate) const EPS32: f32 = 1e-9;`); the test `the_contract_constants_of_the_front_are_the_ones_of_the_frozen_features` (`src/front.rs:1551`) pins it, and the Semantic Tone parity tests (`database/tests/compat_v1_285_parity.rs`, `tests/compat_v1_parity.rs`) hold the output that depends on it byte for byte.
 
 ### `spectral flux lag`
 
 Route: Cc (contract: compat_v1). Shared `FrontBuilder` (`front.rs:407-423`): the frame two back; the prototype `analyze.py:136`.
 
-Quote: `src/front.rs:420` (the frame two back in `push_spectral_flux`); the test `push_spectral_flux_compares_a_frame_with_the_one_two_before` (`src/front.rs:1535`) pins it, and the prototype is `analyze.py:136`.
+Quote: `src/front.rs:420` (the frame two back in `push_spectral_flux`); the test `push_spectral_flux_compares_a_frame_with_the_one_two_before` (`src/front.rs:1564`) pins it, and the prototype is `analyze.py:136`.
 
 ### `SPECTRUM_WIDTH`
 

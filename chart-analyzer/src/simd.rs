@@ -134,7 +134,7 @@ pub fn median17_over_time(
     out: &mut [f32],
     scratch: &mut Median17Scratch,
 ) -> bool {
-    if bins == 0 || rows.is_empty() || rows.len() % bins != 0 || out.len() != rows.len() {
+    if bins == 0 || rows.is_empty() || !rows.len().is_multiple_of(bins) || out.len() != rows.len() {
         return false;
     }
     if !nonneg_finite(rows) {
@@ -171,7 +171,7 @@ pub fn median17_over_bins(
     out: &mut [f32],
     scratch: &mut Median17Scratch,
 ) -> bool {
-    if bins == 0 || rows.is_empty() || rows.len() % bins != 0 || out.len() != rows.len() {
+    if bins == 0 || rows.is_empty() || !rows.len().is_multiple_of(bins) || out.len() != rows.len() {
         return false;
     }
     if !nonneg_finite(rows) {
