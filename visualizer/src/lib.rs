@@ -1313,6 +1313,8 @@ fn run(
     // so a paused worker redraws when the window or tier changes under it.
     let mut drawn_viewport: Option<(u32, u32, u32, u8)> = None;
     let mut tracker = BeatTracker::new(sample_rate);
+    // The song the tracker has heard (`Playback::generation`): a new one starts it over.
+    let mut tracker_song = lock(&shared.playback).generation;
     // When the render thread last read the time of day, and what it read (see LOCAL_TIME_EVERY).
     let mut local_time: Option<(Instant, Option<f32>)> = None;
     let mut feed_spectrum_active = false;
@@ -1389,6 +1391,11 @@ fn run(
             drain(&mut input.consumer, &mut pcm);
         }
 
+        let song = lock(&shared.playback).generation;
+        if song != tracker_song {
+            tracker_song = song;
+            tracker.restart();
+        }
         let sample_rate = input.sample_rate.load(Ordering::Relaxed);
         match sample_rate {
             0 => {}

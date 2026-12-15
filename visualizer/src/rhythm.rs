@@ -263,6 +263,16 @@ impl BeatTracker {
             sum / (hi - lo) as f32
         })
     }
+
+    /// Start over for another song at the same sample rate: the sample ring, the part of a hop
+    /// pushed, the spectra, the flux averages, the peaks, the onsets and both power averages all go,
+    /// so that the next samples give what a tracker made for them gives, bit for bit. The player
+    /// does this when `playback.generation` changes (a new song); without it the 20 s power average
+    /// and the band averages of the last song would still be about a third of the new song's after
+    /// 20 s.
+    pub fn restart(&mut self) {
+        *self = Self::new(self.sample_rate);
+    }
 }
 
 #[cfg(test)]
@@ -334,6 +344,66 @@ mod tests {
     use super::BeatTracker;
     use super::tests_support::*;
     use std::f64::consts::TAU;
+
+    /// What a tracker gives after each chunk, as bits: the onsets and the energy (the rest is 0).
+    fn feed(tracker: &mut BeatTracker, samples: &[f32], sizes: &[usize]) -> Vec<[u64; 7]> {
+        let mut out = Vec::new();
+        let (mut at, mut i) = (0, 0);
+        while at < samples.len() {
+            let end = (at + sizes[i % sizes.len()]).min(samples.len());
+            tracker.push(&samples[at..end], 1);
+            at = end;
+            i += 1;
+            let r = tracker.rhythm();
+            out.push([
+                r.bpm.to_bits(),
+                r.beat.to_bits(),
+                r.confidence.to_bits(),
+                r.kick.to_bits(),
+                r.snare.to_bits(),
+                r.hat.to_bits(),
+                r.energy.to_bits(),
+            ]);
+        }
+        out
+    }
+
+    /// A change of song at the same sample rate (`playback.generation`, `lib.rs`): after
+    /// `restart` the second song's whole output is that of a tracker made for it, bit for bit,
+    /// however the first ended: here in the middle of a hop, after empty frames, with a loud song
+    /// behind a quiet one. Without the restart the 20 s power average of the first song is still
+    /// there (the test says so, so that it can fail).
+    #[test]
+    fn a_new_song_at_the_same_rate_starts_the_tracker_over() {
+        // Frames of different sizes, with empty ones: nothing lines up with a hop (441 samples).
+        const SIZES: [usize; 8] = [735, 0, 1_100, 17, 735, 0, 0, 2_205];
+        let (loud, _) = drums(12.0, |_| 128.0, true);
+        let first = &loud[..12 * RATE as usize - 250];
+        let (quiet, _) = drums(9.0, |_| 90.0, false);
+        let second: Vec<f32> = quiet.iter().map(|x| x * 0.1).collect();
+
+        let fresh = feed(&mut BeatTracker::new(RATE), &second, &SIZES);
+
+        let mut played = BeatTracker::new(RATE);
+        feed(&mut played, first, &SIZES);
+        assert!(played.pending > 0, "the first song ends inside a hop");
+        assert!(played.power_long > 0.0);
+        played.restart();
+        assert_eq!(feed(&mut played, &second, &SIZES), fresh);
+
+        // A song that ends on an empty frame, and one restart after another.
+        let mut again = BeatTracker::new(RATE);
+        feed(&mut again, first, &SIZES);
+        again.push(&[], 1);
+        again.restart();
+        again.restart();
+        assert_eq!(feed(&mut again, &second, &SIZES), fresh);
+
+        // The restart is what makes it so: the same samples after no restart are not B's.
+        let mut stale = BeatTracker::new(RATE);
+        feed(&mut stale, first, &SIZES);
+        assert_ne!(feed(&mut stale, &second, &SIZES), fresh);
+    }
 
     /// The tracker gives onsets and energy and nothing of a tempo: `bpm`, `beat` and `confidence`
     /// are 0 on any input (the scenes' values are the chart's, `trusted_rhythm`), and the onsets and
