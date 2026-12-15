@@ -889,11 +889,8 @@ pub fn report(base: &Path, new: &Path, o: &Options) -> Result<Report> {
             } else {
                 g.delta
             };
-            let bad = match g.better {
-                Better::Higher => lo < -delta - 1e-12,
-                Better::Lower => hi > delta + 1e-12,
-                Better::Neither => false,
-            };
+            let strict = o.drum_truth && drum_cell && g.key == "beat_f";
+            let bad = bound_fails(g.better, lo, hi, delta, strict);
             if bad {
                 fails.push(format!(
                     "FAIL {key}: {} {} (the {} bound {} is beyond the margin {delta})",
@@ -1282,8 +1279,31 @@ pub fn run(args: &[String]) -> Result<bool> {
     Ok(pass)
 }
 
+/// Whether a bound is beyond the margin. The drum-cell rule of O8 (design 7.3) wants the lower bound
+/// strictly above `-delta`, so a bound of exactly `-delta` fails there (`strict`); everywhere else a
+/// bound of exactly the margin passes.
+fn bound_fails(better: Better, lo: f64, hi: f64, delta: f64, strict: bool) -> bool {
+    match better {
+        Better::Higher if strict => lo <= -delta + 1e-12,
+        Better::Higher => lo < -delta - 1e-12,
+        Better::Lower => hi > delta + 1e-12,
+        Better::Neither => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_drum_truth_lower_bound_is_strictly_above_minus_the_margin() {
+        assert!(bound_fails(Better::Higher, -0.002, 0.0, 0.002, true));
+        assert!(!bound_fails(Better::Higher, -0.0019, 0.0, 0.002, true));
+        assert!(bound_fails(Better::Higher, -0.0021, 0.0, 0.002, true));
+        // outside the drum-truth rule a bound at the margin still passes
+        assert!(!bound_fails(Better::Higher, -0.002, 0.0, 0.002, false));
+        assert!(bound_fails(Better::Higher, -0.0021, 0.0, 0.002, false));
+        assert!(!bound_fails(Better::Lower, 0.0, 0.002, 0.002, true));
+    }
     use super::*;
     use serde_json::json;
 

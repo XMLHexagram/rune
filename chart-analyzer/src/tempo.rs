@@ -13,9 +13,9 @@ use crate::np::{argmax, argmin, hanning, mean, round_half_even, std};
 use crate::operators::{AcfEngine, AcfNorm, PadMode};
 use crate::params::Params;
 use crate::prior::SanitizedPrior;
+use crate::sweep::{floor_of, half, lag, peak, tail};
 
-/// The windows of `window_acfs`: the normalised autocorrelation of each, its centre time and its
-/// activity (the standard deviation of the onset strength in it).
+/// The windows of `window_acfs`: the normalised autocorrelation of each, its centre time and its activity (the standard deviation there).
 pub struct Windows {
     pub acfs: Vec<Vec<f64>>,
     pub centers: Vec<f64>,
@@ -39,10 +39,10 @@ fn cached_r2c_plan(n: usize) -> RealFftForward {
     Arc::clone(guard.entry(n).or_insert(plan))
 }
 
-use crate::sweep::{floor_of, half, lag, peak, tail};
 /// The longest lag (in frames) `window_acfs` keeps: four beats of the slowest tempo, or the longest
 /// multiple of the slowest lag `tempo_scores` reads when that is more than four (the default's
 /// multiples stop at 4, and its length is what it always was), with the multiple's own radius and room.
+/// With the default `Params` it is 485 lags (a test pins it).
 fn acf_lags(p: &Params) -> usize {
     let longest = floor_of(&p.multiples, 4.0_f64);
     let four = (lag(4.0) * 60.0 / p.min_bpm * FPS) as usize + 4;

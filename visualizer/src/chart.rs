@@ -3957,10 +3957,15 @@ mod tests {
         for octave in [126, -126, 127, -127] {
             assert!(decoded(octave).is_err(), "domain end {octave}");
         }
-        // Why 126: `2^-126` is the smallest normal `f32` and `2^-127` is subnormal. The consumer
-        // (`signals.rs:549`, `grid * 2f64.powi(octave)`) computes in `f64`, which stays normal far
-        // beyond this; the bound is the `f32` the tempo is stored in afterwards.
+        // Why 126: it is the symmetric bound of the normal `f32` exponents (`2^-126` is the smallest
+        // normal `f32` and `2^-127` is subnormal; `2^127` is still a normal `f32`). It is the guard's
+        // domain end, not the largest octave the consumer can use: the consumer (`signals.rs:549`,
+        // `grid * 2f64.powi(octave)`, then stored as an `f32`) overflows to infinity for a `grid`
+        // of 220 BPM from octave 121 on, so the exact upper end of the consumer is 120 there.
         assert!(2f32.powi(-126).is_normal() && !2f32.powi(-127).is_normal());
+        assert!(2f32.powi(127).is_normal());
         assert!(2f64.powi(-126).is_normal() && 2f64.powi(-127).is_normal());
+        assert!((220.0 * 2f64.powi(120)) as f32 <= f32::MAX);
+        assert!((220.0 * 2f64.powi(121)) as f32 == f32::INFINITY);
     }
 }

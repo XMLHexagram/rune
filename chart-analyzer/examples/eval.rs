@@ -1530,9 +1530,13 @@ fn main() -> Result<()> {
     }
     // Validating a point set the literals it names: a run starts from the defaults again.
     params_set::reset_literals(&a.sets)?;
-    if AUX.load(Ordering::Relaxed) && a.front_cache.is_none() {
-        bail!("--aux reads the Front cache: give --front-cache DIR");
-    }
+    check_aux_modes(
+        AUX.load(Ordering::Relaxed),
+        BEAT_FEATURES.get().is_some(),
+        a.front_cache.is_some(),
+        a.priors.is_some(),
+        a.drum_measure,
+    )?;
     // A cached Front cannot serve a sweep of a field the front end reads: refused before anything runs.
     let cache = match &a.front_cache {
         None => None,
@@ -1697,9 +1701,52 @@ fn sweep_points(sweep: Option<&str>, grid: &[String]) -> Result<Vec<Point>> {
     Ok(points)
 }
 
+/// The combinations of `--aux` and `--beat-features` that would run without doing what they say: both
+/// read the cached Front and go through `back_with_diag`, which takes no prior (a prior run would
+/// write `prior_mode` and ignore the prior), and the beat table is written only on that path.
+fn check_aux_modes(
+    aux: bool,
+    beat_features: bool,
+    front_cache: bool,
+    priors: bool,
+    drum_measure: bool,
+) -> Result<()> {
+    if (aux || beat_features) && !front_cache {
+        bail!("--aux and --beat-features read the Front cache: give --front-cache DIR");
+    }
+    if (aux || beat_features) && priors {
+        bail!(
+            "--aux and --beat-features do not go with --priors: the diagnostic back end takes no prior"
+        );
+    }
+    if beat_features && !(aux || drum_measure) {
+        bail!(
+            "--beat-features is written on the diagnostic path: give --aux or --drum-measure with it"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aux_and_beat_features_refuse_the_runs_that_would_ignore_them() {
+        // aux, beat_features, front_cache, priors, drum_measure
+        assert!(check_aux_modes(false, false, false, true, false).is_ok());
+        assert!(check_aux_modes(true, false, true, false, false).is_ok());
+        assert!(check_aux_modes(false, true, true, false, true).is_ok());
+        assert!(check_aux_modes(true, true, true, false, false).is_ok());
+        let e = |r: Result<()>| r.unwrap_err().to_string();
+        assert!(e(check_aux_modes(true, false, false, false, false)).contains("--front-cache"));
+        assert!(e(check_aux_modes(true, false, true, true, false)).contains("--priors"));
+        assert!(e(check_aux_modes(false, true, true, true, true)).contains("--priors"));
+        assert!(
+            e(check_aux_modes(false, true, true, false, false)).contains("--aux or --drum-measure")
+        );
+        assert!(e(check_aux_modes(false, true, false, false, true)).contains("--front-cache"));
+    }
 
     #[test]
     fn a_resume_must_match_the_folders_identity() {
