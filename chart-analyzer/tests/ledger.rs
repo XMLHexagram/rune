@@ -1403,7 +1403,7 @@ fn audit_covers_every_frozen_id_once() {
     audit_holds(
         &read("P5-PARAMS.md"),
         &ids,
-        &P5_MIGRATION,
+        &effective(),
         &inline_values,
         &disk,
     )

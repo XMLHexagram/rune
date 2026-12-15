@@ -2750,6 +2750,43 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
         );
     }
 
+    #[test]
+    fn rule_w_the_audit_follows_the_effective_table() {
+        let files = mem();
+        let p5 = [
+            pending("KEEP", "1"),
+            pending("CLS", "2"),
+            pending("GONE", "1"),
+        ];
+        let ids: Vec<String> = ["KEEP", "CLS", "GONE"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let values = BTreeMap::new();
+        let head = "# P5\n\n## Audit\n\n| ID | crate | declared at | consumers | masked |\n|---|---|---|---|---|\n";
+        let md = format!(
+            "{head}| `KEEP` | c | `src/a.rs:1` | what it does: `src/a.rs:1` (f) | no |\n\
+             | `CLS` | c | `src/a.rs:2` | no consumer found | no |\n\
+             | `GONE` | c | deleted (was `src/a.rs:9`) | no consumer found | no |\n"
+        );
+        // A legal dedup of GONE: the audit says `deleted`, which the raw P5 table (still `none`)
+        // does not accept, and the effective one does.
+        let mut dedup = wave(WaveKind::Dedup, "GONE", Dest::Delete, "");
+        dedup.parent = "CLS";
+        assert!(audit_holds(&md, &ids, &p5, &values, &files).is_err());
+        let eff = effective_migrations(&p5, &[dedup]);
+        assert_eq!(audit_holds(&md, &ids, &eff, &values, &files), Ok(()));
+        // A legal value change keeps its symbol where the audit says it is declared.
+        let change = wave(
+            WaveKind::ValueChange,
+            "KEEP",
+            Dest::KeepNone("no truth: x"),
+            "4",
+        );
+        let eff = effective_migrations(&p5, &[change, dedup]);
+        assert_eq!(audit_holds(&md, &ids, &eff, &values, &files), Ok(()));
+    }
+
     fn wave(kind: WaveKind, id: &'static str, dest: Dest, value: &'static str) -> WaveA {
         WaveA {
             id,

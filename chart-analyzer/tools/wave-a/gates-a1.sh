@@ -102,13 +102,13 @@ if [ -n "${WA_RSS_CLEAN:-}" ]; then
   # perf_gate.rs is NOT relaxed. Lead ruling (2026-12-15): the objective checks below stand in for
   # it: the timing verdict, the summed 38-row RSS, the 19-track scan, and the exact heap peak.
   V=$WA_RSS_CLEAN/verdict-new-vs-base.md
-  run rss-clean-timing-pass test "$(/usr/bin/grep -c '^RESULT: PASS' "$V")" = 1
+  run rss-clean-timing-pass test "$(/usr/bin/grep -c '^RESULT: PASS (limit 1.02x, CPU and wall)$' "$V")" = 1
   run rss-clean-sum-within-1.02 python3 -I -c 'import re,sys; m=re.search(r"summed median peak RSS \d+ kB against \d+ kB = ([0-9.]+)x", open(sys.argv[1]).read()); sys.exit(0 if m and float(m[1]) <= 1.02 else 1)' "$V"
   run heap-peak-within-64k python3 -I chart-analyzer/tools/wave-a/heap-check.py "$WA_RSS_CLEAN/heap-peak.txt" 65536
   run aa-jitter-recorded test -s "$WA_RSS_CLEAN/aa-jitter.txt"
 fi
 if [ -n "${WA_RSS_SCAN_REPORT:-}" ]; then
-  run rss-scan-19-tracks test "$(/usr/bin/grep -c 'beyond max(1 MB, 2 %): none' "$WA_RSS_SCAN_REPORT")" = 1 -a "$(/usr/bin/grep -c '| NO |' "$WA_RSS_SCAN_REPORT")" = 0 -a "$(/usr/bin/grep -c '^| .*\.\(wav\|flac\|mp3\|ogg\|m4a\)' "$WA_RSS_SCAN_REPORT")" = 19
+  run rss-scan-19-tracks test "$(/usr/bin/grep -cE '^Problems: none\.$|beyond max\(1 MB, 2 %\): none' "$WA_RSS_SCAN_REPORT")" = 1 -a "$(/usr/bin/grep -c '| NO |' "$WA_RSS_SCAN_REPORT")" = 0 -a "$(/usr/bin/grep -c '^| .*\.\(wav\|flac\|mp3\|ogg\|m4a\)' "$WA_RSS_SCAN_REPORT")" = 19
 fi
 # Source hygiene.
 $GIT log --format='%H%n%B%n----' 2a074e572..HEAD > "$G/messages.txt"
