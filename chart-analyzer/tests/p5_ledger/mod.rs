@@ -1616,6 +1616,150 @@ pub fn audit_holds(
     Ok(())
 }
 
+// ---- Wave A migration (TASK-4.39): a second table on top of the frozen P5 one ----
+
+/// What a Wave A entry says happened to an ID that was still `keep-none` at the end of Phase 5.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WaveKind {
+    /// The row gets a class label because of new evidence (a source or a derivation).
+    NewEvidence,
+    /// The row is removed because its value is now the value of `parent` (nothing is sourced).
+    Dedup,
+    /// The row stays `none` and its value changes (a declared, tested behaviour change).
+    ValueChange,
+}
+
+/// One declared move of Wave A. `FROZEN_NONE` and the P5 table are never edited: every change
+/// after Phase 5 is listed here, with its evidence, the test that pins it and the commit.
+#[derive(Debug, Clone, Copy)]
+pub struct WaveA {
+    pub id: &'static str,
+    pub kind: WaveKind,
+    /// `Class(label)` for new evidence, `Delete` for a dedup, `KeepNone(reason)` for a value change.
+    pub dest: Dest,
+    /// The value after the move (`""` for a dedup).
+    pub value: &'static str,
+    /// The surviving row a dedup folds into (`""` for the other kinds).
+    pub parent: &'static str,
+    /// `;`-separated evidence as in [`Migration::evidence`]; it must name a `test:`.
+    pub evidence: &'static str,
+    /// The commit that makes the move (hex hash, 7 to 40 digits).
+    pub commit: &'static str,
+}
+
+/// Rule W: the Wave A table is a set of declared, evidenced moves of IDs that were `keep-none` at
+/// Phase 5, and nothing else. `p5` is the crate's P5 table.
+pub fn wave_a_table_holds(wave: &[WaveA], p5: &[Migration], env: &Env) -> Result<(), String> {
+    let mut seen: Vec<&str> = vec![];
+    for w in wave {
+        let id = w.id;
+        if seen.contains(&id) {
+            return Err(format!("{id}: is declared twice in the Wave A table"));
+        }
+        seen.push(id);
+        let base = p5
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| format!("{id}: is not an ID of the P5 table"))?;
+        if !matches!(base.dest, Dest::KeepNone(_)) {
+            return Err(format!("{id}: had already left `none` at Phase 5"));
+        }
+        let hash = w.commit;
+        if !((7..=40).contains(&hash.len()) && hash.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err(format!("{id}: {hash:?} is not a commit hash"));
+        }
+        let ev = parts(w.evidence);
+        if !ev.iter().any(|p| p.starts_with("test:")) {
+            return Err(format!("{id}: a Wave A move names the test that pins it"));
+        }
+        if ev.contains(&PENDING) {
+            return Err(format!("{id}: a Wave A move needs evidence, not `pending`"));
+        }
+        match (w.kind, w.dest) {
+            (WaveKind::NewEvidence, Dest::Class(label)) => {
+                if class_word_of(label) == "none" {
+                    return Err(format!("{id}: new evidence gives a class, not `none`"));
+                }
+                if w.value.is_empty() || !w.parent.is_empty() {
+                    return Err(format!("{id}: new evidence has a value and no parent"));
+                }
+            }
+            (WaveKind::ValueChange, Dest::KeepNone(reason)) => {
+                if reason == PENDING || w.value.is_empty() || w.value == base.value {
+                    return Err(format!(
+                        "{id}: a value change has a reason, and a value other than {:?}",
+                        base.value
+                    ));
+                }
+                if !w.parent.is_empty() {
+                    return Err(format!("{id}: a value change has no parent"));
+                }
+            }
+            (WaveKind::Dedup, Dest::Delete) => {
+                if w.parent.is_empty() || !w.value.is_empty() {
+                    return Err(format!(
+                        "{id}: a dedup names the parent row it folds into and has no value"
+                    ));
+                }
+                if wave
+                    .iter()
+                    .any(|o| o.id == w.parent && o.dest == Dest::Delete)
+                {
+                    return Err(format!("{id}: the parent {} is itself deleted", w.parent));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{id}: the kind {:?} does not go with the destination {:?}",
+                    w.kind, w.dest
+                ));
+            }
+        }
+        // The evidence resolves: for a dedup the test names the surviving parent row.
+        if w.kind == WaveKind::Dedup {
+            for part in &ev {
+                let m = Migration {
+                    id: w.parent,
+                    dest: Dest::KeepNone(PENDING),
+                    value: "",
+                    evidence: w.evidence,
+                    place: "",
+                };
+                evidence_part_ok(part, &m, env)?;
+            }
+        } else {
+            let m = Migration {
+                id,
+                dest: w.dest,
+                value: w.value,
+                evidence: w.evidence,
+                place: base.place,
+            };
+            evidence_and_labels_hold(&[m], env)?;
+        }
+    }
+    Ok(())
+}
+
+fn class_word_of(label: &str) -> &str {
+    label.split(" (").next().unwrap_or(label).trim()
+}
+
+/// The `(ID, value)` pairs a Wave A value change makes legal for a `none` row.
+pub fn wave_a_none_values(wave: &[WaveA]) -> Vec<(String, String)> {
+    wave.iter()
+        .filter(|w| w.kind == WaveKind::ValueChange)
+        .map(|w| (w.id.to_string(), w.value.to_string()))
+        .collect()
+}
+
+/// How many rows leave class `none` in Wave A (new evidence or a dedup).
+pub fn wave_a_left_none(wave: &[WaveA]) -> usize {
+    wave.iter()
+        .filter(|w| matches!(w.kind, WaveKind::NewEvidence | WaveKind::Dedup))
+        .count()
+}
+
 // ---- Synthetic tables: each rule refuses what it must ----
 
 #[cfg(test)]
@@ -2569,6 +2713,134 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
                 ("runtime.toml".to_string(), 12),
                 ("examples/x.rs".to_string(), 5)
             ]
+        );
+    }
+
+    fn wave(kind: WaveKind, id: &'static str, dest: Dest, value: &'static str) -> WaveA {
+        WaveA {
+            id,
+            kind,
+            dest,
+            value,
+            parent: "",
+            evidence: "test:pins_cls",
+            commit: "abcdef0",
+        }
+    }
+
+    #[test]
+    fn rule_w_wave_a_moves_are_declared_and_evidenced() {
+        let files = mem();
+        let env = env_of(&files, &[]);
+        let p5 = [
+            pending("CLS", "2"),
+            pending("KEEP", "1"),
+            pending("REASON", "3"),
+        ];
+        assert_eq!(
+            wave_a_table_holds(&[], &p5, &env),
+            Ok(()),
+            "an empty table is fine"
+        );
+        let class_move = wave(
+            WaveKind::NewEvidence,
+            "CLS",
+            Dest::Class("C (structural: pins_cls)"),
+            "2",
+        );
+        assert_eq!(wave_a_table_holds(&[class_move], &p5, &env), Ok(()));
+        assert_eq!(wave_a_left_none(&[class_move]), 1);
+        // A value change keeps the row `none` and declares the new value.
+        let change = wave(
+            WaveKind::ValueChange,
+            "CLS",
+            Dest::KeepNone("no truth: x"),
+            "3",
+        );
+        assert_eq!(wave_a_table_holds(&[change], &p5, &env), Ok(()));
+        assert_eq!(
+            wave_a_none_values(&[change]),
+            [("CLS".to_string(), "3".to_string())]
+        );
+        assert_eq!(wave_a_left_none(&[change]), 0);
+        let same = wave(
+            WaveKind::ValueChange,
+            "CLS",
+            Dest::KeepNone("no truth: x"),
+            "2",
+        );
+        assert!(
+            wave_a_table_holds(&[same], &p5, &env).is_err(),
+            "no change of value"
+        );
+        // A dedup folds into a parent that a test names; it is not new evidence.
+        let mut dedup = wave(WaveKind::Dedup, "KEEP", Dest::Delete, "");
+        dedup.parent = "CLS";
+        assert_eq!(wave_a_table_holds(&[dedup], &p5, &env), Ok(()));
+        assert_eq!(wave_a_left_none(&[dedup]), 1);
+        let mut orphan = dedup;
+        orphan.parent = "";
+        assert!(
+            wave_a_table_holds(&[orphan], &p5, &env).is_err(),
+            "a dedup needs a parent"
+        );
+        // Undeclared or unevidenced moves are refused.
+        let unknown = wave(
+            WaveKind::NewEvidence,
+            "NOPE",
+            Dest::Class("C (structural: pins_cls)"),
+            "2",
+        );
+        assert!(
+            wave_a_table_holds(&[unknown], &p5, &env)
+                .unwrap_err()
+                .contains("not an ID")
+        );
+        let twice = [class_move, class_move];
+        assert!(
+            wave_a_table_holds(&twice, &p5, &env)
+                .unwrap_err()
+                .contains("twice")
+        );
+        let mut no_test = class_move;
+        no_test.evidence = "commit:abcdef0";
+        assert!(
+            wave_a_table_holds(&[no_test], &p5, &env)
+                .unwrap_err()
+                .contains("names the test")
+        );
+        let mut bad_test = class_move;
+        bad_test.evidence = "test:no_such_test";
+        assert!(wave_a_table_holds(&[bad_test], &p5, &env).is_err());
+        let mut bad_hash = class_move;
+        bad_hash.commit = "xyz";
+        assert!(
+            wave_a_table_holds(&[bad_hash], &p5, &env)
+                .unwrap_err()
+                .contains("commit hash")
+        );
+        let to_none = wave(WaveKind::NewEvidence, "CLS", Dest::Class("none"), "2");
+        assert!(
+            wave_a_table_holds(&[to_none], &p5, &env).is_err(),
+            "a class, not none"
+        );
+        let mismatched = wave(WaveKind::NewEvidence, "CLS", Dest::Delete, "");
+        assert!(
+            wave_a_table_holds(&[mismatched], &p5, &env)
+                .unwrap_err()
+                .contains("does not go with")
+        );
+        // An ID that left `none` at Phase 5 cannot move again.
+        let left = [class(
+            "CLS",
+            "C (structural: pins_cls)",
+            "2",
+            "commit:abcdef0",
+        )];
+        assert!(
+            wave_a_table_holds(&[class_move], &left, &env)
+                .unwrap_err()
+                .contains("already left")
         );
     }
 }

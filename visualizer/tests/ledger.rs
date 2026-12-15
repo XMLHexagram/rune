@@ -25,9 +25,10 @@ use std::path::Path;
 #[path = "../../chart-analyzer/tests/p5_ledger/mod.rs"]
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, audit_holds, cited_lines, class, covers_every_frozen_id_once,
-    delete, dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for,
-    is_inline, keep_none, literals, mirrors_hold, table_rows,
+    Dest, Disk, Env, Migration, WaveA, audit_holds, cited_lines, class,
+    covers_every_frozen_id_once, delete, dest_of, destinations_hold, evidence_and_labels_hold,
+    inline_cell_holds, is_class_for, is_inline, keep_none, literals, mirrors_hold, table_rows,
+    wave_a_none_values, wave_a_table_holds,
 };
 
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
@@ -1177,13 +1178,29 @@ fn missing_protocol(rows: &[Row], exists: impl Fn(&str) -> bool) -> Option<Strin
     None
 }
 
+/// The moves of Wave A (TASK-4.39) after Phase 5: new evidence, dedups and declared value changes,
+/// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
+const WAVE_A: [WaveA; 0] = [];
+
+#[test]
+fn wave_a_moves_are_declared_and_evidenced() {
+    let disk = Disk::here();
+    wave_a_table_holds(&WAVE_A, &P5_MIGRATION, &env(&disk)).unwrap();
+}
+
 #[test]
 fn only_the_frozen_rows_are_none_and_a_class_d_row_names_its_protocol() {
     let md = read("PARAMS.md");
+    // A Wave A value change is a declared exception: the row may show its declared value.
+    let declared = wave_a_none_values(&WAVE_A);
     let named: Vec<(String, String)> = rows(&md)
         .into_iter()
         .filter(|r| class_word(&r.class) == "none")
         .map(|r| (r.name, r.value))
+        .map(|(n, v)| match FROZEN_NONE.iter().find(|(f, _)| *f == n) {
+            Some((_, was)) if declared.contains(&(n.clone(), v.clone())) => (n, was.to_string()),
+            _ => (n, v),
+        })
         .collect();
     let inline: Vec<String> = inline_rows(&md)
         .into_iter()

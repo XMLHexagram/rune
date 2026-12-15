@@ -21,10 +21,10 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, audit_holds, class, compat_v1_file_rows,
+    Dest, Disk, Env, Migration, WaveA, audit_holds, class, compat_v1_file_rows,
     covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold,
     evidence_and_labels_hold, inline_cell_holds, inline_rows, is_class_for, is_inline, keep_none,
-    mirrors_hold, relocate, table_rows,
+    mirrors_hold, relocate, table_rows, wave_a_left_none, wave_a_none_values, wave_a_table_holds,
 };
 
 /// The files whose constants the ledger covers.
@@ -1308,6 +1308,10 @@ const POLICY_FROZEN: [&str; 19] = [
     "energy_high_start",
 ];
 
+/// The moves of Wave A (TASK-4.39) after Phase 5: new evidence, dedups and declared value changes,
+/// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
+const WAVE_A: [WaveA; 0] = [];
+
 fn frozen_pairs() -> Vec<(String, String)> {
     FROZEN_NONE
         .iter()
@@ -1351,6 +1355,12 @@ fn migration_covers_every_frozen_id_once() {
 fn migration_destinations_hold() {
     let disk = Disk::here();
     destinations_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+}
+
+#[test]
+fn wave_a_moves_are_declared_and_evidenced() {
+    let disk = Disk::here();
+    wave_a_table_holds(&WAVE_A, &P5_MIGRATION, &env(&disk)).unwrap();
 }
 
 #[test]
@@ -1526,7 +1536,10 @@ fn the_frozen_none_list_is_the_122_rows_of_75f32794a() {
 fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
     let md = read("PARAMS.md");
     let candidate = none_rows(&md);
-    none_is_within(&candidate, &frozen()).unwrap();
+    // A Wave A value change is a declared exception; nothing else may be new.
+    let mut allowed = frozen();
+    allowed.extend(wave_a_none_values(&WAVE_A));
+    none_is_within(&candidate, &allowed).unwrap();
     // The rows of class `none` left are the 122 less the entries that moved (`delete`,
     // `relocate`, `class(...)`): a `keep-none(reason)` row is still class `none`.
     let moved = P5_MIGRATION
@@ -1534,7 +1547,8 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         .filter(|m| !matches!(m.dest, Dest::KeepNone(_)))
         .count();
     assert!(moved >= deletes(&P5_MIGRATION));
-    assert_eq!(candidate.len(), 122 - moved);
+    let left = wave_a_left_none(&WAVE_A);
+    assert_eq!(candidate.len(), 122 - moved - left);
     assert!(
         !candidate.iter().any(|(n, _)| n == "MIN_SECONDS"),
         "MIN_SECONDS is deleted"
@@ -1545,9 +1559,9 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         "the constant is gone from back.rs"
     );
     assert!(
-        md.contains(&format!("none {}**", 122 - moved)),
+        md.contains(&format!("none {}**", 122 - moved - left)),
         "the counts line of PARAMS.md says none {}",
-        122 - moved
+        122 - moved - left
     );
 }
 
