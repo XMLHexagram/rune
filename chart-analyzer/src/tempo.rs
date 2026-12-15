@@ -213,8 +213,8 @@ pub struct OctaveEvidence {
     pub prior_shifted: bool,
     pub song_feel: f64,
     /// The lag index nearest to twice and to half the period of `j_final`, their bpm and whether
-    /// each is within `double_tolerance` of the exact octave (a lag at the end of the range may
-    /// not be).
+    /// each exists: the lag twice or half the choice's is within half a frame of the lags searched
+    /// (`octave_lag_exists`), which a lag at the end of the range may not be.
     pub j_slow: usize,
     pub j_fast: usize,
     pub slow_valid: bool,
@@ -248,7 +248,7 @@ pub fn tempo_diag(odf: &[f64], song_feel: f64, w_song: f64, p: &Params) -> (Temp
 
 /// The octave `challenger` of the song's choice `j` that a tempo hint `(bpm, confidence)` moves the
 /// choice to, with the centre of the prior it was chosen with (log2 bpm); `None` when the choice
-/// stays. Only an octave (twice or half the tempo, within `double_tolerance`) whose whole-song
+/// stays. Only an octave (twice or half the tempo, a lag the search has: `octave_lag_exists`) whose whole-song
 /// `total` is within `prior_tempo_tie_delta` of the song's strongest (`total[j_flat] / (1 + delta)` or
 /// more) is a challenger; the choice and the challenger are re-ranked by `total` times a
 /// Gaussian (`prior_tempo_sigma_oct` wide) around the prior centre `log2(prior_bpm)` pulled towards
@@ -281,8 +281,8 @@ fn prior_challenger(
     let slow = near(2.0 * lags[j] as f64);
     let fast = near(lags[j] as f64 / 2.0);
     let candidates = [
-        ((bpm[j] / bpm[slow] - 2.0).abs() < p.double_tolerance).then_some(slow),
-        ((bpm[fast] / bpm[j] - 2.0).abs() < p.double_tolerance).then_some(fast),
+        octave_lag_exists(lags, 2.0 * lags[j] as f64).then_some(slow),
+        octave_lag_exists(lags, lags[j] as f64 / 2.0).then_some(fast),
     ];
     let (hint_bpm, conf) = hint;
     let centre = p.prior_bpm.log2();
@@ -361,7 +361,7 @@ pub fn tempo_diag_with_prior(
                 .map(|&l| (l as f64 - half).abs())
                 .collect::<Vec<_>>(),
         );
-        if (bpm[double] / bpm[j] - 2.0).abs() < p.double_tolerance {
+        if octave_lag_exists(&lags, half) {
             j = double;
             feel_fast_fired = true;
         }
@@ -378,7 +378,6 @@ pub fn tempo_diag_with_prior(
         [j_prior, j, j_flat],
         feel_fast_fired,
         song_feel,
-        p,
     );
     octave.prior_shifted = prior_shifted;
     let path = tempo_path(&scores, &act, &bpm, Some(&path_prior), j, p);
@@ -460,6 +459,17 @@ fn tempo_path(
     viterbi(&emit, &log_bpm, p)
 }
 
+/// Whether a lag of `target` frames (twice or half a lag of the search) is one the search has:
+/// it is within half a frame of the range, `[lag_min - 0.5, lag_max + 0.5]`, so that the nearest
+/// whole lag is one of `lags` (which are consecutive). Closed: half a frame past the end still
+/// rounds to the end.
+fn octave_lag_exists(lags: &[usize], target: f64) -> bool {
+    match (lags.first(), lags.last()) {
+        (Some(&lo), Some(&hi)) => target >= lo as f64 - 0.5 && target <= hi as f64 + 0.5,
+        _ => false,
+    }
+}
+
 /// The octave record of `tempo_diag`: `js` are the lag indices of the prior's choice, the final
 /// one and the one without the prior.
 fn octave_evidence(
@@ -469,7 +479,6 @@ fn octave_evidence(
     js: [usize; 3],
     feel_fast_fired: bool,
     song_feel: f64,
-    p: &Params,
 ) -> OctaveEvidence {
     let [j_prior, j_final, j_flat] = js;
     let near = |target: f64| {
@@ -495,8 +504,8 @@ fn octave_evidence(
         song_feel,
         j_slow,
         j_fast,
-        slow_valid: (bpm[j_final] / bpm[j_slow] - 2.0).abs() < p.double_tolerance,
-        fast_valid: (bpm[j_fast] / bpm[j_final] - 2.0).abs() < p.double_tolerance,
+        slow_valid: octave_lag_exists(lags, 2.0 * lags[j_final] as f64),
+        fast_valid: octave_lag_exists(lags, lags[j_final] as f64 / 2.0),
         r_slow: ratio(j_slow),
         r_fast: ratio(j_fast),
     }
@@ -669,7 +678,7 @@ mod tests {
     /// are `total` and whose choice is the lag index 0.
     fn evidence(lags: &[usize], total: &[f64]) -> OctaveEvidence {
         let bpm: Vec<f64> = lags.iter().map(|&l| 60.0 * FPS / l as f64).collect();
-        octave_evidence(lags, &bpm, total, [0, 0, 0], false, 5.0, &Params::default())
+        octave_evidence(lags, &bpm, total, [0, 0, 0], false, 5.0)
     }
 
     #[test]
@@ -1010,5 +1019,45 @@ mod tests {
                 .zip(b.iter().flatten())
                 .all(|(u, v)| u.to_bits() == v.to_bits())
         );
+    }
+
+    /// An octave is a lag the search has: twice or half the choice's lag must be within half a
+    /// frame of the range `min_bpm` and `max_bpm` give (`tempo_lags`), closed at both ends. This
+    /// replaces a tolerance on the bpm ratio (0.1): at the default range the two differ where the
+    /// nearest lag was a long way from the target, lags 52 (fast) and 61 to 63 (slow).
+    #[test]
+    fn an_octave_is_a_lag_the_search_has_within_half_a_frame_of_min_bpm_and_max_bpm() {
+        let p = Params::default();
+        let lags = tempo_lags(&p);
+        let lag_min = (60.0 / p.max_bpm * FPS) as usize;
+        let lag_max = (60.0 / p.min_bpm * FPS) as usize;
+        assert_eq!((lag_min, lag_max), (27, 120));
+        assert_eq!(
+            (*lags.first().unwrap(), *lags.last().unwrap()),
+            (lag_min, lag_max)
+        );
+        // Closed at the ends: half a frame past still rounds to the end, the next float does not.
+        assert!(octave_lag_exists(&lags, lag_max as f64 + 0.5));
+        assert!(!octave_lag_exists(&lags, (lag_max as f64 + 0.5).next_up()));
+        assert!(octave_lag_exists(&lags, lag_min as f64 - 0.5));
+        assert!(!octave_lag_exists(
+            &lags,
+            (lag_min as f64 - 0.5).next_down()
+        ));
+        let bpm: Vec<f64> = lags.iter().map(|&l| 60.0 * FPS / l as f64).collect();
+        let at = |lag: usize| lags.iter().position(|&l| l == lag).unwrap();
+        let total = vec![1.0; lags.len()];
+        let valid = |lag: usize| {
+            let e = octave_evidence(&lags, &bpm, &total, [at(lag); 3], false, 5.0);
+            (e.slow_valid, e.fast_valid)
+        };
+        // 60 doubles to 120, the last lag; 61 doubles past the end (old: valid, 122 against 120).
+        assert!(valid(60).0);
+        assert!(!valid(61).0);
+        assert!(!valid(63).0);
+        // 54 halves to 27, the first lag; 53 to 26.5 (still rounds to 27); 52 to 26 (old: valid).
+        assert!(valid(54).1);
+        assert!(valid(53).1);
+        assert!(!valid(52).1);
     }
 }

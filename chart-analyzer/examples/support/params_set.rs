@@ -200,7 +200,6 @@ fields! {
     feel_band: (f64, f64),
     feel_fast: f64,
     fast_below: f64,
-    double_tolerance: f64,
     tempo_change: f64,
     anchor_width: f64,
     evidence_floor: f64,

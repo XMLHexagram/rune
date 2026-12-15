@@ -143,8 +143,6 @@ pub struct Params {
     /// below `fast_below` bpm: 105 bpm hardcore sounds like 210.
     pub feel_fast: f64,
     pub fast_below: f64,
-    /// The double's tempo has to be this close (as a ratio, from 2) to count.
-    pub double_tolerance: f64,
     /// What changing the tempo costs from one window to the next (a second apart), per octave
     /// squared.
     pub tempo_change: f64,
@@ -349,7 +347,6 @@ impl Default for Params {
             feel_band: (0.5, 12.0),
             feel_fast: 5.8,
             fast_below: 108.0,
-            double_tolerance: 0.1,
             tempo_change: 30.0,
             anchor_width: 0.75,
             evidence_floor: 1e-3,
@@ -694,7 +691,6 @@ impl Params {
         ordered(p.feel_band, "feel_band")?;
         non_negative(p.feel_fast, "feel_fast")?;
         positive(p.fast_below, "fast_below")?;
-        non_negative(p.double_tolerance, "double_tolerance")?;
         non_negative(p.tempo_change, "tempo_change")?;
         positive(p.anchor_width, "anchor_width")?;
         ensure(

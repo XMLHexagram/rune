@@ -213,7 +213,9 @@ mod tests {
         let o = d.octave.expect("a 20 s song has a tempo");
         assert_eq!(o.bpm.len(), o.total.len());
         if o.slow_valid {
-            assert!((o.bpm[o.j_final] / o.bpm[o.j_slow] - 2.0).abs() < p.double_tolerance);
+            // The lag twice the choice's is one the search has (within half a frame of its end).
+            let lag = |j: usize| (60.0 * crate::front::FPS / o.bpm[j]).round();
+            assert!(2.0 * lag(o.j_final) <= lag(o.bpm.len() - 1) + 0.5);
         }
         assert!((o.r_slow - o.total[o.j_slow] / o.total[o.j_final]).abs() < 1e-6);
         assert_eq!(o.j_flat, crate::np::argmax(&o.total));

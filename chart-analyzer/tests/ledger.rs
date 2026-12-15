@@ -1310,7 +1310,17 @@ const POLICY_FROZEN: [&str; 19] = [
 
 /// The moves of Wave A (TASK-4.39) after Phase 5: new evidence, dedups and declared value changes,
 /// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
-const WAVE_A: [WaveA; 2] = [
+const WAVE_A: [WaveA; 3] = [
+    WaveA {
+        id: "Params::double_tolerance",
+        kind: WaveKind::Dedup,
+        dest: Dest::Delete,
+        value: "",
+        parent: "Params::min_bpm",
+        evidence: "test:an_octave_is_a_lag_the_search_has_within_half_a_frame_of_min_bpm_and_max_bpm",
+        // The commit at which the deleted row was last alive.
+        commit: "bac2fbeff",
+    },
     WaveA {
         id: "Params::half_beat_min",
         kind: WaveKind::Dedup,

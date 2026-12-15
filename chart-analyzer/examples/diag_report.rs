@@ -207,8 +207,8 @@ fn tau_report(tracks: &[Track], out: &mut String) {
         "`r_slow = total[slow] / total[j]` and `r_fast = total[fast] / total[j]`, where `j` is the lag \
          the analyzer ends with (today's choice, after the prior and `feel_fast`), `slow` the lag \
          nearest twice its period (half its bpm) and `fast` the lag nearest half its period. A \
-         candidate counts only when its bpm is within `double_tolerance` (10 %) of the exact octave \
-         (the lag range may end first). Totals are the whole-song window scores before the prior. \
+         candidate counts only when its lag (twice or half the choice's) is within half a frame of the \
+         lags searched (the lag range may end first). Totals are the whole-song window scores before the prior. \
          Tracks: dev only.\n"
     );
     let evid: Vec<(&Track, Octave)> = tracks
