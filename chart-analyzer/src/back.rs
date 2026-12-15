@@ -171,12 +171,12 @@ pub fn find_beats(odf: &[f64], km: &[f64], period: &[f64], params: &Params) -> V
     // Where kick and snare fall on every other beat the path may step two beats at a time: put
     // the missing beats back, never slower than the tempo found above.
     if b.len() > 2 {
+        // A step of over `skipped_beat` periods (1.5: the edge between one beat and two) has a
+        // beat missing in its middle; the test is `skipped_midpoints`, shared with the meter
+        // search (`meter.rs`), and stays the float expression `gap > skipped_beat * period`.
+        // (These lines keep the numbering of the audit rows of `P5-PARAMS.md`.)
         let mut with: Vec<usize> = b.clone();
-        for w in b.windows(2) {
-            if (w[1] - w[0]) as f64 > params.skipped_beat * period[w[0]] {
-                with.push((w[0] + w[1]) / 2);
-            }
-        }
+        with.extend(skipped_midpoints(&b, period, params.skipped_beat));
         with.sort_unstable();
         b = with;
     }
@@ -809,6 +809,25 @@ fn back_impl(
     (chart, nf, r.octave, r.odd)
 }
 
+/// The frames at which the beats `found` skipped a beat: the middle of every step longer than
+/// `skipped_beat` periods (the period at the step's start). Used for the beats here and for the
+/// eighth notes of the meter search (`meter.rs`).
+///
+/// `skipped_beat` is 1.5 because the step is read as the nearest whole number of periods: a step
+/// of `g` periods is one beat for `g < 1.5` and two for `g > 1.5`, and 1.5 is the exact edge
+/// between the two. The comparison stays the float expression `gap > skipped_beat * period`, so
+/// that exactly 1.5 periods is one beat and the next float above it is two.
+pub(crate) fn skipped_midpoints<'a>(
+    found: &'a [usize],
+    period: &'a [f64],
+    skipped_beat: f64,
+) -> impl Iterator<Item = usize> + 'a {
+    found
+        .windows(2)
+        .filter(move |w| (w[1] - w[0]) as f64 > skipped_beat * period[w[0]])
+        .map(|w| (w[0] + w[1]) / 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +866,58 @@ mod tests {
         near(pulse_confidence(&fast, &p), [0.0, 0.5]);
         near(pulse_confidence(&slow, &p), [1.0, 1.0]);
         assert!(pulse_confidence(&[], &p).is_empty());
+    }
+
+    /// `skipped_beat` is the exact edge between one beat and two: a step of `g` periods is read as
+    /// the nearest whole number of beats, so it is a skipped beat only when `g` is over 1.5.
+    #[test]
+    fn skipped_beat_is_the_edge_between_one_beat_and_two() {
+        let skipped_beat = Params::default().skipped_beat;
+        assert_eq!(skipped_beat, 1.5);
+        let at = |gap: usize, period: f64| -> Vec<usize> {
+            skipped_midpoints(&[10, 10 + gap], &vec![period; 11 + gap], skipped_beat).collect()
+        };
+        // Exactly 1.5 periods (6 frames of a 4-frame period) is one beat: nothing is put back.
+        assert_eq!(at(6, 4.0), Vec::<usize>::new());
+        // The next float above 1.5 periods (the period one float below) is two beats.
+        assert_eq!(at(6, 4.0_f64.next_down()), vec![13]);
+        // And from the other side: the gap's own float above 1.5 times the period.
+        assert_eq!(at(7, 4.0), vec![13]);
+        assert_eq!(at(5, 4.0), Vec::<usize>::new());
+        // The same as the nearest whole number of periods, away from the tie.
+        for g in 2..400usize {
+            for k in 1..=40 {
+                let period = 1.0 + k as f64 * 0.37;
+                let ratio = g as f64 / period;
+                if (ratio - 1.5).abs() < 1e-9 {
+                    continue;
+                }
+                let two_or_more = ratio.round() >= 2.0;
+                assert_eq!(
+                    !at(g, period).is_empty(),
+                    two_or_more,
+                    "gap {g} period {period}"
+                );
+            }
+        }
+    }
+
+    /// The beat path puts a skipped beat back on the same edge (`Params::skipped_beat`): beats six
+    /// frames apart under a period of exactly 4 are kept, under one float less than 4 the middle
+    /// beat is put back.
+    #[test]
+    fn find_beats_puts_a_beat_back_only_over_one_and_a_half_periods() {
+        let p = Params::default();
+        assert_eq!(p.skipped_beat, 1.5);
+        let n = 80;
+        let odf: Vec<f64> = (0..n)
+            .map(|i| if i % 6 == 3 { 50.0 } else { 0.0 })
+            .collect();
+        let km = vec![0.0; n];
+        let exact = find_beats(&odf, &km, &vec![4.0; n], &p);
+        let below = find_beats(&odf, &km, &vec![4.0_f64.next_down(); n], &p);
+        assert!(exact.windows(2).all(|w| w[1] - w[0] == 6), "{exact:?}");
+        assert!(below.len() > exact.len(), "{below:?} vs {exact:?}");
+        assert!(below.windows(2).all(|w| w[1] - w[0] == 3), "{below:?}");
     }
 }

@@ -406,11 +406,11 @@ fn search(f: &Front, nc: usize, r: &Rhythm, params: &Params, scale: f64) -> Opti
     let found = dp_beats(&steered, &half, params.beat_tightness);
     // Put back what the path skipped, as `find_beats` does for the beats.
     let mut frames: Vec<usize> = found.clone();
-    for w in found.windows(2) {
-        if (w[1] - w[0]) as f64 > params.skipped_beat * half[w[0]] {
-            frames.push((w[0] + w[1]) / 2);
-        }
-    }
+    frames.extend(crate::back::skipped_midpoints(
+        &found,
+        &half,
+        params.skipped_beat,
+    ));
     frames.sort_unstable();
     frames.dedup();
     let grid: Vec<f64> = frames.iter().map(|&i| i as f64 / FPS).collect();

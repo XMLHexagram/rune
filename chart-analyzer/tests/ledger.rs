@@ -21,7 +21,7 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, audit_holds, class, compat_v1_file_rows,
+    Dest, Disk, Env, Migration, WaveA, WaveKind, audit_holds, class, compat_v1_file_rows,
     covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold, effective_migrations,
     evidence_and_labels_hold, inline_cell_holds, inline_rows, is_class_for, is_inline, keep_none,
     mirrors_hold, relocate, table_rows, wave_a_left_none, wave_a_none_values, wave_a_table_holds,
@@ -1310,7 +1310,18 @@ const POLICY_FROZEN: [&str; 19] = [
 
 /// The moves of Wave A (TASK-4.39) after Phase 5: new evidence, dedups and declared value changes,
 /// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
-const WAVE_A: [WaveA; 0] = [];
+const WAVE_A: [WaveA; 1] = [WaveA {
+    id: "Params::skipped_beat",
+    kind: WaveKind::NewEvidence,
+    dest: Dest::Class(
+        "C (derivation: the nearest whole number of periods, 1.5 is the edge between one beat and two)",
+    ),
+    value: "1.5",
+    parent: "",
+    evidence: "test:skipped_beat_is_the_edge_between_one_beat_and_two;test:find_beats_puts_a_beat_back_only_over_one_and_a_half_periods",
+    // The commit the move is laid on (its parent): a commit cannot name itself.
+    commit: "8b5b7c50a",
+}];
 
 /// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
 fn effective() -> Vec<Migration> {
