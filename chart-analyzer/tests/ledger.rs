@@ -1310,18 +1310,30 @@ const POLICY_FROZEN: [&str; 19] = [
 
 /// The moves of Wave A (TASK-4.39) after Phase 5: new evidence, dedups and declared value changes,
 /// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
-const WAVE_A: [WaveA; 1] = [WaveA {
-    id: "Params::skipped_beat",
-    kind: WaveKind::NewEvidence,
-    dest: Dest::Class(
-        "C (derivation: the nearest whole number of periods, 1.5 is the edge between one beat and two)",
-    ),
-    value: "1.5",
-    parent: "",
-    evidence: "test:skipped_beat_is_the_edge_between_one_beat_and_two;test:find_beats_puts_a_beat_back_only_over_one_and_a_half_periods",
-    // The commit the move is laid on (its parent): a commit cannot name itself.
-    commit: "8b5b7c50a",
-}];
+const WAVE_A: [WaveA; 2] = [
+    WaveA {
+        id: "Params::half_beat_min",
+        kind: WaveKind::Dedup,
+        dest: Dest::Delete,
+        value: "",
+        parent: "Params::half_beat_span",
+        evidence: "test:the_half_beat_check_needs_more_than_half_a_span_of_beats",
+        // The commit at which the deleted row was last alive.
+        commit: "06f7cda91",
+    },
+    WaveA {
+        id: "Params::skipped_beat",
+        kind: WaveKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the nearest whole number of periods, 1.5 is the edge between one beat and two)",
+        ),
+        value: "1.5",
+        parent: "",
+        evidence: "test:skipped_beat_is_the_edge_between_one_beat_and_two;test:find_beats_puts_a_beat_back_only_over_one_and_a_half_periods",
+        // The commit the move is laid on (its parent): a commit cannot name itself.
+        commit: "8b5b7c50a",
+    },
+];
 
 /// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
 fn effective() -> Vec<Migration> {

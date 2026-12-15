@@ -170,7 +170,6 @@ fields! {
     pulse_percentile: f64,
     skipped_beat: f64,
     half_beat_span: usize,
-    half_beat_min: usize,
     bpm_span: usize,
     near_frames: usize,
     meter_min_beats: usize,

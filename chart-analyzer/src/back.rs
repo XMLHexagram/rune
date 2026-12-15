@@ -183,7 +183,7 @@ pub fn find_beats(odf: &[f64], km: &[f64], period: &[f64], params: &Params) -> V
     // Where the half-beat points carry more kick and snare than the beats around them (16
     // beats either way), the beats there are off by half.
     let mids: Vec<usize> = b.windows(2).map(|w| (w[0] + w[1]) / 2).collect();
-    if mids.len() > params.half_beat_min {
+    if mids.len() > params.half_beat_span / 2 {
         let before = &b[..b.len() - 1];
         let on = uniform_filter1d(
             &near_max(km, before, params.near_frames),
@@ -919,5 +919,35 @@ mod tests {
         assert!(exact.windows(2).all(|w| w[1] - w[0] == 6), "{exact:?}");
         assert!(below.len() > exact.len(), "{below:?} vs {exact:?}");
         assert!(below.windows(2).all(|w| w[1] - w[0] == 3), "{below:?}");
+    }
+
+    /// The half-beat check runs on more than `half_beat_span / 2` beats (the span's own half, which is
+    /// 8 at the default span of 16, the number the check once had as a field of its own): with
+    /// nine half-beat points it runs under a span of 16 (9 > 8) and not under a span of 18 (9 > 9
+    /// is false). Here the kick and snare sit on the half-beat points, so a check that runs
+    /// moves the beats onto them.
+    #[test]
+    fn the_half_beat_check_needs_more_than_half_a_span_of_beats() {
+        let n = 63;
+        let odf: Vec<f64> = (0..n)
+            .map(|i| if i % 6 == 3 { 50.0 } else { 0.0 })
+            .collect();
+        let km: Vec<f64> = (0..n).map(|i| if i % 6 == 0 { 1.0 } else { 0.0 }).collect();
+        let period = vec![6.0; n];
+        let at = |span: usize| {
+            let p = Params {
+                half_beat_span: span,
+                near_frames: 1,
+                ..Params::default()
+            };
+            find_beats(&odf, &km, &period, &p)
+        };
+        // Ten beats here: nine half-beat points.
+        let plain = at(18);
+        assert_eq!(plain.len(), 10, "{plain:?}");
+        assert!(plain.iter().all(|f| f % 6 == 3), "{plain:?}");
+        let moved = at(16);
+        assert!(moved.iter().all(|f| f % 6 == 0), "{moved:?}");
+        assert_eq!(Params::default().half_beat_span / 2, 8);
     }
 }

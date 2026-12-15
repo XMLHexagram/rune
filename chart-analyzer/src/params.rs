@@ -79,10 +79,9 @@ pub struct Params {
     pub pulse_percentile: f64,
     /// A step of more than this many periods between beats has a beat missing.
     pub skipped_beat: f64,
-    /// How many beats the half-beat check compares, either side.
+    /// How many beats the half-beat check compares, either side; it needs more than half as many
+    /// beats as that (`half_beat_span / 2`) before it runs.
     pub half_beat_span: usize,
-    /// The half-beat check needs more than this many beats.
-    pub half_beat_min: usize,
     /// How many beats the tempo is read over.
     pub bpm_span: usize,
     /// Kick and snare strength are read within this many frames of a beat.
@@ -319,7 +318,6 @@ impl Default for Params {
             pulse_percentile: 75.0,
             skipped_beat: 1.5,
             half_beat_span: 16,
-            half_beat_min: 8,
             bpm_span: 16,
             near_frames: 3,
             meter_min_beats: 16,
