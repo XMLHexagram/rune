@@ -1741,6 +1741,40 @@ pub fn wave_a_table_holds(wave: &[WaveA], p5: &[Migration], env: &Env) -> Result
     Ok(())
 }
 
+/// The P5 table with the Wave A moves laid over it: what the ledger checks hold the code and
+/// `PARAMS.md` to. `p5` and `FROZEN_NONE` are never edited; an ID of `wave` takes the destination,
+/// value and evidence the Wave A entry declares (a dedup keeps the P5 value, which is the literal
+/// that must be gone, and names its commit as evidence: the test that pins it names the surviving
+/// parent and is held by [`wave_a_table_holds`]).
+pub fn effective_migrations(p5: &[Migration], wave: &[WaveA]) -> Vec<Migration> {
+    p5.iter()
+        .map(|m| match wave.iter().find(|w| w.id == m.id) {
+            None => *m,
+            Some(w) => match w.kind {
+                WaveKind::Dedup => Migration {
+                    dest: Dest::Delete,
+                    evidence: w.commit_evidence(),
+                    ..*m
+                },
+                WaveKind::NewEvidence | WaveKind::ValueChange => Migration {
+                    dest: w.dest,
+                    value: w.value,
+                    evidence: w.evidence,
+                    ..*m
+                },
+            },
+        })
+        .collect()
+}
+
+impl WaveA {
+    /// `commit:HASH` of this entry, as the evidence of a deleted row.
+    fn commit_evidence(&self) -> &'static str {
+        // The commit is a `&'static str` of hex digits; evidence strings are built once per run.
+        Box::leak(format!("commit:{}", self.commit).into_boxed_str())
+    }
+}
+
 fn class_word_of(label: &str) -> &str {
     label.split(" (").next().unwrap_or(label).trim()
 }
@@ -2842,5 +2876,87 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
                 .unwrap_err()
                 .contains("already left")
         );
+    }
+
+    #[test]
+    fn rule_w_the_effective_table_holds_the_code_to_each_wave_a_move() {
+        let files = mem();
+        let env = env_of(&files, &[]);
+        let p5 = [
+            pending("CLS", "2"),
+            pending("KEEP", "1"),
+            pending("REASON", "3"),
+            pending("GONE", "1"),
+        ];
+        // Legal moves of the three kinds: CLS gets a class, REASON changes its declared value
+        // (`3` is its row's, so the table says `3` and the row says `3`), and GONE (a symbol and a
+        // row that are not there) is folded into the parent CLS.
+        let class_move = wave(
+            WaveKind::NewEvidence,
+            "CLS",
+            Dest::Class("C (structural: pins_cls)"),
+            "2",
+        );
+        let mut dedup = wave(WaveKind::Dedup, "GONE", Dest::Delete, "");
+        dedup.parent = "CLS";
+        let table = [class_move, dedup];
+        assert_eq!(wave_a_table_holds(&table, &p5, &env), Ok(()));
+        let eff = effective_migrations(&p5, &table);
+        assert_eq!(eff.len(), p5.len());
+        assert_eq!(
+            dest_of(&eff, "CLS"),
+            Some(Dest::Class("C (structural: pins_cls)"))
+        );
+        assert_eq!(dest_of(&eff, "GONE"), Some(Dest::Delete));
+        assert_eq!(
+            dest_of(&eff, "KEEP"),
+            Some(Dest::KeepNone(PENDING)),
+            "untouched"
+        );
+        assert_eq!(destinations_hold(&[eff[0]], &env), Ok(()));
+        assert_eq!(destinations_hold(&[eff[3]], &env), Ok(()), "GONE is gone");
+
+        // A dedup that left its row and symbol behind is refused by the code check.
+        let mut still = wave(WaveKind::Dedup, "KEEP", Dest::Delete, "");
+        still.parent = "CLS";
+        let eff = effective_migrations(&p5, &[still]);
+        let e = destinations_hold(&[eff[1]], &env).unwrap_err();
+        assert!(e.contains("row is still"), "{e}");
+        // A new-evidence class that the row does not carry is refused.
+        let wrong = wave(
+            WaveKind::NewEvidence,
+            "KEEP",
+            Dest::Class("C (structural: pins_cls)"),
+            "1",
+        );
+        let eff = effective_migrations(&p5, &[wrong]);
+        assert!(
+            destinations_hold(&[eff[1]], &env).is_err(),
+            "KEEP's row says none"
+        );
+        // A value change whose row still shows the old value is refused; one that shows it holds.
+        let change = wave(
+            WaveKind::ValueChange,
+            "REASON",
+            Dest::KeepNone("no truth: x"),
+            "4",
+        );
+        let eff = effective_migrations(&p5, &[change]);
+        let e = destinations_hold(&[eff[2]], &env).unwrap_err();
+        assert!(e.contains("value cell"), "{e}");
+        let same_row = wave(
+            WaveKind::ValueChange,
+            "REASON",
+            Dest::KeepNone("no truth: x"),
+            "3",
+        );
+        assert!(
+            wave_a_table_holds(&[same_row], &p5, &env).is_err(),
+            "not a change"
+        );
+        // An undeclared change of a row is not in the table at all: P5's own entry is checked as
+        // it was, and a changed row fails it.
+        let changed = [pending("KEEP", "9")];
+        assert!(destinations_hold(&changed, &env).is_err());
     }
 }

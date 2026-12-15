@@ -14,6 +14,7 @@
 #   WA_RUNS       runs per track and side (default 5)
 #   WA_FULL=1     also run `analyze_audio` first, as the scan does (the scan's whole peak)
 set -u
+FAILED=0
 BASE=${WA_BASE_BIN:?set WA_BASE_BIN}
 NEW=${WA_NEW_BIN:?set WA_NEW_BIN}
 TRACKS=${WA_TRACKS:?set WA_TRACKS}
@@ -39,7 +40,10 @@ one() { # which bin run track
   local wall bits
   wall=$(echo "$out" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["wall_s"])' 2>/dev/null)
   bits=$(echo "$out" | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["logit_sum_bits"], d["bpm"], d["key_id"])' 2>/dev/null | tr ' ' '_')
-  [ $rc -ne 0 ] && echo "FAILED $which $track rc=$rc" >&2 && /usr/bin/tail -3 "$err" >&2
+  if [ $rc -ne 0 ]; then
+    echo "FAILED $which $track rc=$rc" >&2; /usr/bin/tail -3 "$err" >&2
+    FAILED=1; rss=0; bits=none # a failed process leaves no peak and no answer
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$track" "$which" "$run" "${rss:-0}" "${wall:-0}" "${bits:-none}" >> "$TSV"
   rm -f "$err"
 }
@@ -52,4 +56,7 @@ while IFS= read -r track; do
   echo "done $track" >&2
 done < "$TRACKS"
 python3 -I "$(dirname "$0")/rss-summary.py" "$TSV" "$DUR" > "$OUT/rss-scan-report.md"
+SRC=$?
 /bin/cat "$OUT/rss-scan-report.md"
+# Fails when a process failed, a row is missing or zero, the answers differ or a peak rose.
+[ $FAILED -eq 0 ] && [ $SRC -eq 0 ]

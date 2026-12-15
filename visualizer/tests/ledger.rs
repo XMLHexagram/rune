@@ -26,9 +26,9 @@ use std::path::Path;
 mod p5_ledger;
 use p5_ledger::{
     Dest, Disk, Env, Migration, WaveA, audit_holds, cited_lines, class,
-    covers_every_frozen_id_once, delete, dest_of, destinations_hold, evidence_and_labels_hold,
-    inline_cell_holds, is_class_for, is_inline, keep_none, literals, mirrors_hold, table_rows,
-    wave_a_none_values, wave_a_table_holds,
+    covers_every_frozen_id_once, delete, dest_of, destinations_hold, effective_migrations,
+    evidence_and_labels_hold, inline_cell_holds, is_class_for, is_inline, keep_none, literals,
+    mirrors_hold, table_rows, wave_a_none_values, wave_a_table_holds,
 };
 
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
@@ -766,11 +766,11 @@ fn migration_covers_every_frozen_id_once() {
 #[test]
 fn migration_destinations_hold() {
     let disk = Disk::here();
-    destinations_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    destinations_hold(&effective(), &env(&disk)).unwrap();
     // The `none` rows of PARAMS.md are the migration's, less what it moves.
     let md = read("PARAMS.md");
     let (inside, outside) = class_counts(&md);
-    let moved = P5_MIGRATION
+    let moved = effective()
         .iter()
         .filter(|m| !matches!(m.dest, Dest::KeepNone(_)))
         .count();
@@ -780,7 +780,7 @@ fn migration_destinations_hold() {
 #[test]
 fn class_brackets_name_evidence_that_exists() {
     let disk = Disk::here();
-    evidence_and_labels_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    evidence_and_labels_hold(&effective(), &env(&disk)).unwrap();
 }
 
 #[test]
@@ -788,10 +788,10 @@ fn mirrors_are_defined_as_their_target() {
     let disk = Disk::here();
     // `METER_MIN`, `METER_MAX` and `CUE_LOCKED` become `C (mirror: <path>)` in a later phase; the
     // check runs on whatever the table holds.
-    let n = mirrors_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    let n = mirrors_hold(&effective(), &env(&disk)).unwrap();
     assert_eq!(
         n,
-        P5_MIGRATION
+        effective()
             .iter()
             .filter(|m| matches!(m.dest, Dest::Class(l) if l.starts_with("C (mirror:")))
             .count()
@@ -1053,7 +1053,7 @@ fn every_constant_and_toml_number_has_one_right_row_and_every_row_something_to_n
         assert_eq!(row.place, want.place, "the place of {}", row.name);
         assert_eq!(row.value, want.value, "the value of {}", row.name);
         assert!(
-            is_class_for(&row.class, dest_of(&P5_MIGRATION, &row.name)),
+            is_class_for(&row.class, dest_of(&effective(), &row.name)),
             "the class of {} is {:?}",
             row.name,
             row.class
@@ -1182,6 +1182,11 @@ fn missing_protocol(rows: &[Row], exists: impl Fn(&str) -> bool) -> Option<Strin
 /// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
 const WAVE_A: [WaveA; 0] = [];
 
+/// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
+fn effective() -> Vec<Migration> {
+    effective_migrations(&P5_MIGRATION, &WAVE_A)
+}
+
 #[test]
 fn wave_a_moves_are_declared_and_evidenced() {
     let disk = Disk::here();
@@ -1210,7 +1215,7 @@ fn only_the_frozen_rows_are_none_and_a_class_d_row_names_its_protocol() {
     none_rows_are_frozen(&named, &inline, FROZEN_NONE, FROZEN_NONE_INLINE).unwrap();
     for (name, class) in inline_rows(&md) {
         assert!(
-            is_class_for(&class, dest_of(&P5_MIGRATION, &name)),
+            is_class_for(&class, dest_of(&effective(), &name)),
             "the class of {name} is {class:?}"
         );
     }

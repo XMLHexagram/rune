@@ -22,7 +22,7 @@ use chart_analyzer::Params;
 mod p5_ledger;
 use p5_ledger::{
     Dest, Disk, Env, Migration, WaveA, audit_holds, class, compat_v1_file_rows,
-    covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold,
+    covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold, effective_migrations,
     evidence_and_labels_hold, inline_cell_holds, inline_rows, is_class_for, is_inline, keep_none,
     mirrors_hold, relocate, table_rows, wave_a_left_none, wave_a_none_values, wave_a_table_holds,
 };
@@ -258,7 +258,7 @@ fn every_constant_and_field_has_one_right_row_and_every_row_a_constant_or_field(
         assert_eq!(row.place, want.place, "the place of {}", row.name);
         assert_eq!(row.value, want.value, "the value of {}", row.name);
         assert!(
-            is_class_for(&row.class, dest_of(&P5_MIGRATION, &row.name)),
+            is_class_for(&row.class, dest_of(&effective(), &row.name)),
             "the class of {} is {:?}",
             row.name,
             row.class
@@ -1312,6 +1312,11 @@ const POLICY_FROZEN: [&str; 19] = [
 /// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
 const WAVE_A: [WaveA; 0] = [];
 
+/// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
+fn effective() -> Vec<Migration> {
+    effective_migrations(&P5_MIGRATION, &WAVE_A)
+}
+
 fn frozen_pairs() -> Vec<(String, String)> {
     FROZEN_NONE
         .iter()
@@ -1354,7 +1359,7 @@ fn migration_covers_every_frozen_id_once() {
 #[test]
 fn migration_destinations_hold() {
     let disk = Disk::here();
-    destinations_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    destinations_hold(&effective(), &env(&disk)).unwrap();
 }
 
 #[test]
@@ -1366,7 +1371,7 @@ fn wave_a_moves_are_declared_and_evidenced() {
 #[test]
 fn class_brackets_name_evidence_that_exists() {
     let disk = Disk::here();
-    evidence_and_labels_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    evidence_and_labels_hold(&effective(), &env(&disk)).unwrap();
 }
 
 #[test]
@@ -1374,10 +1379,10 @@ fn mirrors_are_defined_as_their_target() {
     let disk = Disk::here();
     // The analyzer has no mirror at 5a; the visualizer's `METER_MIN`, `METER_MAX` and `CUE_LOCKED`
     // are (their entries are checked there). The check runs on whatever the table holds.
-    let n = mirrors_hold(&P5_MIGRATION, &env(&disk)).unwrap();
+    let n = mirrors_hold(&effective(), &env(&disk)).unwrap();
     assert_eq!(
         n,
-        P5_MIGRATION
+        effective()
             .iter()
             .filter(|m| matches!(m.dest, Dest::Class(l) if l.starts_with("C (mirror:")))
             .count()

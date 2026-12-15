@@ -10,6 +10,8 @@
 #   WA_EVAL_DATA     evaluation data      WA_CORPUS   tools/chart corpus
 #   WA_PRIORS_FINAL  the dev priors       WA_TONE_MODEL the 285-D model file
 #   WA_LIVE_LOG      a log with `done PATH` lines of the dev tracks for live_eval
+#   WA_SRC_BASE      (R2) the commit after which no `src/` may change (default: none, check skipped)
+#   WA_RSS_CLEAN     (R2) the perf_gate directory whose `verdict-new-vs-base.md` must hold
 set -u
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=${WA_TARGET:?set WA_TARGET} TMPDIR=${WA_TMP:?set WA_TMP} CARGO_INCREMENTAL=0 GIT_LFS_SKIP_SMUDGE=1
 V=${WA_REPO:?set WA_REPO}; G=${WA_GATES:?set WA_GATES}; BB=${WA_BASE_BIN:?set WA_BASE_BIN}
@@ -22,7 +24,8 @@ GIT="/usr/bin/git -c core.fsmonitor=false"
 $GIT rev-parse HEAD > "$G/head"
 $GIT status --short > "$G/status-at-start.txt"
 S=$G/summary.txt; : > "$S"
-run() { name=$1; shift; "$@" > "$G/$name.log" 2>&1; echo "$name rc=$?" >> "$S"; }
+# Runs one gate, records `name rc=N` and returns that rc, so `run a && : > done` follows real success.
+run() { local name=$1 rc; shift; "$@" > "$G/$name.log" 2>&1; rc=$?; echo "$name rc=$rc" >> "$S"; return $rc; }
 C="cargo +1.98.1"
 run status-clean-at-start test ! -s "$G/status-at-start.txt"
 run fmt $C fmt --all -- --check
@@ -41,6 +44,8 @@ run test-chart-analyzer-ledger $C test -p chart_analyzer --test ledger
 run test-chart-analyzer-release-parity $C test -p chart_analyzer --release --test compat_v1_parity
 run test-count-construction $C test -p chart_analyzer --features count-construction --test construction
 run test-database-count-construction $C test -p database --features count-construction --test count_construction -- --nocapture
+# `fearless_simd_matches_scalar_within_1e5_across_dims` (semantic-tone/src/simd_kernels.rs, not
+# touched by Wave A) already fails on the base commit 2a074e572; it is out of scope here.
 run test-semantic-tone $C test -p semantic-tone -- --skip fearless_simd_matches_scalar_within_1e5_across_dims
 run test-database-lib $C test -p database --lib
 run test-database-semantic $C test -p database --test semantic_tone_analyze --test semantic_prior --test compat_v1_285_parity
@@ -84,6 +89,15 @@ mkdir -p "$G/live"
 [ -f "$BR/live.json" ] || run base-live "$BB/live_eval" run "${common[@]}" --tracks "$G/live/tracks.txt" --out "$BR/live.json"
 run head-live "$BIN/live_eval" run "${common[@]}" --tracks "$G/live/tracks.txt" --out "$G/live/head.json"
 run live-compare "$BIN/live_eval" compare "$BR/live.json" "$G/live/head.json"
+# R2: the memory table checks, the clean 5-rep RSS verdict, and no production change since the base.
+run rss-summary-self-check python3 -I chart-analyzer/tools/wave-a/rss-summary.py --self-check
+if [ -n "${WA_SRC_BASE:-}" ]; then
+  run no-src-change-since test -z "$($GIT diff "$WA_SRC_BASE"..HEAD --stat -- '*/src/')"
+fi
+if [ -n "${WA_RSS_CLEAN:-}" ]; then
+  V=$WA_RSS_CLEAN/verdict-new-vs-base.md
+  run rss-clean-verdict test "$(/usr/bin/grep -c '^RESULT: PASS' "$V")" -ge 2 -a "$(/usr/bin/grep -c '^RESULT: FAIL' "$V")" = 0
+fi
 # Source hygiene.
 $GIT log --format='%H%n%B%n----' 2a074e572..HEAD > "$G/messages.txt"
 /usr/bin/grep -inE "co-authored-by|generated with|claude|anthropic|chatgpt|openai" "$G/messages.txt" > "$G/attribution-hits.txt"
