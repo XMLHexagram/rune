@@ -1,0 +1,16 @@
+# Phase 5f: the 888-test run and the report
+
+The scripts of the one final 888-test confirmation (design 7.2) and of `chart-analyzer/P5-REPORT.md`.
+The raw files they read and write are under `/Volumes/SSD2T2/tmp/viz-arch/p5f/` (not in the repository).
+
+| file | what |
+|---|---|
+| `stageA.sh` | `eval` on the 888 test tracks, prior None and Some, with the `final-test-confirm` build |
+| `stageB2.sh` | `plan_eval` (and its compare), `note_eval live`, `live_eval` for the P5 head and for `f57974b46`; the `note_eval chart` runs came from the first try of `stageB.sh` and were kept |
+| `stageC.sh` | the old `eval` of `f57974b46` on the same 888 tracks (its charts) |
+| `live_tracks.txt` | the 10 test tracks of `live_eval` |
+| `base-backport-src.patch` | what was added to the `visualizer/src` of `f57974b46` so that the drivers build there (`scene/live.rs` is copied whole) |
+| `verify_test.py` | non-inferiority (group bootstrap) and frozen-prediction ECE |
+| `adjudicate_l3.py` | the adjudication of line 3 (the one Rumba exception) |
+| `ledger_dump.py` | reads the two `P5_MIGRATION` tables |
+| `gen_report.py` | writes `P5-REPORT.md` from the tables, the `PARAMS.md` files, `P5-PARAMS.md` files and the raw files |
