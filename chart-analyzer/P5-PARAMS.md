@@ -1772,3 +1772,63 @@ The three injection wrappers of R1 (`Resampler::with_sizes`, `Stft::push_step`, 
 
 Waiver (Phase 5b, `ad8df1136`): the Lead approved a static-equivalence performance waiver for Phase 5b only (the production diff of 5b is the table above: constants into locals, re-exports, `#[inline]` and visibility, with no change of values or of control flow). The waiver does not extend to 5c: the full `perf_gate` is measured at the end of 5c.
 
+
+### Phase 5c: the full `perf_gate` at the 5c head (Lead waiver for load noise)
+
+Head: the 5c tree (`chart-analyzer/src` differs from `377e8dfa1` by the 5b changes recorded above and, from 5c, by `sweep.rs`, the four identity wrappers in `tempo.rs` and the `sweep-literals` feature; no value of any param changed in 5c). Driver `perf_gate` of the head tree built over each of `377e8dfa1`, `f57974b46` and `ae587d38e` (`--cfg perf_legacy`, chart cells only), 3 interleaved matrices (best of 5 per track, 19 tracks) and 5-rep median RSS on the 38 rows. Raw: `/Volumes/SSD2T2/tmp/viz-arch/p5c-perf/` (`*-m1..3.json`, `*-rss.json`, `verdict-head-vs-*.md`, `run.log`; verdict `rc=1`, kept as it came).
+
+**Original verdict: `rc=1` (FAIL).** The host load average was 41 to 81 during the run (an external video export, a game, a browser and OrbStack), and `perf_gate.sh` runs with `nice -n 5`, which on this Apple Silicon host moves processes to the efficiency cores. Matrix 1 ran on performance cores; from the middle of matrix 2 the trees were slowed unequally, so the median of 3 compared a fast `377e8dfa1` cell with a slow head cell. This is why the verdict says 1.32 to 1.45 times. The three matrices, cell sums (wall s and CPU s over the 19 tracks), head against `377e8dfa1`:
+
+Matrix 1 (quiet, performance cores; wall and CPU differ by at most 0.01 s):
+
+| cell | head wall s | 377e8dfa1 wall s | wall x | head cpu s | 377e8dfa1 cpu s | cpu x | cpu x vs f57974b46 | cpu x vs ae587d38e |
+|---|---|---|---|---|---|---|---|---|
+| bundle_compute_none | 17.06 | 16.90 | 1.010 | 17.06 | 16.89 | 1.010 | 0.724 | – |
+| bundle_compute_some | 17.17 | 16.97 | 1.012 | 17.16 | 16.96 | 1.011 | 0.727 | – |
+| bundle_decode_none | 21.64 | 21.50 | 1.007 | 21.63 | 21.49 | 1.006 | 0.774 | – |
+| bundle_decode_some | 21.60 | 21.42 | 1.008 | 21.59 | 21.41 | 1.008 | 0.769 | – |
+| chart_compute_none | 17.11 | 17.05 | 1.004 | 17.11 | 17.04 | 1.004 | 0.728 | 0.732 |
+| chart_compute_some | 17.02 | 17.01 | 1.000 | 17.01 | 17.01 | 1.000 | 0.725 | – |
+| chart_decode_none | 21.57 | 21.51 | 1.003 | 21.56 | 21.51 | 1.003 | 0.771 | 0.775 |
+| chart_decode_some | 21.63 | 21.51 | 1.006 | 21.63 | 21.51 | 1.006 | 0.770 | – |
+
+Matrix 2 (load rising, efficiency cores in the middle of the matrix):
+
+| cell | head wall s | 377e8dfa1 wall s | wall x | head cpu s | 377e8dfa1 cpu s | cpu x | cpu x vs f57974b46 | cpu x vs ae587d38e |
+|---|---|---|---|---|---|---|---|---|
+| bundle_compute_none | 32.62 | 22.18 | 1.471 | 29.38 | 21.17 | 1.387 | 0.910 | – |
+| bundle_compute_some | 31.85 | 20.88 | 1.525 | 28.96 | 20.02 | 1.446 | 0.937 | – |
+| bundle_decode_none | 42.00 | 29.38 | 1.429 | 37.98 | 27.67 | 1.373 | 0.975 | – |
+| bundle_decode_some | 43.15 | 27.14 | 1.590 | 39.19 | 26.10 | 1.502 | 1.056 | – |
+| chart_compute_none | 32.00 | 21.70 | 1.475 | 29.08 | 20.69 | 1.405 | 0.910 | 0.747 |
+| chart_compute_some | 31.33 | 21.74 | 1.441 | 28.70 | 20.81 | 1.379 | 0.934 | – |
+| chart_decode_none | 42.37 | 28.39 | 1.492 | 38.44 | 26.93 | 1.427 | 1.017 | 0.800 |
+| chart_decode_some | 42.28 | 28.74 | 1.471 | 38.36 | 27.46 | 1.397 | 1.035 | – |
+
+Matrix 3 (loaded):
+
+| cell | head wall s | 377e8dfa1 wall s | wall x | head cpu s | 377e8dfa1 cpu s | cpu x | cpu x vs f57974b46 | cpu x vs ae587d38e |
+|---|---|---|---|---|---|---|---|---|
+| bundle_compute_none | 31.42 | 32.68 | 0.961 | 28.90 | 27.24 | 1.061 | 0.798 | – |
+| bundle_compute_some | 33.28 | 31.78 | 1.047 | 30.24 | 27.59 | 1.096 | 0.759 | – |
+| bundle_decode_none | 43.71 | 42.92 | 1.018 | 39.34 | 35.81 | 1.099 | 0.815 | – |
+| bundle_decode_some | 41.61 | 42.99 | 0.968 | 37.68 | 36.30 | 1.038 | 0.768 | – |
+| chart_compute_none | 29.93 | 33.17 | 0.902 | 27.39 | 26.74 | 1.024 | 0.688 | 0.692 |
+| chart_compute_some | 32.89 | 34.73 | 0.947 | 30.12 | 27.26 | 1.105 | 0.813 | – |
+| chart_decode_none | 40.75 | 40.44 | 1.008 | 37.07 | 32.78 | 1.131 | 0.757 | 0.758 |
+| chart_decode_some | 41.27 | 44.14 | 0.935 | 37.28 | 35.80 | 1.041 | 0.822 | – |
+
+Memory: 38 rows, summed median peak RSS 1121152 kB against 1115568 kB for `377e8dfa1` = 1.0050 times (limit 1.02), worst row +3472 kB. 6 rows are above the per-row limit +max(1 MB, 2 %) while the host was short of memory: bundle_decode_none jazz_jabberloop.flac 29376 kB over 27872 kB; chart_decode_none built_Session_Player_125.wav 23024 kB over 21712 kB; chart_decode_none rubato_piano_3.wav 20704 kB over 19360 kB; chart_decode_none Beethoven_Piano_Sonatas_7-1_WangY01M.wav 30800 kB over 28656 kB; chart_decode_none Rachmaninoff_Preludes_op_23_4_WuuE07M.wav 29056 kB over 27440 kB; bundle_decode_none Ravel_ValsesNoblesEtSentimentales_003_20090916-SMD.wav 63584 kB over 60112 kB.
+
+Cross-check by bisection (4 tracks, best of 3, 2 rounds, load about 41; the sum of CPU seconds of `chart_compute_none`):
+
+| tree | round 1 | round 2 |
+|---|---|---|
+| `377e8dfa1` | 8.61 | 8.3 |
+| `ad8df1136` | 8.8 | 7.98 |
+| `60929faf4` | 8.87 | 7.46 |
+| `head` | 8.83 | 8.47 |
+
+The round-to-round spread of one tree (up to 8 %) is larger than the spread between trees: no step of 5b or 5c makes the code slower. Raw: `/Volumes/SSD2T2/tmp/viz-arch/p5c-bisect/`.
+
+**Ruling.** The Lead ruled to take the quiet matrix 1 (18 of 18 cells within 1.02: against `377e8dfa1` 1.000 to 1.012 times on wall and CPU, against `f57974b46` 0.724 to 0.774, against `ae587d38e` 0.732 and 0.775 on the two chart cells), the load explanation of matrices 2 and 3, the RSS sum 1.0050 times, the bisection and the static equivalence (the 5c production diff is four `#[cfg(not(feature = "sweep-literals"))] #[inline(always)]` identity wrappers, no change of value, control flow or allocation) as the 5c record, and to **waive the full 3-matrix rerun for Phase 5c only**, which changed no production value. The waiver ends with 5c: any later commit that changes `chart-analyzer` production logic or a param value must run the full 3 matrices again on a quiet host without `nice -n 5`.
