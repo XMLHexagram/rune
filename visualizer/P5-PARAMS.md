@@ -480,7 +480,7 @@ Gates: `rhythm_bench` is in `#live-cpu` (Phase 5d); `chart-analyzer/` has no cha
 
 ## V3
 
-Phase 5d, V3 (design 5.3): the chart's notes, `CHART_NOTE_MIN` (`scene/signals.rs`, 0.3: the weakest onset of the chart's harmonic stream, `NOTE_STREAM` = 3, that is a note) and `NOTE_GAP` (0.1 s: the least time between two notes, chart and live). Both are `keep-none("pending")` until the results below are in.
+Phase 5d, V3 (design 5.3): the chart's notes, `CHART_NOTE_MIN` (`scene/signals.rs`, 0.3: the weakest onset of the chart's harmonic stream, `NOTE_STREAM` = 3, that is a note) and `NOTE_GAP` (0.1 s: the least time between two notes, chart and live). Both are `keep-none` now: the results below.
 
 ### Pre-registration (committed before any candidate is run)
 
@@ -518,11 +518,20 @@ Every candidate's measured numbers and the reason it was not taken are written b
 
 ### Results
 
-Pending: the run follows this commit.
+Run of `notes_protocol.py run` on the pre-registered commit `31b6c84a5` (the 25 SMD dev tracks, 136 cached `note_eval` runs, the data in `/Volumes/SSD2T2/tmp/viz-arch/p5d/work/result-run.json`). Chart F50 over the 25 tracks: incumbent 0.7935; the nested pipeline (both parameters at the screened edge) 0.8206.
+
+| parameter | incumbent | chosen in the 5 folds | OOF gain (90 % CI), half-width | screened values: gain vs incumbent | label |
+|---|---|---|---|---|---|
+| `CHART_NOTE_MIN` | 0.3 | 0.15 in 5/5 | +0.0190 (+0.0150, +0.0230), 0.0040 | 0.15 +0.0190; 0.22 +0.0169; 0.45 -0.0626; 0.6 -0.1537 | `none (swept, unstable: optimum 0.15 at the x0.5 screening edge in 5/5 folds, not bracketed)` |
+| `NOTE_GAP` | 0.1 | 0.05 in 5/5 | +0.0082 (+0.0025, +0.0146), 0.0061 | 0.05 +0.0082; 0.075 +0.0060; 0.15 -0.0432; 0.2 -0.0953 | `none (underpowered)` |
+
+Both had a response (25 of 25 tracks change). `NOTE_GAP` is `underpowered` first, by the order of design 5.1.7: the 90 % half-width 0.0061 is above delta 0.005, although 5 of 5 folds chose 0.05 and the lower bound is above 0.002. The live guard of `NOTE_GAP` (live F50 at 44.1 kHz and 60 fps, the fold's `NOTE_GAP` against 0.1) is +0.0001 (90 % CI -0.000003, +0.00016): it does not constrain. `CHART_NOTE_MIN` passes (i) to (iii) of `D (fit)`, but **every screened optimum sits on the lowest screened value (x0.5)**: the grid did not bracket an optimum, so a fit is not shown, only that a lower threshold is better down to 0.15. It is labelled `swept, unstable` with that cause, and the gain is not hidden: +0.019 of chart F50.
+
+**Decision of the Lead (5d, option C).** No value changes. Lifting condition: a new pre-registration with a grid that reaches below x0.5 (x0.25), the same folds, and an owner hand test of the note density on non-piano music (SMD is solo piano only; the notes of `emoji-tunnel` and `bellamy` and the Phase 4c rule `notes -> hits` for drumless music show it). Until then `CHART_NOTE_MIN` stays 0.3 and `NOTE_GAP` 0.1, the player is unchanged, and `plan_eval compare --strict` of 5d against the 5a base is zero diff.
 
 ## L4
 
-Phase 5d, L4 (design 5.4): the live notes, `NOTE_RISE` (`scene/signals.rs`, 0.35), `NOTE_SLOW` (0.6 s), `LEVEL_ATTACK` (`scene/audio.rs`, 0.03 s), `LEVEL_RELEASE` (0.15 s) and `LEVEL_AVERAGE` (5.0 s). All are `keep-none("pending")` until the results below are in.
+Phase 5d, L4 (design 5.4): the live notes, `NOTE_RISE` (`scene/signals.rs`, 0.35), `NOTE_SLOW` (0.6 s), `LEVEL_ATTACK` (`scene/audio.rs`, 0.03 s), `LEVEL_RELEASE` (0.15 s) and `LEVEL_AVERAGE` (5.0 s). All are `keep-none` now: the results below.
 
 ### Pre-registration (committed before any candidate is run)
 
@@ -552,4 +561,16 @@ Phase 5d, L4 (design 5.4): the live notes, `NOTE_RISE` (`scene/signals.rs`, 0.35
 
 ### Results
 
-Pending: the run follows this commit.
+Base: the incumbent with `NOTE_GAP` 0.1 (V3 changed nothing). Live F50 over the 25 tracks, incumbent -> the nested pipeline with all five fields at the screened edge: 44.1 kHz 20/30/60 fps 0.1809/0.2104/0.2264 -> 0.2916/0.3598/0.4173; 48 kHz 20/30/60 fps 0.1897/0.2220/0.2384 -> 0.3044/0.3771/0.4357. No setting falls (the guard of 0.005 holds everywhere). Every fold chose the same five values.
+
+| parameter | incumbent | chosen in the 5 folds | OOF gain at 44.1 kHz, 60 fps (90 % CI), half-width | worst other setting | screened values: gain vs incumbent | label |
+|---|---|---|---|---|---|---|
+| `NOTE_RISE` | 0.35 | 0.18 in 5/5 | +0.0375 (+0.0333, +0.0418), 0.0043 | +0.0249 | 0.18 +0.0375; 0.26 +0.0186; 0.52 -0.0294; 0.7 -0.0598 | swept, unstable |
+| `NOTE_SLOW` | 0.6 | 0.3 in 5/5 | +0.0212 (+0.0167, +0.0263), 0.0048 | +0.0186 | 0.3 +0.0212; 0.45 +0.0076; 0.9 -0.0091; 1.2 -0.0188 | swept, unstable |
+| `LEVEL_ATTACK` | 0.03 | 0.015 in 5/5 | +0.0381 (+0.0337, +0.0423), 0.0043 | +0.0085 | 0.015 +0.0381; 0.022 +0.0178; 0.045 -0.0271; 0.06 -0.0435 | swept, unstable |
+| `LEVEL_RELEASE` | 0.15 | 0.075 in 5/5 | +0.0431 (+0.0369, +0.0488), 0.0059 | +0.0372 | 0.075 +0.0431; 0.11 +0.0213; 0.22 -0.0231; 0.3 -0.0428 | swept, unstable |
+| `LEVEL_AVERAGE` | 5.0 | 2.5 in 5/5 | +0.0090 (+0.0047, +0.0140), 0.0047 | +0.0093 | 2.5 +0.0090; 3.8 +0.0057; 7.5 -0.0059; 10.0 -0.0063 | swept, unstable |
+
+Each had a response (25 of 25 tracks) and passed (i) to (iii) of `D (fit)` one by one. They are all `none (swept, unstable: ...)`, the exact cells are in `PARAMS.md`, for two causes that hold for all five and that the protocol could not settle: (1) **the optimum of each is on the lowest screened value (x0.5), no value is bracketed**; (2) **taking them together changes five fields, above the cap of three fields of the pre-registration (v)**, and taking only three of them has no pre-registered rule. Another limit that is not a label reason but is a reason for a hand test: the truth is 25 solo piano tracks (about 1286 onsets each; the incumbent tells about 235 notes per track, the lower values tell many more), with no truth for a flicker of the visuals on rock, pop or electronic music, and the live notes change the density of `notes` and `hits` in the 11 scenes (the Phase 4c rule `notes -> hits` for drumless music).
+
+**Decision of the Lead (5d, option C).** No value changes; the numbers above are the complete record, none of the gains is hidden. Lifting condition: a new pre-registration that extends the grid below x0.5 (x0.25) and picks at most three fields, with the owner's hand test of the note and hit density on non-piano music (design 3.5, with the Phase 4d hand test). `LEVEL_*` are `scene/audio.rs` constants that also feed the other live levels; their effect on `live_eval` digests would be visible in every scene.

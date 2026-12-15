@@ -27,7 +27,7 @@ mod p5_ledger;
 use p5_ledger::{
     Dest, Disk, Env, Migration, audit_holds, cited_lines, class, covers_every_frozen_id_once,
     delete, dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for,
-    is_inline, keep_none, literals, mirrors_hold, pending, table_rows,
+    is_inline, keep_none, literals, mirrors_hold, table_rows,
 };
 
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
@@ -336,16 +336,36 @@ const P5_MIGRATION: [Migration; 102] = [
         "0.5",
         "test:the_meter_range_and_the_cue_lock_mirror_their_sources",
     ),
-    pending("NOTE_RISE", "0.35"),
-    pending("NOTE_SLOW", "0.6"),
-    pending("NOTE_GAP", "0.1"),
+    keep_none(
+        "NOTE_RISE",
+        "swept, unstable: optimum 0.18 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "0.35",
+        "anchor:P5-PARAMS.md#l4",
+    ),
+    keep_none(
+        "NOTE_SLOW",
+        "swept, unstable: optimum 0.3 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "0.6",
+        "anchor:P5-PARAMS.md#l4",
+    ),
+    keep_none(
+        "NOTE_GAP",
+        "underpowered",
+        "0.1",
+        "anchor:P5-PARAMS.md#v3",
+    ),
     class(
         "NOTE_MIN_STRENGTH",
         "E (pending hand test)",
         "0.4",
         "anchor:P5-PARAMS.md#e-trace",
     ),
-    pending("CHART_NOTE_MIN", "0.3"),
+    keep_none(
+        "CHART_NOTE_MIN",
+        "swept, unstable: optimum 0.15 at the x0.5 screening edge in 5/5 folds, not bracketed",
+        "0.3",
+        "anchor:P5-PARAMS.md#v3",
+    ),
     class(
         "BAND_ATTACK",
         "E (pending hand test)",
@@ -431,9 +451,24 @@ const P5_MIGRATION: [Migration; 102] = [
         "[(20.0, 250.0), (250.0, 4_000.0), (4_000.0, 16_000.0)]",
         "anchor:P5-PARAMS.md#residual",
     ),
-    pending("LEVEL_ATTACK", "0.03"),
-    pending("LEVEL_RELEASE", "0.15"),
-    pending("LEVEL_AVERAGE", "5.0"),
+    keep_none(
+        "LEVEL_ATTACK",
+        "swept, unstable: optimum 0.015 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "0.03",
+        "anchor:P5-PARAMS.md#l4",
+    ),
+    keep_none(
+        "LEVEL_RELEASE",
+        "swept, unstable: optimum 0.075 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "0.15",
+        "anchor:P5-PARAMS.md#l4",
+    ),
+    keep_none(
+        "LEVEL_AVERAGE",
+        "swept, unstable: optimum 2.5 at the x0.5 screening edge in 5/5 folds, not bracketed; with the other four L4 fields it exceeds the 3-field cap",
+        "5.0",
+        "anchor:P5-PARAMS.md#l4",
+    ),
     keep_none(
         "FEEL_WINDOW",
         "no truth: live feel",
