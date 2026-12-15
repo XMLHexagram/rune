@@ -57,15 +57,13 @@ use std::time::Instant;
 
 use analysis::analysis::{analyze_audio, normalize_analysis_result};
 use anyhow::{Context, Result, bail};
-use chart_analyzer::{
-    Params, PriorValue, SemanticPrior, analyze_file_with_prior, compat_v1, decode,
-};
+use chart_analyzer::{Params, PriorValue, SemanticPrior, analyze_file_with_prior, decode};
 use database::actions::semantic_prior::{PriorTier, resolve_semantic_prior};
 use database::actions::semantic_tone::{
-    CALIBRATED_MODEL_SHA256, ExtractionMode, SemanticToneFilePrediction, assemble_285_from_extract,
-    decode_and_predict_285, default_vocab_fingerprint, logits_to_thresholded_probs,
-    prediction_from_student, semantic_prior_from_json, semantic_prior_from_probs, to_rune_61,
-    upsert_semantic_tone_prediction,
+    CALIBRATED_MODEL_SHA256, ExtractionMode, Semantic285Stream, SemanticToneFilePrediction,
+    assemble_285_from_extract, decode_and_predict_285, default_vocab_fingerprint,
+    logits_to_thresholded_probs, prediction_from_student, semantic_prior_from_json,
+    semantic_prior_from_probs, to_rune_61, upsert_semantic_tone_prediction,
 };
 use database::entities::media_files;
 use database::test_fixtures::{causal_library::local_file, fixtures};
@@ -259,13 +257,18 @@ fn extract_one(
     }))
 }
 
+/// Feeds `f32` values to a hasher as little-endian bytes, in order.
+fn feed_f32(h: &mut impl sha2::Digest, values: &[f32]) {
+    for v in values {
+        h.update(v.to_le_bytes());
+    }
+}
+
 /// The SHA-256 of `f32` values as little-endian bytes, in hex.
 fn sha256_f32(values: &[f32]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    for v in values {
-        h.update(v.to_le_bytes());
-    }
+    feed_f32(&mut h, values);
     format!("{:x}", h.finalize())
 }
 
@@ -276,22 +279,27 @@ fn features_one(fsio: &FsIo, t: &Track) -> Result<Value> {
     let raw = analyze_audio(fsio, &t.audio, 1024, 512, None)?.context("analyze_audio None")?;
     let rune_61 = to_rune_61(&normalize_analysis_result(&raw));
     let cancel = AtomicBool::new(false);
-    let mut extractor = compat_v1::Extractor::new();
-    let mut pcm_22k: Vec<f32> = Vec::new();
+    let mut stream = Semantic285Stream::new();
+    // The PCM hash is the one the whole buffer had (little-endian `f32`, in order), fed block by
+    // block: the samples are not held.
+    use sha2::Digest;
+    let mut pcm_hash = sha2::Sha256::new();
+    let mut pcm_samples = 0usize;
     decode::decode_with(fsio, Path::new(&t.audio), &cancel, &mut |s| {
-        pcm_22k.extend_from_slice(s);
-        extractor.push(s);
+        feed_f32(&mut pcm_hash, s);
+        pcm_samples += s.len();
+        stream.push(s);
     })?;
-    let extract = extractor.finish();
-    let out = assemble_285_from_extract(&rune_61, &pcm_22k, &extract);
+    let (extract, streamed) = stream.finish();
+    let out = assemble_285_from_extract(&rune_61, &streamed, &extract);
     anyhow::ensure!(is_finite_285(&out.vector), "non-finite 285-D vector");
     Ok(json!({
         "audio": t.audio,
         "dataset": t.dataset,
         "features_len": out.vector.len(),
         "features_sha256": sha256_f32(&out.vector),
-        "pcm_samples": pcm_22k.len(),
-        "pcm_sha256": sha256_f32(&pcm_22k),
+        "pcm_samples": pcm_samples,
+        "pcm_sha256": format!("{:x}", pcm_hash.finalize()),
         "rune_61_sha256": sha256_f32(&rune_61),
     }))
 }
@@ -610,15 +618,15 @@ fn quant_one(fsio: &FsIo, model: &SemanticToneStudentModel, t: &Track) -> Result
     let fresh = to_rune_61(&normalize_analysis_result(&raw));
     let stored = through_decimal(&fresh);
     let cancel = AtomicBool::new(false);
-    let mut extractor = compat_v1::Extractor::new();
-    let mut pcm_22k: Vec<f32> = Vec::new();
+    let mut stream = Semantic285Stream::new();
     decode::decode_with(fsio, Path::new(&t.audio), &cancel, &mut |s| {
-        pcm_22k.extend_from_slice(s);
-        extractor.push(s);
+        stream.push(s);
     })?;
-    let extract = extractor.finish();
+    // One extraction serves both predictions; the `fresh` and the `stored` 61-D each run their own
+    // assembly and prediction.
+    let (extract, streamed) = stream.finish();
     let predict = |r: &[f32; 61]| -> Result<Predicted> {
-        let v = assemble_285_from_extract(r, &pcm_22k, &extract);
+        let v = assemble_285_from_extract(r, &streamed, &extract);
         anyhow::ensure!(is_finite_285(&v.vector), "non-finite 285-D vector");
         let pred = model
             .predict(&v.vector)

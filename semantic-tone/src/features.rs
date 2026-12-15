@@ -423,15 +423,18 @@ pub fn is_finite_187(vec: &[f32; SEMANTIC_TONE_FEATURE_DIM]) -> bool {
 
 /// Additional inputs required to assemble the `98-D` Feature Bank v2 delta on top of `187-D`.
 ///
-/// Reuses `chart-analyzer`'s 22,050 Hz PCM, coarse STFT magnitudes (`CN=4096`),
-/// and sub-band HPSS energy sums without duplicating any STFT or neural inference.
+/// Reuses `chart-analyzer`'s 22,050 Hz PCM statistics, coarse STFT spectral contrast (`CN=4096`),
+/// and sub-band HPSS energy sums without duplicating any STFT or neural inference. The PCM and the
+/// coarse rows are folded as they stream by ([`PcmStats`], [`SpectralContrastAccumulator`]): the
+/// whole song of either is never held.
 #[derive(Debug, Clone, Copy)]
 pub struct ChartFeatureInputsV2<'a> {
     pub v1: ChartFeatureInputs<'a>,
-    /// Mono 22,050 Hz PCM (for peak amplitude and crest factor).
-    pub pcm_22k: &'a [f32],
-    /// Coarse STFT magnitude frames (`CN=4096`, each row has `2049` bins).
-    pub coarse_mag: &'a [&'a [f32]],
+    /// What the dynamics features take of the mono 22,050 Hz PCM (peak amplitude, RMS).
+    pub pcm: PcmStats,
+    /// The 7-band spectral contrast of the coarse STFT: 7 means then 7 standard deviations (dB),
+    /// as `SpectralContrastAccumulator::finish` gives them (cast to `f32` into the vector).
+    pub contrast_14: [f64; 14],
     /// Total percussive energy sums in low (`<160 Hz`), mid (`160..4000 Hz`), high (`>=5000 Hz`).
     pub perc_band_sums: [f64; 3],
     /// Total harmonic energy sums in low (`<160 Hz`), mid (`160..4000 Hz`), high (`>=5000 Hz`).
@@ -460,8 +463,9 @@ pub fn assemble_semantic_tone_285(
     out[..187].copy_from_slice(&v1_vec);
 
     // [187..201]: 7-band Spectral Contrast (7 mean + 7 std in dB = 14 dims)
-    let contrast_14 = compute_spectral_contrast(inputs.coarse_mag);
-    out[187..201].copy_from_slice(&contrast_14);
+    for (slot, v) in out[187..201].iter_mut().zip(inputs.contrast_14) {
+        *slot = v as f32;
+    }
 
     // [201..207]: Sub-band HPSS Energy Ratios (6 dims)
     let hpss_6 = compute_subband_hpss_ratios(inputs.perc_band_sums, inputs.harm_band_sums);
@@ -476,11 +480,7 @@ pub fn assemble_semantic_tone_285(
     out[223..271].copy_from_slice(&deltas_48);
 
     // [271..277]: Dynamic Range / Crest Factor / Loudness Range p95-p10 (6 dims)
-    let dyn_6 = compute_dynamics(
-        inputs.pcm_22k,
-        inputs.v1.loudness_db,
-        inputs.v1.onset_strength,
-    );
+    let dyn_6 = compute_dynamics(inputs.pcm, inputs.v1.loudness_db, inputs.v1.onset_strength);
     out[271..277].copy_from_slice(&dyn_6);
 
     // [277..285]: Modulation Spectrum Envelope (8 log-spaced bins in 0.5..12.0 Hz)
@@ -514,6 +514,121 @@ fn hz_bin_cn(freq_hz: f64) -> usize {
     }
 }
 
+/// The bins `[lo, hi)` of a contrast band and its `k` (the share of the band that is valley and
+/// peak), for a spectrum of `n_bins` bins.
+fn contrast_band(b: usize, n_bins: usize) -> (usize, usize, usize) {
+    let lo = hz_bin_cn(CONTRAST_EDGES_HZ[b]).clamp(1, n_bins - 2);
+    let hi = hz_bin_cn(CONTRAST_EDGES_HZ[b + 1]).clamp(lo + 2, n_bins);
+    let width = hi - lo;
+    let k = ((0.2 * (width as f64)).ceil() as usize).max(1);
+    (lo, hi, k)
+}
+
+/// The 7-band spectral contrast of a coarse spectrum, folded a frame at a time: `push_frame` each
+/// row in order, then `finish`. A frame keeps only its seven band values (`[f64; 7]`, 56 bytes),
+/// and `finish` sums them in frame order in two passes (the mean, then the population variance), so
+/// every sum is the one the whole-song [`compute_spectral_contrast`] makes (no Welford, which would
+/// change the order of the additions).
+#[derive(Debug, Default, Clone)]
+pub struct SpectralContrastAccumulator {
+    /// The bins of the first row; 0 before it. Fewer than 3 means the contrast is all zeros.
+    n_bins: usize,
+    frames: Vec<[f64; 7]>,
+    scratch: Vec<f64>,
+}
+
+impl SpectralContrastAccumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next coarse row, `CN / 2 + 1` magnitudes.
+    pub fn push_frame(&mut self, frame: &[f32]) {
+        if self.n_bins == 0 {
+            self.n_bins = frame.len().max(1);
+        }
+        let n_bins = self.n_bins;
+        if n_bins < 3 {
+            return;
+        }
+        let mut vals = [0.0f64; 7];
+        for (b, slot) in vals.iter_mut().enumerate() {
+            let (lo, hi, k) = contrast_band(b, n_bins);
+            let width = hi - lo;
+            self.scratch.clear();
+            for &v in &frame[lo..hi] {
+                self.scratch.push(v as f64);
+            }
+            self.scratch.select_nth_unstable_by(k - 1, f64::total_cmp);
+            let valley: f64 = self.scratch[..k].iter().sum::<f64>() / (k as f64);
+            self.scratch[k..].select_nth_unstable_by(width - 2 * k, f64::total_cmp);
+            let peak: f64 = self.scratch[width - k..].iter().sum::<f64>() / (k as f64);
+            *slot = 20.0 * ((peak + 1e-6) / (valley + 1e-6)).log10();
+        }
+        self.frames.push(vals);
+    }
+
+    /// The 7 means then the 7 standard deviations (dB); zeros for a song with no frames.
+    pub fn finish(self) -> [f64; 14] {
+        let mut out = [0.0f64; 14];
+        if self.n_bins < 3 || self.frames.is_empty() {
+            return out;
+        }
+        let n_frames = self.frames.len() as f64;
+        for b in 0..7 {
+            let mean = self.frames.iter().map(|f| f[b]).sum::<f64>() / n_frames;
+            let var = self
+                .frames
+                .iter()
+                .map(|f| {
+                    let d = f[b] - mean;
+                    d * d
+                })
+                .sum::<f64>()
+                / n_frames;
+            out[b] = mean;
+            out[7 + b] = var.sqrt();
+        }
+        out
+    }
+}
+
+/// What the dynamics features need of the PCM, folded as the samples stream by: the peak absolute
+/// sample and the sum of squares (each sample widened to `f64` first, added in sample order).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PcmStats {
+    pub peak_abs: f64,
+    pub sum_sq: f64,
+    pub n: usize,
+}
+
+impl PcmStats {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next samples, in order.
+    pub fn push(&mut self, samples: &[f32]) {
+        for &v in samples {
+            self.peak_abs = self.peak_abs.max(v.abs() as f64);
+            self.sum_sq += (v as f64) * (v as f64);
+        }
+        self.n += samples.len();
+    }
+
+    /// The root mean square, 0 for no samples.
+    pub fn rms(&self) -> f64 {
+        if self.n == 0 {
+            0.0
+        } else {
+            (self.sum_sq / (self.n as f64)).sqrt()
+        }
+    }
+}
+
+/// The whole-song spectral contrast of `coarse_mag`, kept as the independent test oracle of
+/// [`SpectralContrastAccumulator`] (it holds every row at once, as the pipeline did).
+#[cfg(test)]
 fn compute_spectral_contrast(coarse_mag: &[&[f32]]) -> [f32; 14] {
     let mut out = [0.0f32; 14];
     if coarse_mag.is_empty() {
@@ -789,21 +904,8 @@ fn compute_temporal_deltas(coarse_timbre: &[[f64; 12]], coarse_chroma: &[[f64; 1
     out
 }
 
-fn compute_dynamics(pcm_22k: &[f32], loudness_db: &[f64], onset_strength: &[f64]) -> [f32; 6] {
-    let peak_abs = pcm_22k
-        .iter()
-        .map(|v| v.abs() as f64)
-        .fold(0.0f64, f64::max);
-    let rms_val = if pcm_22k.is_empty() {
-        0.0
-    } else {
-        (pcm_22k
-            .iter()
-            .map(|&v| (v as f64) * (v as f64))
-            .sum::<f64>()
-            / (pcm_22k.len() as f64))
-            .sqrt()
-    };
+fn compute_dynamics(pcm: PcmStats, loudness_db: &[f64], onset_strength: &[f64]) -> [f32; 6] {
+    let (peak_abs, rms_val) = (pcm.peak_abs, pcm.rms());
     let crest_db = 20.0 * ((peak_abs + 1e-6) / (rms_val + 1e-6)).log10();
 
     let (lra, l_skew, silence_ratio) = if loudness_db.is_empty() {
@@ -1147,12 +1249,16 @@ mod tests {
 
         // Also test 285-D v2 assembly preserves exact 187-D prefix and produces finite key/contrast/mod
         let coarse_row = vec![0.1f32; 2049];
-        let coarse_refs: Vec<&[f32]> = vec![&coarse_row[..]; 4];
-        let pcm = vec![0.25f32; 22050];
+        let mut contrast = SpectralContrastAccumulator::new();
+        for _ in 0..4 {
+            contrast.push_frame(&coarse_row);
+        }
+        let mut pcm = PcmStats::new();
+        pcm.push(&vec![0.25f32; 22050]);
         let v2_in = ChartFeatureInputsV2 {
             v1: chart,
-            pcm_22k: &pcm,
-            coarse_mag: &coarse_refs,
+            pcm,
+            contrast_14: contrast.finish(),
             perc_band_sums: [10.0, 20.0, 5.0],
             harm_band_sums: [30.0, 40.0, 15.0],
         };
@@ -1161,6 +1267,111 @@ mod tests {
         assert_eq!(&v2_out.vector[..187], &vec187[..]);
         assert!(v2_out.estimated_key_index < 12);
         assert!(v2_out.estimated_mode == "major" || v2_out.estimated_mode == "minor");
+    }
+
+    /// A deterministic pseudo-random `f32` stream in `[0, 1)`.
+    fn lcg(seed: &mut u64) -> f32 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*seed >> 40) as f32) / ((1u64 << 24) as f32)
+    }
+
+    fn fold_contrast(rows: &[Vec<f32>]) -> [f64; 14] {
+        let mut acc = SpectralContrastAccumulator::new();
+        for r in rows {
+            acc.push_frame(r);
+        }
+        acc.finish()
+    }
+
+    #[test]
+    fn contrast_accumulator_matches_slice_bitwise() {
+        let mut seed = 7u64;
+        let mut songs: Vec<Vec<Vec<f32>>> = vec![];
+        // Noise rows, rows with ties, zeros, a subnormal and a NaN, an empty song, one frame, and
+        // rows too short to have bands.
+        songs.push(
+            (0..53)
+                .map(|_| (0..2049).map(|_| lcg(&mut seed) * 3.0).collect())
+                .collect(),
+        );
+        songs.push(
+            (0..9)
+                .map(|i| {
+                    (0..2049)
+                        .map(|j| match (i + j) % 5 {
+                            0 => 0.0,
+                            1 => 1.0,
+                            2 => f32::MIN_POSITIVE / 4.0,
+                            3 if j == 700 => f32::NAN,
+                            _ => 0.5,
+                        })
+                        .collect()
+                })
+                .collect(),
+        );
+        songs.push(vec![]);
+        songs.push(vec![(0..2049).map(|_| lcg(&mut seed)).collect()]);
+        songs.push(vec![vec![0.5; 2]; 3]);
+        songs.push(vec![vec![0.5; 100]; 4]);
+        for rows in &songs {
+            let refs: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+            let want = compute_spectral_contrast(&refs);
+            let got = fold_contrast(rows);
+            for i in 0..14 {
+                assert_eq!(
+                    (got[i] as f32).to_bits(),
+                    want[i].to_bits(),
+                    "{} frames, dim {i}",
+                    rows.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dynamics_stream_matches_buffer_bitwise() {
+        let mut seed = 11u64;
+        let mut pcm: Vec<f32> = (0..50_000).map(|_| lcg(&mut seed) * 2.0 - 1.0).collect();
+        pcm[3] = -0.0;
+        pcm[777] = f32::NAN;
+        for samples in [
+            pcm.clone(),
+            pcm[..4096].to_vec(),
+            vec![],
+            vec![-0.0f32; 5],
+            vec![0.0f32; 7],
+        ] {
+            // The buffer path: peak and RMS of the whole slice, as `compute_dynamics` took them.
+            let peak = samples
+                .iter()
+                .map(|v| v.abs() as f64)
+                .fold(0.0f64, f64::max);
+            let rms = if samples.is_empty() {
+                0.0
+            } else {
+                (samples
+                    .iter()
+                    .map(|&v| (v as f64) * (v as f64))
+                    .sum::<f64>()
+                    / (samples.len() as f64))
+                    .sqrt()
+            };
+            for chunk in [1usize, 7, 4096, 100_000] {
+                let mut stats = PcmStats::new();
+                for c in samples.chunks(chunk) {
+                    stats.push(c);
+                }
+                assert_eq!(
+                    stats.peak_abs.to_bits(),
+                    peak.to_bits(),
+                    "peak, chunk {chunk}"
+                );
+                assert_eq!(stats.rms().to_bits(), rms.to_bits(), "rms, chunk {chunk}");
+                assert_eq!(stats.n, samples.len());
+            }
+        }
     }
 
     #[test]

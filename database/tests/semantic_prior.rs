@@ -11,8 +11,8 @@ use database::actions::semantic_prior::{
     complete_rune_61, resolve_semantic_prior, resolve_semantic_prior_with, semantic_prior_key,
 };
 use database::actions::semantic_tone::{
-    CALIBRATED_MODEL_SHA256, ExtractionMode, SemanticToneFilePrediction, assemble_285_from_extract,
-    default_vocab_fingerprint, list_files_pending_semantic_tone,
+    CALIBRATED_MODEL_SHA256, ExtractionMode, Semantic285Stream, SemanticToneFilePrediction,
+    assemble_285_from_extract, default_vocab_fingerprint, list_files_pending_semantic_tone,
     load_current_semantic_tone_records, logits_to_thresholded_probs, prediction_from_student,
     semantic_prior_from_json, semantic_prior_from_prediction, semantic_prior_from_probs,
     semantic_prior_from_record, to_rune_61, upsert_semantic_tone_prediction, vocab_fingerprint,
@@ -782,15 +782,13 @@ async fn tier2_decimal_quantisation_keeps_thresholded_predictions() -> Result<()
             .expect("row");
         let stored = complete_rune_61(&row).expect("a complete row");
         // One decode serves both vectors: only the 61 values differ between them.
-        let mut extractor = chart_analyzer::compat_v1::Extractor::new();
-        let mut pcm_22k: Vec<f32> = Vec::new();
+        let mut stream = Semantic285Stream::new();
         chart_analyzer::decode::decode_with(&fsio, path, &AtomicBool::new(false), &mut |s| {
-            pcm_22k.extend_from_slice(s);
-            extractor.push(s);
+            stream.push(s);
         })?;
-        let extract = extractor.finish();
+        let (extract, streamed) = stream.finish();
         let predict = |r: &[f32; 61]| -> Result<StudentPrediction> {
-            let v = assemble_285_from_extract(r, &pcm_22k, &extract);
+            let v = assemble_285_from_extract(r, &streamed, &extract);
             model.predict(&v.vector).map_err(|e| anyhow::anyhow!("{e}"))
         };
         let (pa, pb) = (predict(&fresh)?, predict(&stored)?);

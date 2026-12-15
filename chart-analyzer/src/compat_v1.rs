@@ -19,9 +19,11 @@
 //!
 //! # Streaming
 //!
-//! [`Extractor`] takes the samples in any chunks: `new`, `push` each chunk, `finish`. One pass
-//! feeds the front end, whose own coarse spectrum (`Stft(CN, CHOP)`) the feature bank also needs
-//! (`FrontBuilder::with_coarse_rows`; no second STFT). The caller keeps its own 22,050 Hz sample buffer.
+//! [`Extractor`] takes the samples in any chunks: `with_sink`, `push` each chunk, `finish`. One
+//! pass feeds the front end, whose own coarse spectrum (`Stft(CN, CHOP)`) the feature bank also
+//! needs: each row goes to a [`CoarseRowSink`] as it is made (`FrontBuilder::push_with`; no second
+//! STFT, and the whole spectrum is never held). The caller keeps no 22,050 Hz sample buffer
+//! either: it folds what it needs of the samples in the same callback.
 
 mod tempo;
 
@@ -72,50 +74,87 @@ pub struct SemanticToneExtract {
     pub bpm_confidence: f64,
     /// How fast the song sounds (Hz), two decimals.
     pub feel_hz: f64,
-    /// The coarse spectrum (`CN` points every `CHOP` samples), one row of `CN / 2 + 1`
-    /// magnitudes per frame, with the last frame over the zeros past the end (`Stft::finish`).
-    pub coarse_mag: Vec<Vec<f32>>,
+}
+
+/// Takes the rows of the coarse spectrum (`CN` points every `CHOP` samples) as the front end makes
+/// them: one row of `CN / 2 + 1` magnitudes per frame, in frame order, the last frames over the
+/// zeros past the end (`Stft::finish`). A sink folds each row and keeps what it needs of it, so
+/// the whole spectrum (about 10 MB a minute) is never held.
+pub trait CoarseRowSink {
+    /// One coarse row, exactly the slice [`CollectRows`] copies.
+    fn row(&mut self, row: &[f32]);
+}
+
+/// A sink that takes no rows.
+impl CoarseRowSink for () {
+    fn row(&mut self, _: &[f32]) {}
+}
+
+/// A sink that keeps every row, as the whole-song `coarse_mag` did: the independent baseline the
+/// folding sinks are tested against.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CollectRows {
+    pub rows: Vec<Vec<f32>>,
+}
+
+impl CoarseRowSink for CollectRows {
+    fn row(&mut self, row: &[f32]) {
+        self.rows.push(row.to_vec());
+    }
 }
 
 /// Makes a [`SemanticToneExtract`] as the samples come. The coarse spectrum is the front end's
-/// own (`FrontBuilder::with_coarse_rows`: the same `Stft(CN, CHOP)` it runs for the timbre and
-/// the chroma), not a second one over the same samples.
-pub struct Extractor {
+/// own (the same `Stft(CN, CHOP)` it runs for the timbre and the chroma), not a second one over
+/// the same samples; each of its rows goes to the sink `S` (a generic, so no virtual call).
+pub struct Extractor<S: CoarseRowSink = ()> {
     front: FrontBuilder,
+    sink: S,
 }
 
-impl Default for Extractor {
+impl Default for Extractor<()> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Extractor {
-    pub fn new() -> Extractor {
+impl Extractor<()> {
+    /// An extractor that takes no coarse rows.
+    pub fn new() -> Extractor<()> {
+        Extractor::with_sink(())
+    }
+}
+
+impl<S: CoarseRowSink> Extractor<S> {
+    pub fn with_sink(sink: S) -> Extractor<S> {
         Extractor {
-            front: FrontBuilder::with_params(BLOCK, &Params::v1_frozen()).with_coarse_rows(),
+            front: FrontBuilder::with_params(BLOCK, &Params::v1_frozen()),
+            sink,
         }
     }
 
     /// The next samples of the song: mono, 22050 Hz, in chunks of any size.
     pub fn push(&mut self, samples: &[f32]) {
-        self.front.push(samples);
+        let sink = &mut self.sink;
+        self.front.push_with(samples, &mut |row| sink.row(row));
     }
 
-    /// The song is over: what the feature bank takes of it.
-    pub fn finish(self) -> SemanticToneExtract {
-        let (front, coarse_mag) = self.front.finish_with_coarse();
+    /// The song is over: what the feature bank takes of it, and the sink that has had every row.
+    pub fn finish(mut self) -> (SemanticToneExtract, S) {
+        let sink = &mut self.sink;
+        let front = self.front.finish_with(&mut |row| sink.row(row));
         let nf = front.flux.len();
         let onset_strength = onset_strength(&front, nf);
         let (bpm, bpm_confidence, feel_hz) = rhythm(&front, &onset_strength, nf);
-        SemanticToneExtract {
-            front,
-            onset_strength,
-            bpm,
-            bpm_confidence,
-            feel_hz,
-            coarse_mag,
-        }
+        (
+            SemanticToneExtract {
+                front,
+                onset_strength,
+                bpm,
+                bpm_confidence,
+                feel_hz,
+            },
+            self.sink,
+        )
     }
 }
 

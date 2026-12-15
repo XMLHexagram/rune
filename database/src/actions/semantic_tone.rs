@@ -223,38 +223,124 @@ pub fn to_rune_61(norm: &NormalizedAnalysisResult) -> [f32; 61] {
     v
 }
 
-fn coarse_subband_energy(coarse_mag: &[&[f32]]) -> (f64, f64, f64) {
-    if coarse_mag.is_empty() {
-        return (0.0, 0.0, 0.0);
-    }
-    let n_bins = coarse_mag[0].len();
-    let low_end = front::hz_bin(160.0, front::CN).min(n_bins);
-    let mid_end = front::hz_bin(4000.0, front::CN).min(n_bins);
-    let high_start = front::hz_bin(5000.0, front::CN).min(n_bins);
-    let (mut lo, mut mid, mut hi) = (0.0f64, 0.0f64, 0.0f64);
-    for row in coarse_mag {
-        for &v in &row[..low_end] {
-            lo += (v as f64) * (v as f64);
-        }
-        for &v in &row[low_end..mid_end] {
-            mid += (v as f64) * (v as f64);
-        }
-        for &v in &row[high_start..] {
-            hi += (v as f64) * (v as f64);
-        }
-    }
-    (lo, mid, hi)
+/// The squared magnitude of the coarse spectrum in the low (`< 160 Hz`), mid (`160..4000 Hz`) and
+/// high (`>= 5000 Hz`) bands, summed over the whole song in row order (the 4 to 5 kHz gap is in
+/// none). Bins widen from `f32` to `f64` before squaring and go straight into the three
+/// song-long accumulators, in the order the rows come: no per-row or per-band subtotals, so the
+/// additions have the grouping the whole-song loop had.
+#[derive(Debug, Default, Clone)]
+struct SubbandEnergy {
+    /// `(low_end, mid_end, high_start)`, from the first row's width; `None` before it.
+    edges: Option<(usize, usize, usize)>,
+    lo: f64,
+    mid: f64,
+    hi: f64,
 }
 
-/// The 285-D Semantic Tone feature vector of one song, from its `rune_61` summary, its 22,050 Hz
-/// samples and what `compat_v1` made of them in one pass.
+impl SubbandEnergy {
+    fn push_row(&mut self, row: &[f32]) {
+        let (low_end, mid_end, high_start) = *self.edges.get_or_insert_with(|| {
+            let n_bins = row.len();
+            (
+                front::hz_bin(160.0, front::CN).min(n_bins),
+                front::hz_bin(4000.0, front::CN).min(n_bins),
+                front::hz_bin(5000.0, front::CN).min(n_bins),
+            )
+        });
+        for &v in &row[..low_end] {
+            self.lo += (v as f64) * (v as f64);
+        }
+        for &v in &row[low_end..mid_end] {
+            self.mid += (v as f64) * (v as f64);
+        }
+        for &v in &row[high_start..] {
+            self.hi += (v as f64) * (v as f64);
+        }
+    }
+
+    fn finish(&self) -> (f64, f64, f64) {
+        (self.lo, self.mid, self.hi)
+    }
+}
+
+/// The coarse-spectrum sink of the 285-D feature bank: each row feeds the spectral contrast and
+/// the sub-band energy as it comes, so the whole spectrum (about 10 MB a minute) is never held.
+#[derive(Debug, Default)]
+pub struct SemanticCoarseSink {
+    contrast: semantic_tone::SpectralContrastAccumulator,
+    subband: SubbandEnergy,
+}
+
+impl SemanticCoarseSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl compat_v1::CoarseRowSink for SemanticCoarseSink {
+    fn row(&mut self, row: &[f32]) {
+        self.contrast.push_frame(row);
+        self.subband.push_row(row);
+    }
+}
+
+/// What the 285-D vector takes of the samples and the coarse rows that streamed by.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamedInputs {
+    pub pcm: semantic_tone::PcmStats,
+    pub contrast_14: [f64; 14],
+    pub subband: (f64, f64, f64),
+}
+
+/// One pass over the samples of a song for the 285-D vector: the `compat_v1` extractor with a
+/// [`SemanticCoarseSink`], and the PCM statistics folded in the same callback. It holds neither
+/// the PCM nor the coarse spectrum.
+pub struct Semantic285Stream {
+    extractor: compat_v1::Extractor<SemanticCoarseSink>,
+    pcm: semantic_tone::PcmStats,
+}
+
+impl Default for Semantic285Stream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Semantic285Stream {
+    pub fn new() -> Self {
+        Self {
+            extractor: compat_v1::Extractor::with_sink(SemanticCoarseSink::new()),
+            pcm: semantic_tone::PcmStats::new(),
+        }
+    }
+
+    /// The next samples of the song: mono, 22,050 Hz, in chunks of any size.
+    pub fn push(&mut self, samples: &[f32]) {
+        self.pcm.push(samples);
+        self.extractor.push(samples);
+    }
+
+    /// The song is over.
+    pub fn finish(self) -> (compat_v1::SemanticToneExtract, StreamedInputs) {
+        let (extract, sink) = self.extractor.finish();
+        let streamed = StreamedInputs {
+            pcm: self.pcm,
+            contrast_14: sink.contrast.finish(),
+            subband: sink.subband.finish(),
+        };
+        (extract, streamed)
+    }
+}
+
+/// The 285-D Semantic Tone feature vector of one song, from its `rune_61` summary, what streamed
+/// by (its 22,050 Hz samples' statistics and its coarse spectrum's folds) and what `compat_v1`
+/// made of them in one pass.
 pub fn assemble_285_from_extract(
     rune_61: &[f32; 61],
-    pcm_22k: &[f32],
+    streamed: &StreamedInputs,
     extract: &compat_v1::SemanticToneExtract,
 ) -> semantic_tone::SemanticToneV2Output {
     let f = &extract.front;
-    let coarse_refs: Vec<&[f32]> = extract.coarse_mag.iter().map(Vec::as_slice).collect();
     let perc_band_sums = [
         f.share_low.iter().sum::<f64>(),
         f.share_mid.iter().sum::<f64>(),
@@ -262,7 +348,7 @@ pub fn assemble_285_from_extract(
     ];
     // Preserve exact 1:1 parity with offline 285-D training feature extraction.
     let eh_total: f64 = f.energy_h.iter().sum();
-    let (h_lo, h_mid, h_hi) = coarse_subband_energy(&coarse_refs);
+    let (h_lo, h_mid, h_hi) = streamed.subband;
     let h_sum = h_lo + h_mid + h_hi + 1e-12;
     let harm_band_sums = [
         eh_total * (h_lo / h_sum),
@@ -292,8 +378,8 @@ pub fn assemble_285_from_extract(
     };
     let v2_inputs = ChartFeatureInputsV2 {
         v1: v1_inputs,
-        pcm_22k,
-        coarse_mag: &coarse_refs,
+        pcm: streamed.pcm,
+        contrast_14: streamed.contrast_14,
         perc_band_sums,
         harm_band_sums,
     };
@@ -362,17 +448,16 @@ pub fn decode_and_predict_285(
     let cancel = AtomicBool::new(false);
     // `compat_v1` is the analysis the deployed model was trained on (`2527a29d3`), frozen: it
     // makes the legacy front-end curves, the onset strength, the tempo and the coarse spectrum in
-    // one pass. This function keeps its own 22,050 Hz buffer for the feature bank.
-    let mut extractor = compat_v1::Extractor::new();
-    let mut pcm_22k: Vec<f32> = Vec::new();
+    // one pass. The feature bank takes the PCM's statistics and the coarse rows' folds as they
+    // stream by: neither the 22,050 Hz samples nor the spectrum is held.
+    let mut stream = Semantic285Stream::new();
 
     decode::decode_with(fsio, audio_path, &cancel, &mut |samples| {
-        pcm_22k.extend_from_slice(samples);
-        extractor.push(samples);
+        stream.push(samples);
     })?;
 
-    let extract = extractor.finish();
-    let v2_out = assemble_285_from_extract(rune_61, &pcm_22k, &extract);
+    let (extract, streamed) = stream.finish();
+    let v2_out = assemble_285_from_extract(rune_61, &streamed, &extract);
     let (bpm, bpm_confidence, feel_hz) = (extract.bpm, extract.bpm_confidence, extract.feel_hz);
     ensure!(is_finite_285(&v2_out.vector), "Non-finite 285-D vector");
 
@@ -1349,4 +1434,101 @@ pub async fn list_semantic_tag_frequencies(
             .then_with(|| a.1.cmp(&b.1))
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use chart_analyzer::compat_v1::{CoarseRowSink, CollectRows, Extractor};
+
+    /// The whole-song sub-band energy over every coarse row at once, as the pipeline made it before
+    /// the rows streamed: the independent oracle of [`SubbandEnergy`].
+    fn coarse_subband_energy(coarse_mag: &[&[f32]]) -> (f64, f64, f64) {
+        if coarse_mag.is_empty() {
+            return (0.0, 0.0, 0.0);
+        }
+        let n_bins = coarse_mag[0].len();
+        let low_end = front::hz_bin(160.0, front::CN).min(n_bins);
+        let mid_end = front::hz_bin(4000.0, front::CN).min(n_bins);
+        let high_start = front::hz_bin(5000.0, front::CN).min(n_bins);
+        let (mut lo, mut mid, mut hi) = (0.0f64, 0.0f64, 0.0f64);
+        for row in coarse_mag {
+            for &v in &row[..low_end] {
+                lo += (v as f64) * (v as f64);
+            }
+            for &v in &row[low_end..mid_end] {
+                mid += (v as f64) * (v as f64);
+            }
+            for &v in &row[high_start..] {
+                hi += (v as f64) * (v as f64);
+            }
+        }
+        (lo, mid, hi)
+    }
+
+    fn song(seconds: f64) -> Vec<f32> {
+        let n = (seconds * 22_050.0) as usize;
+        let mut seed = 99u64;
+        (0..n)
+            .map(|i| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let noise = ((seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
+                let t = i as f32 / 22_050.0;
+                0.3 * (t * 440.0 * std::f32::consts::TAU).sin()
+                    + 0.2 * (t * 3500.0 * std::f32::consts::TAU).sin()
+                    + 0.1 * noise
+            })
+            .collect()
+    }
+
+    fn chunked<S: CoarseRowSink>(
+        x: &[f32],
+        chunk: usize,
+        sink: S,
+    ) -> (compat_v1::SemanticToneExtract, S) {
+        let mut e = Extractor::with_sink(sink);
+        for c in x.chunks(chunk) {
+            e.push(c);
+        }
+        e.finish()
+    }
+
+    #[test]
+    fn subband_stream_matches_collect_bitwise() {
+        let x = song(9.0);
+        for chunk in [1000usize, 4096, 22_050 * 20] {
+            let (_, rows) = chunked(&x, chunk, CollectRows::default());
+            assert!(rows.rows.len() > 100);
+            let refs: Vec<&[f32]> = rows.rows.iter().map(Vec::as_slice).collect();
+            let want = coarse_subband_energy(&refs);
+            let (_, sink) = chunked(&x, chunk, SemanticCoarseSink::new());
+            let got = sink.subband.finish();
+            assert_eq!(got.0.to_bits(), want.0.to_bits(), "low, chunk {chunk}");
+            assert_eq!(got.1.to_bits(), want.1.to_bits(), "mid, chunk {chunk}");
+            assert_eq!(got.2.to_bits(), want.2.to_bits(), "high, chunk {chunk}");
+        }
+        // No samples: no rows, zero energy.
+        let (_, sink) = chunked(&[], 1, SemanticCoarseSink::new());
+        assert_eq!(sink.subband.finish(), (0.0, 0.0, 0.0));
+        assert_eq!(coarse_subband_energy(&[]), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn the_stream_assembles_the_same_vector_whatever_the_chunking() {
+        let x = song(6.0);
+        let rune_61 = [0.1f32; 61];
+        let vector = |chunk: usize| {
+            let mut s = Semantic285Stream::new();
+            for c in x.chunks(chunk) {
+                s.push(c);
+            }
+            let (extract, streamed) = s.finish();
+            assemble_285_from_extract(&rune_61, &streamed, &extract).vector
+        };
+        let a = vector(333);
+        let b = vector(22_050 * 10);
+        assert!(a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()));
+    }
 }

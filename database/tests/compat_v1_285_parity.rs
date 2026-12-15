@@ -5,8 +5,7 @@
 #[path = "../../chart-analyzer/tests/support/compat_v1_fixtures.rs"]
 mod fixtures;
 
-use chart_analyzer::compat_v1::Extractor;
-use database::actions::semantic_tone::assemble_285_from_extract;
+use database::actions::semantic_tone::{Semantic285Stream, assemble_285_from_extract};
 use serde_json::Value;
 
 /// Relative L2 error and largest absolute error allowed against the oracle: the `f32` ulp of a
@@ -23,7 +22,7 @@ fn golden() -> Value {
 }
 
 fn vector_285(pcm: &[f32], chunks: &[usize]) -> (Vec<f32>, usize, &'static str) {
-    let mut e = Extractor::new();
+    let mut e = Semantic285Stream::new();
     let (mut at, mut k) = (0, 0);
     while at < pcm.len() {
         let end = (at + chunks[k % chunks.len()]).min(pcm.len());
@@ -31,8 +30,8 @@ fn vector_285(pcm: &[f32], chunks: &[usize]) -> (Vec<f32>, usize, &'static str) 
         at = end;
         k += 1;
     }
-    let x = e.finish();
-    let out = assemble_285_from_extract(&fixtures::rune_61(), pcm, &x);
+    let (x, streamed) = e.finish();
+    let out = assemble_285_from_extract(&fixtures::rune_61(), &streamed, &x);
     (
         out.vector.to_vec(),
         out.estimated_key_index,

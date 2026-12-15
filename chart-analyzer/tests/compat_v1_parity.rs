@@ -7,7 +7,7 @@
 mod fixtures;
 
 use chart_analyzer::analyze;
-use chart_analyzer::compat_v1::{Extractor, SemanticToneExtract};
+use chart_analyzer::compat_v1::{CollectRows, Extractor, SemanticToneExtract};
 use chart_analyzer::front::{CHOP, CN, Stft, hz_bin};
 use serde_json::Value;
 
@@ -64,8 +64,10 @@ impl Golden {
     }
 }
 
-fn extract(pcm: &[f32], chunks: Option<&[usize]>) -> SemanticToneExtract {
-    let mut e = Extractor::new();
+/// The extract and the coarse rows the front end handed to the collecting sink (the independent
+/// baseline: the whole spectrum held, as `coarse_mag` was).
+fn extract_rows(pcm: &[f32], chunks: Option<&[usize]>) -> (SemanticToneExtract, Vec<Vec<f32>>) {
+    let mut e = Extractor::with_sink(CollectRows::default());
     match chunks {
         None => e.push(pcm),
         Some(sizes) => {
@@ -78,7 +80,12 @@ fn extract(pcm: &[f32], chunks: Option<&[usize]>) -> SemanticToneExtract {
             }
         }
     }
-    e.finish()
+    let (x, sink) = e.finish();
+    (x, sink.rows)
+}
+
+fn extract(pcm: &[f32], chunks: Option<&[usize]>) -> SemanticToneExtract {
+    extract_rows(pcm, chunks).0
 }
 
 fn close(what: &str, got: &[f64], want: &[f64]) {
@@ -98,7 +105,7 @@ fn flat<const K: usize>(rows: &[[f64; K]]) -> Vec<f64> {
     rows.iter().flatten().copied().collect()
 }
 
-fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
+fn check(name: &str, x: &SemanticToneExtract, coarse: &[Vec<f32>], g: &Golden) {
     let c = g.clip(name);
     let f = &x.front;
     assert_eq!(
@@ -168,16 +175,16 @@ fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
 
     // The padded coarse spectrum, `Stft::finish` row included.
     assert_eq!(
-        x.coarse_mag.len() as u64,
+        coarse.len() as u64,
         c["coarse_rows"].as_u64().unwrap(),
         "{name}: coarse rows"
     );
     assert!(
-        x.coarse_mag
+        coarse
             .iter()
             .all(|r| r.len() as u64 == c["coarse_cols"].as_u64().unwrap())
     );
-    let sums = fixtures::row_sumsq(&x.coarse_mag);
+    let sums = fixtures::row_sumsq(coarse);
     let want = g.field(c, "coarse_row_sumsq");
     for (i, (s, w)) in sums.iter().zip(want).enumerate() {
         assert!(
@@ -185,7 +192,7 @@ fn check(name: &str, x: &SemanticToneExtract, g: &Golden) {
             "{name}: coarse row {i} energy {s} vs {w}"
         );
     }
-    let hash = format!("{:016x}", fixtures::fnv_rows(&x.coarse_mag));
+    let hash = format!("{:016x}", fixtures::fnv_rows(coarse));
     if STRICT {
         // The machine and profile of the oracle (a release build): every `f32` of the spectrum is
         // the same bit for bit. A debug build of one clip differs in the last bit of some `f32`s
@@ -241,13 +248,13 @@ const REGION_PINS: &[(&str, [f64; 3])] = &[
 /// bin: the same frames with the same value in every bin, so that a swapped or shifted bin cannot
 /// pass on its row energy alone. The energy of three frequency regions is pinned too, to a
 /// relative `ROW_REL`, where the oracle's bit hash does not run (other CPUs, debug builds).
-fn rows_keep_their_bins(name: &str, pcm: &[f32], x: &SemanticToneExtract) {
+fn rows_keep_their_bins(name: &str, pcm: &[f32], coarse: &[Vec<f32>]) {
     let mut rows: Vec<Vec<f32>> = vec![];
     let mut stft = Stft::new(CN, CHOP);
     stft.push(pcm, &mut |r| rows.push(r.to_vec()));
     stft.finish(&mut |r| rows.push(r.to_vec()));
-    assert_eq!(rows.len(), x.coarse_mag.len(), "{name}: rows");
-    for (i, (a, b)) in rows.iter().zip(&x.coarse_mag).enumerate() {
+    assert_eq!(rows.len(), coarse.len(), "{name}: rows");
+    for (i, (a, b)) in rows.iter().zip(coarse).enumerate() {
         assert_eq!(a.len(), b.len(), "{name}: row {i} width");
         let top = a.iter().copied().fold(0.0f32, f32::max);
         for (k, (&va, &vb)) in a.iter().zip(b).enumerate() {
@@ -257,7 +264,7 @@ fn rows_keep_their_bins(name: &str, pcm: &[f32], x: &SemanticToneExtract) {
             );
         }
     }
-    let got = region_energy(&x.coarse_mag);
+    let got = region_energy(coarse);
     if std::env::var_os("PRINT_REGION_PINS").is_some() {
         eprintln!("PIN (\"{name}\", {got:?}),");
         return;
@@ -278,9 +285,9 @@ fn rows_keep_their_bins(name: &str, pcm: &[f32], x: &SemanticToneExtract) {
 fn every_clip_matches_the_oracle() {
     let g = golden();
     for clip in fixtures::clips() {
-        let x = extract(&clip.pcm, None);
-        check(clip.name, &x, &g);
-        rows_keep_their_bins(clip.name, &clip.pcm, &x);
+        let (x, coarse) = extract_rows(&clip.pcm, None);
+        check(clip.name, &x, &coarse, &g);
+        rows_keep_their_bins(clip.name, &clip.pcm, &coarse);
     }
 }
 
@@ -288,15 +295,16 @@ fn every_clip_matches_the_oracle() {
 fn awkward_push_sizes_match_the_oracle() {
     let g = golden();
     for clip in fixtures::clips() {
-        check(clip.name, &extract(&clip.pcm, Some(&fixtures::CHUNKS)), &g);
+        let (x, coarse) = extract_rows(&clip.pcm, Some(&fixtures::CHUNKS));
+        check(clip.name, &x, &coarse, &g);
     }
     // Chunks of one sample and of one sample more than a hop.
     let a = fixtures::clips().remove(0);
     for sizes in [[1usize, 1, 1, 7], [221, 221, 221, 221]] {
         let pcm = &a.pcm[..60_000];
-        let whole = extract(pcm, None);
-        let chunked = extract(pcm, Some(&sizes));
-        assert_eq!(whole.coarse_mag, chunked.coarse_mag);
+        let (whole, whole_rows) = extract_rows(pcm, None);
+        let (chunked, chunked_rows) = extract_rows(pcm, Some(&sizes));
+        assert_eq!(whole_rows, chunked_rows);
         close(
             "onset strength",
             &chunked.onset_strength,
@@ -351,7 +359,7 @@ fn the_pinned_public_api_taps_the_coarse_spectrum() {
     let mut stft = Stft::new(CN, CHOP);
     stft.push(pcm, &mut |r| rows.push(r.to_vec()));
     stft.finish(&mut |r| rows.push(r.to_vec()));
-    assert_eq!(rows, extract(pcm, None).coarse_mag);
+    assert_eq!(rows, extract_rows(pcm, None).1);
     assert_eq!(rows[0].len(), CN / 2 + 1);
     assert_eq!(
         (hz_bin(160.0, CN), hz_bin(4000.0, CN), hz_bin(5000.0, CN)),

@@ -1007,6 +1007,13 @@ impl FrontBuilder {
 
     /// The next samples of the song: mono, 22050 Hz.
     pub fn push(&mut self, x: &[f32]) {
+        self.push_with(x, &mut |_| {});
+    }
+
+    /// `push`, and each row of the coarse spectrum the samples complete is also handed to
+    /// `coarse_row` (in frame order, the slice `with_coarse_rows` would copy). Nothing is kept
+    /// here for them: a caller that folds the rows as they come never holds the whole spectrum.
+    pub fn push_with<F: FnMut(&[f32])>(&mut self, x: &[f32], coarse_row: &mut F) {
         self.samples += x.len();
         match &mut self.candidates {
             None => self.fine.push(x, &mut |row| self.hpss.push(row)),
@@ -1020,6 +1027,7 @@ impl FrontBuilder {
             if let Some(rows) = &mut self.coarse_rows {
                 rows.push(row.to_vec());
             }
+            coarse_row(row);
         });
         self.k_power.push(x);
     }
@@ -1032,20 +1040,27 @@ impl FrontBuilder {
     /// The song is over: its `Front` and the rows of its coarse spectrum (none for a builder that
     /// was not made `with_coarse_rows`).
     pub fn finish_with_coarse(self) -> (Front, Vec<Vec<f32>>) {
-        let (front, _, rows) = self.finish_all();
+        let (front, _, rows) = self.finish_all(&mut |_| {});
         (front, rows.unwrap_or_default())
+    }
+
+    /// The song is over: its `Front`, with the last coarse rows (over the zeros past the end)
+    /// handed to `coarse_row` as `push_with` hands the others.
+    pub fn finish_with<F: FnMut(&[f32])>(self, coarse_row: &mut F) -> Front {
+        self.finish_all(coarse_row).0
     }
 
     /// The song is over: its `Front` and, for a builder made by `with_candidates`, the candidate
     /// curves.
     pub fn finish_with_candidates(self) -> (Front, Option<crate::onset_diag::CandidateCurves>) {
-        let (front, curves, _) = self.finish_all();
+        let (front, curves, _) = self.finish_all(&mut |_| {});
         (front, curves)
     }
 
     #[allow(clippy::type_complexity)]
-    fn finish_all(
+    fn finish_all<F: FnMut(&[f32])>(
         mut self,
+        coarse_row: &mut F,
     ) -> (
         Front,
         Option<crate::onset_diag::CandidateCurves>,
@@ -1063,6 +1078,7 @@ impl FrontBuilder {
             if let Some(rows) = &mut self.coarse_rows {
                 rows.push(row.to_vec());
             }
+            coarse_row(row);
         });
         self.hpss.run(true);
         let mut curves = self

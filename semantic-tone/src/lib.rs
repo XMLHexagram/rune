@@ -18,11 +18,11 @@ pub use dsl::{
     evaluate_dsl, find_channel, parse_dsl, score_all_channels, serialize_mix_clauses,
 };
 pub use features::{
-    ChartFeatureInputs, ChartFeatureInputsV2, NormalizeMode, SEMANTIC_TONE_FEATURE_DIM,
-    SEMANTIC_TONE_V2_FEATURE_DIM, SemanticToneV2Output, assemble_semantic_tone_187,
-    assemble_semantic_tone_285, estimate_key_from_chroma, is_finite_187, is_finite_285,
-    op_difference, op_log_axis, op_lpf_1, op_max_index, op_normalize, op_quantile_order,
-    op_standardize, summarize_curve,
+    ChartFeatureInputs, ChartFeatureInputsV2, NormalizeMode, PcmStats, SEMANTIC_TONE_FEATURE_DIM,
+    SEMANTIC_TONE_V2_FEATURE_DIM, SemanticToneV2Output, SpectralContrastAccumulator,
+    assemble_semantic_tone_187, assemble_semantic_tone_285, estimate_key_from_chroma,
+    is_finite_187, is_finite_285, op_difference, op_log_axis, op_lpf_1, op_max_index, op_normalize,
+    op_quantile_order, op_standardize, summarize_curve,
 };
 pub use knn::{CalibratedKnn, l2_normalize};
 pub use model::{

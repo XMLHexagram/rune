@@ -109,8 +109,34 @@ fn the_compat_extractor_runs_no_second_coarse_stft() {
     reset();
     let mut e = Extractor::new();
     e.push(&tone(3));
-    e.finish();
+    let _ = e.finish();
     assert_eq!(counts(), one_front(0));
+}
+
+/// Counts the coarse rows it is given.
+#[derive(Default)]
+struct CountRows(usize);
+
+impl chart_analyzer::compat_v1::CoarseRowSink for CountRows {
+    fn row(&mut self, _: &[f32]) {
+        self.0 += 1;
+    }
+}
+
+#[test]
+fn one_front_one_coarse_stft() {
+    // With a sink the extractor still builds one front end and its own coarse STFT (counted
+    // with the front end's), and the sink gets one row for each frame the front end's own coarse
+    // curves have: the sink is fed from that STFT, not from a second one over the samples.
+    reset();
+    let mut e = Extractor::with_sink(CountRows::default());
+    for c in tone(3).chunks(1000) {
+        e.push(c);
+    }
+    let (x, rows) = e.finish();
+    assert_eq!(counts(), one_front(0));
+    assert_eq!(rows.0, x.front.loud.len());
+    assert!(rows.0 > 50);
 }
 
 /// An entry point of the library by name, as a closure that runs it.
