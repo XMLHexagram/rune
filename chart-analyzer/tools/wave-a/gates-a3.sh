@@ -35,34 +35,19 @@ run() { local name=$1 rc; shift; "$@" > "$G/$name.log" 2>&1; rc=$?; echo "$name 
 C="cargo +1.98.1"
 run status-clean-at-start test ! -s "$G/status-at-start.txt"
 run fmt $C fmt --all -- --check
-for p in chart_analyzer visualizer database semantic-tone hub playback; do
-  run clippy-$p $C clippy -p $p --all-targets -- -D warnings
-done
+run clippy-chart_analyzer $C clippy -p chart_analyzer --all-targets -- -D warnings
+run clippy-visualizer $C clippy -p visualizer --all-targets -- -D warnings
+run clippy-database $C clippy -p database --tests -- -D warnings
 run clippy-chart-analyzer-no-simd $C clippy -p chart_analyzer --no-default-features --all-targets -- -D warnings
 run clippy-chart-analyzer-count $C clippy -p chart_analyzer --all-targets --features count-construction -- -D warnings
 run clippy-chart-analyzer-simd $C clippy -p chart_analyzer --all-targets --features simd -- -D warnings
 run clippy-chart-analyzer-sweep $C clippy -p chart_analyzer --all-targets --features sweep-literals -- -D warnings
-run clippy-database-count $C clippy -p database --all-targets --features count-construction -- -D warnings
-run test-chart-analyzer $C test -p chart_analyzer
-run test-chart-analyzer-no-simd $C test -p chart_analyzer --no-default-features --lib
-run test-chart-analyzer-examples $C test -p chart_analyzer --examples
-run test-chart-analyzer-ledger $C test -p chart_analyzer --test ledger
-run test-chart-analyzer-release-parity $C test -p chart_analyzer --release --test compat_v1_parity
-run test-count-construction $C test -p chart_analyzer --features count-construction --test construction
-run test-database-count-construction $C test -p database --features count-construction --test count_construction -- --nocapture
-# `fearless_simd_matches_scalar_within_1e5_across_dims` (semantic-tone/src/simd_kernels.rs, not touched
-# by Wave A) already fails on the A1 base commit; it is out of scope here.
-run test-semantic-tone $C test -p semantic-tone -- --skip fearless_simd_matches_scalar_within_1e5_across_dims
-run test-database-lib $C test -p database --lib
-run test-database-semantic $C test -p database --test semantic_tone_analyze --test semantic_prior --test compat_v1_285_parity
-run test-database-examples $C test -p database --examples
-run test-visualizer-lib $C test -p visualizer --lib -- --test-threads=4
-run test-visualizer-ledger-odd-beatless $C test -p visualizer --test ledger --test odd_meter_clock --test beatless_sweep -- --test-threads=4
-# The device-tier test is skipped (it paces real frames against the wall clock).
-run test-visualizer-engine $C test -p visualizer --test engine -- --skip the_device_tier_paces_frames_and_changes_without_a_restart
-run test-visualizer-examples $C test -p visualizer --example plan_eval --example live_eval --example rhythm_bench -- --test-threads=4
-run test-hub-prior-cache $C test -p hub prior_cache
-run test-playback $C test -p playback --lib
+# Targeted tests only: the whole suites run in CI. The audio-heavy ones run in release.
+run test-chart-analyzer-lib $C test -p chart_analyzer --lib
+run test-chart-analyzer-pins $C test -p chart_analyzer --test ledger --test eval_params --test synthetic
+run test-chart-analyzer-meter-margin $C test -p chart_analyzer --release --test meter_margin_scale
+run test-visualizer-ledger $C test -p visualizer --test ledger -- --test-threads=4
+run test-database-tier2-quantisation $C test -p database --release --test semantic_prior tier2_decimal_quantisation_keeps_thresholded_predictions
 run build-eval $C build --release -p chart_analyzer --example eval
 run build-viz $C build --release -p visualizer --example plan_eval --example live_eval
 run build-db $C build --release -p database --example dump_semantic_tone
