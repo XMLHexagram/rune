@@ -480,10 +480,76 @@ Gates: `rhythm_bench` is in `#live-cpu` (Phase 5d); `chart-analyzer/` has no cha
 
 ## V3
 
-Pending 5d (design 5.3): the chart notes, `CHART_NOTE_MIN` and `NOTE_GAP`, on SMD (25 dev tracks),
-pre-registration pending.
+Phase 5d, V3 (design 5.3): the chart's notes, `CHART_NOTE_MIN` (`scene/signals.rs`, 0.3: the weakest onset of the chart's harmonic stream, `NOTE_STREAM` = 3, that is a note) and `NOTE_GAP` (0.1 s: the least time between two notes, chart and live). Both are `keep-none("pending")` until the results below are in.
+
+### Pre-registration (committed before any candidate is run)
+
+**Commit of this text:** the commit that adds it (`5d-2`, the one that also adds `visualizer/tools/p5d/notes_protocol.py`, the protocol as code, with `selftest`, which runs its judging rules on synthetic scores). The tooling is the commit before (`5d-1`: `examples/note_eval.rs`, `src/sweep.rs` with the cargo feature `sweep-literals`, `SongPlan::notes`). **What was run before this text:** `note_eval` on the incumbent only, to see that it works and what it costs: chart notes, the 25 SMD dev tracks, mean F at 50 ms 0.7935 (70 ms 0.7992); live notes, 44.1 kHz at 60 fps, mean F at 50 ms 0.2264 (20 fps 0.1809, 30 fps 0.2104; 48 kHz 0.1897 / 0.2220 / 0.2384); about 32 s of wall time for the six live settings at load 40. No candidate value was run.
+
+**Data.** The 25 SMD tracks of the 864-dev split: the `smd/piano-onsets` cell of `chart-analyzer/P5-FOLDS.json` (hash `99fbdb0e2446e38cda905e8f43ddcdb6b540e10a777a915e74c4c5b96f1b5e52`, seed 1592590341, 5 outer folds of 5 SMD tracks each). The truth is the `Start` column of each track's `onsets_csv`, a chord (notes within 30 ms) one onset, as `eval` merges it. The 888-test split is not read: `note_eval` refuses anything but `--split dev` with the pinned split and manifest. The charts are those of `eval` with no prior (`p5c-r2-gates/head-run/none/eval/charts`, the analyzer is frozen at the 5c head); a changed value would be checked on prior None and Some by `plan_eval compare`.
+
+**Objective.** The mean over the 25 tracks of the per-track onset F at 50 ms (`eval`'s `ONSET_WINDOW`, one-to-one matching), of the chart notes (`SongPlan::notes`, the time of each note is the 1/60 s plan step it was told in) played through the built-in scene Armillary with `always` effects (the notes do not depend on either). F at 70 ms is reported. Every SMD track is its own group: the bootstrap resamples tracks (2000 draws, one fixed index matrix per sample size from the fold seed).
+
+**Factors and screened values** (design 5.1.4, x0.5, x0.75, x1.5, x2 rounded):
+
+| factor | incumbent | screened |
+|---|---|---|
+| `CHART_NOTE_MIN` | 0.3 | 0.15, 0.22, 0.45, 0.6 |
+| `NOTE_GAP` | 0.1 | 0.05, 0.075, 0.15, 0.2 |
+
+**Grid.** One coupled pair, `CHART_NOTE_MIN` x `NOTE_GAP`: the incumbent and the four screened values of each, so 25 points; a factor that did not enter keeps only its incumbent.
+
+**Nested selection** (design 5.1.2; `notes_protocol.py select`). For each outer fold k the whole pipeline runs on the other four folds (20 tracks) and is scored once on fold k. A factor enters the grid when one of its screened points beats the incumbent with a 95 % paired-bootstrap interval of the training tracks above 0. The grid's best point by training mean F is the choice if its gain over the incumbent exceeds `MIN_GAIN` 0.002, else the incumbent stays. The final value is the same procedure on all 25 tracks.
+
+**Guard.** `NOTE_GAP` is shared with the live notes (L4). The guard objective is the live note F (44.1 kHz, 60 fps) with the `NOTE_GAP` that fold k chose, on fold k's tracks, against the incumbent's, put together over the folds (`#l4` starts from the same choices: strictly no use of an outer fold's scores in its own choice).
+
+**Outcome of each parameter** (design 5.1.3, 5.1.5, 5.1.7, in this order; the first that applies decides):
+
+1. `none (no response)`: no screened value changes the per-track F on at least 5 % of the tracks (2 of 25) (the same tracks are counted where the number of notes told changes, as the instrument that the branch fired).
+2. `none (underpowered)`: for a changed final value, the half-width of the 90 % bootstrap interval of the OOF difference (the pipeline restricted to this parameter, minus the incumbent, over the 25 tracks) is above delta = 0.005; for an unchanged one, the widest 90 % half-width over its four screened values (value minus incumbent, 25 tracks) is above delta.
+3. `D (fit)`: the final value differs from the incumbent and (i) at least 4 of 5 outer folds chose that value, (ii) the lower 90 % bound of the OOF gain is above 0.002, (iii) the guard has a lower 90 % bound of at least -0.002, (iv) `plan_eval compare` (prior None and Some, `--strict` is not expected: the value changes) passes with `same_beat_presence` and the existing quality gates, and (v) the perf gate passes and at most 3 fields change. (i) to (iii) are computed by `notes_protocol.py`; (iv) and (v) are run for a candidate that passes them, and the result is written here.
+4. `D (fit: incumbent confirmed)`: the incumbent is the strict best of its factor in the training tracks of all 5 folds, and for each screened value the lower 90 % bound of (incumbent minus value) over the 25 tracks is above 0.
+5. `D (plateau)`: for every screened value the 90 % interval of (value minus incumbent) lies inside (-0.005, +0.005) (TOST at alpha = 0.05, delta = half of the 0.01 margin of design 5.1.5).
+6. Otherwise `none (swept, unstable: <which of (i) to (iii), or "not equivalent">)`.
+
+Every candidate's measured numbers and the reason it was not taken are written below, whichever label it gets. A positive gain is not hidden under a weaker label, and a label is not stretched to `D`.
+
+**Commands.** `P5_NOTE_EVAL=<note_eval built with --features sweep-literals> P5_EVAL_DATA=/Volumes/SSD2T2/rune-eval-data P5_FOLDS=chart-analyzer/P5-FOLDS.json P5_CHARTS=<eval charts, no prior> python3 visualizer/tools/p5d/notes_protocol.py run WORK` (then `judge WORK` reads the cache only). The raw `note_eval` outputs of every configuration are in `WORK/cache` (`/Volumes/SSD2T2/tmp/viz-arch/p5d/work`, a pointer only).
+
+### Results
+
+Pending: the run follows this commit.
 
 ## L4
 
-Pending 5d (design 5.4): the live notes, `NOTE_RISE`, `NOTE_SLOW`, `LEVEL_ATTACK`, `LEVEL_RELEASE`
-and `LEVEL_AVERAGE`, through `live_eval`, pre-registration pending.
+Phase 5d, L4 (design 5.4): the live notes, `NOTE_RISE` (`scene/signals.rs`, 0.35), `NOTE_SLOW` (0.6 s), `LEVEL_ATTACK` (`scene/audio.rs`, 0.03 s), `LEVEL_RELEASE` (0.15 s) and `LEVEL_AVERAGE` (5.0 s). All are `keep-none("pending")` until the results below are in.
+
+### Pre-registration (committed before any candidate is run)
+
+**Same commit, data, folds, bootstrap and guard rules as `#v3`**, with these differences.
+
+**Objective.** The live note F: the track goes through the player's own live path (`LiveReplay`, the replay of `live_eval`: the tracker, the scene's audio and `inputs::music`, with no chart) in steady frames, and the time of a note is the end of the frame that told it. The main objective is the mean per-track F at 50 ms at **44.1 kHz and 60 fps**. The same is computed at 20, 30 and 60 fps at 44.1 and 48 kHz (six settings), and F at 70 ms and the median offset are recorded.
+
+**Multi-setting guard** (design 5.4). A candidate whose mean F at any of the other five settings falls by more than 0.005 against the base is refused: inside the pipeline it is not admissible (training tracks), and in the judgement a changed value is refused when the OOF mean difference at any other setting is below -0.005. (The same numbers are reported for every parameter.)
+
+**Base.** In fold k the base is the incumbent with the `NOTE_GAP` that `#v3` chose in that fold (zero leakage); the all-dev base has `#v3`'s final `NOTE_GAP`. L4's gain is measured against that base.
+
+**Factors and screened values:**
+
+| factor | incumbent | screened |
+|---|---|---|
+| `NOTE_RISE` | 0.35 | 0.18, 0.26, 0.52, 0.70 |
+| `NOTE_SLOW` | 0.6 | 0.3, 0.45, 0.9, 1.2 |
+| `LEVEL_ATTACK` | 0.03 | 0.015, 0.022, 0.045, 0.06 |
+| `LEVEL_RELEASE` | 0.15 | 0.075, 0.11, 0.22, 0.3 |
+| `LEVEL_AVERAGE` | 5.0 | 2.5, 3.8, 7.5, 10.0 |
+
+**Grids** (design 5.1.6: at most two, at most 25 points each; a factor that did not enter keeps only its incumbent). Grid A, the coupled pair `NOTE_RISE` x `NOTE_SLOW` (the rise is measured against the slow average). Grid B, the smoothing of the level, `LEVEL_ATTACK`, `LEVEL_RELEASE` and `LEVEL_AVERAGE`: with one or two of them entered, the incumbent and four screened values of each (at most 25 points); with all three entered, each axis has the incumbent and the best screened value of the training tracks (8 points). The candidates of the pipeline are the base, the best admissible point of each grid, and the two together (at most 3 fields change in a fold: a grid changes at most 3, the pipeline takes the combination only when it scores best); the choice must beat the base by `MIN_GAIN` 0.002 on the training tracks.
+
+**Outcome rules** are those of `#v3` with delta = 0.01 (the live note F margin of design 5.1.5, so TOST is +-0.01), the guard (iii) being the multi-setting guard above, and (iv) no plan or chart gate (the live path has none): (iv) is `live_eval compare` of the candidate against the base on the 10 tracks of `p5c-gates/live/tracks.txt` for the record, and (v) is the `rhythm_bench` gate with the 5 paired ABBA rounds.
+
+**Commands.** As `#v3` (`notes_protocol.py run` runs both groups; the live configurations are cached by configuration).
+
+### Results
+
+Pending: the run follows this commit.
