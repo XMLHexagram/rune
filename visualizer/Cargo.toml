@@ -27,6 +27,15 @@ test = true
 name = "rhythm_bench"
 test = true
 
+# The note streams scored against piano onsets (V3 and L4 of Phase 5d); its tests use synthetic samples.
+[[example]]
+name = "note_eval"
+test = true
+
+[features]
+# Makes the seven note constants settable by `note_eval --set` (Phase 5d). Off in the player.
+sweep-literals = []
+
 [dependencies]
 anyhow = "1.0.98"
 chart_analyzer = { path = "../chart-analyzer" }

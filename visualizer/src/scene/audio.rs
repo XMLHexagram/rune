@@ -7,6 +7,7 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 
 use super::inputs::Levels;
+use crate::sweep::{Knob, knob32};
 use realfft::num_complex as realfft_num_complex;
 
 /// Spectrum columns: 30 Hz to 16 kHz on a log scale.
@@ -338,13 +339,13 @@ impl Analyzer {
             let b = ((hi / hz_per_bin).floor() as usize).min(power.len());
             let now: f32 = power[a.min(b)..b].iter().sum();
             let tau = if now > self.level[band] {
-                LEVEL_ATTACK
+                knob32(Knob::LevelAttack, LEVEL_ATTACK)
             } else {
-                LEVEL_RELEASE
+                knob32(Knob::LevelRelease, LEVEL_RELEASE)
             };
             self.level[band] += (now - self.level[band]) * (1.0 - (-dt / tau).exp());
-            self.average[band] +=
-                (self.level[band] - self.average[band]) * (1.0 - (-dt / LEVEL_AVERAGE).exp());
+            self.average[band] += (self.level[band] - self.average[band])
+                * (1.0 - (-dt / knob32(Knob::LevelAverage, LEVEL_AVERAGE)).exp());
             levels[band] = if self.average[band] > 1e-9 {
                 (self.level[band] / self.average[band]).min(4.0)
             } else {

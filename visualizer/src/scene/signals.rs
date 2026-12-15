@@ -11,6 +11,7 @@
 
 use crate::chart::{ChartState, DRUMLESS_BELOW, LatestOnset, section_level};
 use crate::rhythm::Rhythm;
+use crate::sweep::{Knob, knob};
 
 use super::inputs::MusicValues;
 
@@ -726,8 +727,8 @@ impl Signals {
             let latest: LatestOnset = chart.latest[NOTE_STREAM];
             if steady
                 && latest.count > self.notes_seen
-                && latest.strength >= CHART_NOTE_MIN
-                && latest.time - self.last_chart_note >= NOTE_GAP
+                && latest.strength >= knob(Knob::ChartNoteMin, CHART_NOTE_MIN)
+                && latest.time - self.last_chart_note >= knob(Knob::NoteGap, NOTE_GAP)
             {
                 self.last_chart_note = latest.time;
                 found = Some(latest.strength);
@@ -738,16 +739,19 @@ impl Signals {
             let mids = f64::from(m.mids);
             let slow = self.mids_slow.unwrap_or(mids);
             let rise = mids - slow;
-            if rise < NOTE_RISE * 0.5 {
+            if rise < knob(Knob::NoteRise, NOTE_RISE) * 0.5 {
                 self.note_armed = true;
-            } else if self.note_armed && rise > NOTE_RISE && steady {
+            } else if self.note_armed && rise > knob(Knob::NoteRise, NOTE_RISE) && steady {
                 self.note_armed = false;
-                if self.now - self.last_live_note >= NOTE_GAP {
+                if self.now - self.last_live_note >= knob(Knob::NoteGap, NOTE_GAP) {
                     self.last_live_note = self.now;
-                    found = Some((rise / (2.0 * NOTE_RISE)).clamp(NOTE_MIN_STRENGTH, 1.0));
+                    found = Some(
+                        (rise / (2.0 * knob(Knob::NoteRise, NOTE_RISE)))
+                            .clamp(NOTE_MIN_STRENGTH, 1.0),
+                    );
                 }
             }
-            self.mids_slow = Some(approach(slow, mids, dt, NOTE_SLOW));
+            self.mids_slow = Some(approach(slow, mids, dt, knob(Knob::NoteSlow, NOTE_SLOW)));
         }
         match found {
             Some(strength) => {

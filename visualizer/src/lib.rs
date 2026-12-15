@@ -17,6 +17,7 @@ mod presets;
 mod probe;
 mod rhythm;
 mod scene;
+pub mod sweep;
 mod switching;
 #[cfg(test)]
 mod test_songs;
