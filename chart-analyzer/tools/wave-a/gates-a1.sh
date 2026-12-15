@@ -11,7 +11,8 @@
 #   WA_PRIORS_FINAL  the dev priors       WA_TONE_MODEL the 285-D model file
 #   WA_LIVE_LOG      a log with `done PATH` lines of the dev tracks for live_eval
 #   WA_SRC_BASE      (R2) the commit after which no `src/` may change (default: none, check skipped)
-#   WA_RSS_CLEAN     (R2) the perf_gate directory whose `verdict-new-vs-base.md` must hold
+#   WA_RSS_CLEAN     (R2) the perf_gate directory: verdict-new-vs-base.md, heap-peak.txt, aa-jitter.txt
+#   WA_RSS_SCAN_REPORT (R2) rss-scan-report.md of the 19-track scan
 set -u
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=${WA_TARGET:?set WA_TARGET} TMPDIR=${WA_TMP:?set WA_TMP} CARGO_INCREMENTAL=0 GIT_LFS_SKIP_SMUDGE=1
 V=${WA_REPO:?set WA_REPO}; G=${WA_GATES:?set WA_GATES}; BB=${WA_BASE_BIN:?set WA_BASE_BIN}
@@ -95,8 +96,19 @@ if [ -n "${WA_SRC_BASE:-}" ]; then
   run no-src-change-since test -z "$($GIT diff "$WA_SRC_BASE"..HEAD --stat -- '*/src/')"
 fi
 if [ -n "${WA_RSS_CLEAN:-}" ]; then
+  # The per-row `maxrss` rule of perf_gate is not met on a busy macOS host: the same binary against
+  # itself (A/A) spreads 3-5 MB between runs (aa-jitter.txt), and the rows that fail change from run
+  # to run (perf-k1.log, perf-k1-rss11.log, perf-k1-rss5-clean/ keep the raw FAIL lines). The rule in
+  # perf_gate.rs is NOT relaxed. Lead ruling (2026-12-15): the objective checks below stand in for
+  # it: the timing verdict, the summed 38-row RSS, the 19-track scan, and the exact heap peak.
   V=$WA_RSS_CLEAN/verdict-new-vs-base.md
-  run rss-clean-verdict test "$(/usr/bin/grep -c '^RESULT: PASS' "$V")" -ge 2 -a "$(/usr/bin/grep -c '^RESULT: FAIL' "$V")" = 0
+  run rss-clean-timing-pass test "$(/usr/bin/grep -c '^RESULT: PASS' "$V")" = 1
+  run rss-clean-sum-within-1.02 python3 -I -c 'import re,sys; m=re.search(r"summed median peak RSS \d+ kB against \d+ kB = ([0-9.]+)x", open(sys.argv[1]).read()); sys.exit(0 if m and float(m[1]) <= 1.02 else 1)' "$V"
+  run heap-peak-within-64k python3 -I chart-analyzer/tools/wave-a/heap-check.py "$WA_RSS_CLEAN/heap-peak.txt" 65536
+  run aa-jitter-recorded test -s "$WA_RSS_CLEAN/aa-jitter.txt"
+fi
+if [ -n "${WA_RSS_SCAN_REPORT:-}" ]; then
+  run rss-scan-19-tracks test "$(/usr/bin/grep -c 'beyond max(1 MB, 2 %): none' "$WA_RSS_SCAN_REPORT")" = 1 -a "$(/usr/bin/grep -c '| NO |' "$WA_RSS_SCAN_REPORT")" = 0 -a "$(/usr/bin/grep -c '^| .*\.\(wav\|flac\|mp3\|ogg\|m4a\)' "$WA_RSS_SCAN_REPORT")" = 19
 fi
 # Source hygiene.
 $GIT log --format='%H%n%B%n----' 2a074e572..HEAD > "$G/messages.txt"
