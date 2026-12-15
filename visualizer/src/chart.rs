@@ -40,8 +40,8 @@ const EVENT_DECAY: [f64; 5] = [0.12, 0.12, 0.08, 0.15, 0.6];
 
 /// A song time that differs from the shown one by more than this is a seek: jump to it.
 const SEEK_THRESHOLD: f64 = 0.3;
-/// Share of the gap to the reported song time closed each frame, which smooths the 100 ms
-/// steps of the player's reports.
+/// Share of the gap to the reported song time closed per 1/60 s, the same per second at any frame
+/// rate (a time constant of about 0.158 s), which smooths the 100 ms steps of the reports.
 const CLOCK_PULL: f64 = 0.1;
 // The loudness (0 to 1, against the song's own range) under which the chart's music counts as
 // silent is `chart_analyzer::SILENCE`, the number the analyzer's streams take: it is read from
@@ -1469,14 +1469,19 @@ pub struct Playback {
 pub struct SongClock {
     shown: Option<f64>,
     last: Option<Instant>,
+    /// Whether the last tick found the music playing: a tick that finds it playing after one that
+    /// did not is the first of a new stretch and shows the reported time as it is.
+    was_playing: bool,
 }
 
 impl SongClock {
     /// The song time at `now`. While the music plays, within [`SEEK_THRESHOLD`] of the reported
     /// time and looked at less than that long ago, it runs at the wall clock's pace and closes
-    /// [`CLOCK_PULL`] of the gap per frame. Otherwise it is the reported time: a seek or a new
-    /// track, while paused (a seek then shows where it went), and on playing again after a pause,
-    /// in which the clock was not looked at (it would have run on through the pause).
+    /// [`CLOCK_PULL`] of the gap per 1/60 s (so at any frame rate the same share per second).
+    /// Otherwise it is the reported time: a seek or a new track, while paused (a seek then shows
+    /// where it went), and on playing again after a pause. The pause is a tick that found the
+    /// music not playing, not a gap between ticks: a paused worker looks at the clock every 50 ms,
+    /// and the first frame after it must be where the music is, whatever was shown.
     pub fn tick(&mut self, playback: &Playback, now: Instant) -> f64 {
         let Some(at) = playback.at else {
             return 0.0;
@@ -1488,16 +1493,19 @@ impl SongClock {
         let shown = match (self.shown, self.last) {
             (Some(shown), Some(last))
                 if playback.playing
+                    && self.was_playing
                     && now.saturating_duration_since(last).as_secs_f64() <= SEEK_THRESHOLD
                     && (reported - shown).abs() <= SEEK_THRESHOLD =>
             {
-                let ahead = shown + now.saturating_duration_since(last).as_secs_f64();
-                ahead + (reported - ahead) * CLOCK_PULL
+                let step = now.saturating_duration_since(last).as_secs_f64();
+                let ahead = shown + step;
+                ahead + (reported - ahead) * (1.0 - (1.0 - CLOCK_PULL).powf(60.0 * step))
             }
             _ => reported,
         };
         self.shown = Some(shown);
         self.last = Some(now);
+        self.was_playing = playback.playing;
         shown
     }
 
@@ -1808,6 +1816,181 @@ impl Analysis {
                 extension,
                 name,
             } => chart_analyzer::analyze_source_bundle(reader, extension.as_deref(), &name, cancel),
+        }
+    }
+}
+
+/// A player and a render loop made up, to replay the song clock: the player reports its position
+/// every 100 ms (`PROGRESS_INTERVAL`, each report arriving up to `jitter` seconds off), the loop
+/// ticks the clock `fps` times a second, and the music is paused, seeked and resumed as the test
+/// says. Time is a number of seconds from a start; nothing here waits.
+#[cfg(test)]
+pub(crate) mod clock_replay {
+    use super::*;
+
+    /// One tick of the clock.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Frame {
+        pub t: f64,
+        pub shown: f64,
+        /// What the player's last report says the song time is now (the clock's own target).
+        pub reported: f64,
+        pub playing: bool,
+        /// The last report's position and arrival, as the clock was given them.
+        pub position: f64,
+        pub at: f64,
+    }
+
+    pub struct Player {
+        fps: f64,
+        jitter: f64,
+        start: Instant,
+        pub clock: SongClock,
+        playback: Playback,
+        /// Seconds from the start.
+        pub t: f64,
+        /// The music's own position is `t + offset` while it plays.
+        offset: f64,
+        /// The next report to send is number `k`, at `k / 10` seconds.
+        k: u64,
+        seed: u32,
+        /// Reports on their way: (arrival time, the position they say).
+        in_flight: Vec<(f64, f64)>,
+        pub frames: Vec<Frame>,
+        /// When the report that carried the last seek arrived.
+        pub seek_arrival: f64,
+    }
+
+    impl Player {
+        pub fn new(fps: f64, jitter: f64) -> Self {
+            let start = Instant::now();
+            Self {
+                fps,
+                jitter,
+                start,
+                clock: SongClock::default(),
+                playback: Playback {
+                    playing: true,
+                    position: Duration::from_secs(10),
+                    at: Some(start),
+                    ..Playback::default()
+                },
+                t: 0.0,
+                offset: 10.0,
+                k: 0,
+                seed: 12345,
+                in_flight: vec![],
+                frames: vec![],
+                seek_arrival: 0.0,
+            }
+        }
+
+        fn instant(&self, t: f64) -> Instant {
+            self.start + Duration::from_secs_f64(t)
+        }
+
+        fn noise(&mut self) -> f64 {
+            self.seed = self
+                .seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            f64::from(self.seed >> 8) / f64::from(1u32 << 24) * 2.0 - 1.0
+        }
+
+        /// Send the reports due up to `upto`.
+        fn send(&mut self, upto: f64) {
+            while self.playback.playing && self.k as f64 / 10.0 <= upto {
+                let sent = self.k as f64 / 10.0;
+                let arrival = sent + self.noise() * self.jitter;
+                self.in_flight.push((arrival.max(sent), sent + self.offset));
+                self.k += 1;
+            }
+        }
+
+        /// One tick of the clock at the current time.
+        pub fn tick(&mut self) -> Frame {
+            let t = self.t;
+            let due = self.in_flight.iter().filter(|(a, _)| *a <= t).count();
+            let arrived: Vec<(f64, f64)> = self.in_flight.drain(..due).collect();
+            if let Some(&(arrival, position)) = arrived.last() {
+                self.playback.position = Duration::from_secs_f64(position);
+                self.playback.at = Some(self.instant(arrival));
+            }
+            let shown = self.clock.tick(&self.playback, self.instant(t));
+            let at = self
+                .playback
+                .at
+                .map_or(0.0, |at| at.duration_since(self.start).as_secs_f64());
+            let mut reported = self.playback.position.as_secs_f64();
+            if self.playback.playing {
+                reported += t - at;
+            }
+            let frame = Frame {
+                t,
+                shown,
+                reported,
+                playing: self.playback.playing,
+                position: self.playback.position.as_secs_f64(),
+                at,
+            };
+            self.frames.push(frame);
+            frame
+        }
+
+        /// Play on for `seconds` of wall time, a frame every `1 / fps`.
+        pub fn play(&mut self, seconds: f64) {
+            let end = self.t + seconds;
+            while self.t + 1.0 / self.fps <= end + 1e-9 {
+                self.t += 1.0 / self.fps;
+                self.send(self.t);
+                self.tick();
+            }
+        }
+
+        /// The music jumps to `to` now; the next report carries it.
+        pub fn seek(&mut self, to: f64) {
+            self.send(self.t);
+            self.offset = to - self.t;
+            if self.playback.playing {
+                let sent = self.k as f64 / 10.0;
+                let arrival = sent + self.noise() * self.jitter;
+                self.in_flight.push((arrival.max(sent), sent + self.offset));
+                self.seek_arrival = arrival.max(sent);
+                self.k += 1;
+            } else {
+                // A seek while paused is reported at once (`set_playback`).
+                self.playback.position = Duration::from_secs_f64(to);
+                self.playback.at = Some(self.instant(self.t));
+            }
+        }
+
+        /// Pause now. The loop looks at the clock every `poll` seconds while it waits (0: never).
+        pub fn pause(&mut self, seconds: f64, poll: f64) {
+            self.send(self.t);
+            let here = self.t + self.offset;
+            self.playback.playing = false;
+            self.playback.position = Duration::from_secs_f64(here);
+            self.playback.at = Some(self.instant(self.t));
+            self.in_flight.clear();
+            let end = self.t + seconds;
+            if poll > 0.0 {
+                while self.t + poll <= end + 1e-9 {
+                    self.t += poll;
+                    self.tick();
+                }
+            }
+            self.t = end;
+        }
+
+        /// Play again, where the music is (or at `to`, a seek made while it was paused).
+        pub fn resume(&mut self, to: Option<f64>) -> Frame {
+            let position = to.unwrap_or(self.playback.position.as_secs_f64());
+            self.offset = position - self.t;
+            self.playback.position = Duration::from_secs_f64(position);
+            self.playback.at = Some(self.instant(self.t));
+            self.playback.playing = true;
+            self.k = (self.t * 10.0).ceil() as u64;
+            self.tick()
         }
     }
 }
@@ -3851,6 +4034,171 @@ mod tests {
         );
     }
 
+    /// The clock as it was before Wave A A2b-3: 0.1 of the gap a frame whatever the frame rate, and
+    /// a tick after a pause is smoothed if it is near enough and soon enough.
+    fn old_clock(prev: Option<(f64, f64)>, frame: &clock_replay::Frame) -> f64 {
+        let reported = frame.position
+            + if frame.playing {
+                frame.t - frame.at
+            } else {
+                0.0
+            };
+        match prev {
+            Some((shown, last))
+                if frame.playing
+                    && frame.t - last <= SEEK_THRESHOLD
+                    && (reported - shown).abs() <= SEEK_THRESHOLD =>
+            {
+                let ahead = shown + (frame.t - last);
+                ahead + (reported - ahead) * CLOCK_PULL
+            }
+            _ => reported,
+        }
+    }
+
+    const FRAME_RATES: [f64; 4] = [20.0, 30.0, 60.0, 120.0];
+
+    /// What `CLOCK_PULL` is per second, not per frame: a gap of 0.2 s closes to 1 % in the same
+    /// time (`ln 0.01 / (60 ln 0.9)` = 0.728 s, to the frame it is read on) at 20, 30, 60 and 120
+    /// frames a second; before A2b-3 it took 0.728 s at 60 and 1.456 s at 120.
+    #[test]
+    fn the_song_clock_closes_a_gap_in_the_same_time_at_every_frame_rate() {
+        let t_one_percent = 0.01f64.ln() / (60.0 * (1.0 - CLOCK_PULL).ln());
+        let mut took = vec![];
+        for fps in FRAME_RATES {
+            let mut p = clock_replay::Player::new(fps, 0.0);
+            p.play(2.0);
+            // A report 0.2 s ahead of the clock (under SEEK_THRESHOLD: a follow, not a seek).
+            p.seek(p.t + 10.0 + 0.2);
+            p.play(2.0);
+            let arrival = p.seek_arrival;
+            let before = p.frames.iter().rposition(|f| f.t < arrival).unwrap();
+            let gap = |f: &clock_replay::Frame| (f.reported - f.shown).abs();
+            let done = p.frames[before + 1..]
+                .iter()
+                .position(|f| gap(f) <= 0.002)
+                .unwrap();
+            let time = (done + 1) as f64 / fps;
+            assert!(
+                time >= t_one_percent - 1e-9 && time < t_one_percent + 1.0 / fps + 1e-9,
+                "{fps} fps: {time} s against {t_one_percent}"
+            );
+            took.push(time);
+        }
+        for t in &took {
+            assert!((t - took[0]).abs() <= 1.0 / 20.0 + 1e-9, "{took:?}");
+        }
+    }
+
+    /// Reports 100 ms apart, each up to 10 ms late or early, a +5 s seek and a -2 s one, at four
+    /// frame rates: no frame jumps without a seek, a seek shows in the first frame after the report
+    /// that carries it, and only the two seek frames are outside `HIT_MAX_FRAME`.
+    #[test]
+    fn the_song_clock_makes_no_false_snap_and_finds_a_real_seek_in_one_frame() {
+        use crate::scene::signals::HIT_MAX_FRAME;
+        for fps in FRAME_RATES {
+            let mut p = clock_replay::Player::new(fps, 0.01);
+            p.play(3.0);
+            p.seek(p.t + 10.0 + 5.0);
+            let first = p.seek_arrival;
+            p.play(2.0);
+            p.seek(p.t + 10.0 + 5.0 - 2.0 - 5.0);
+            let second = p.seek_arrival;
+            p.play(2.0);
+            let jumped: Vec<usize> = (1..p.frames.len())
+                .filter(|&i| {
+                    let step = p.frames[i].shown - p.frames[i - 1].shown;
+                    let wall = p.frames[i].t - p.frames[i - 1].t;
+                    (step - wall).abs() > 0.02
+                })
+                .collect();
+            let want: Vec<usize> = [first, second]
+                .iter()
+                .map(|a| p.frames.iter().position(|f| f.t >= *a).unwrap())
+                .collect();
+            assert_eq!(jumped, want, "{fps} fps");
+            for &i in &want {
+                let f = &p.frames[i];
+                assert!((f.shown - f.reported).abs() < 1e-9, "{fps} fps: {f:?}");
+            }
+            // The frames outside [0, HIT_MAX_FRAME] are the seek frames, the same set as before.
+            let outside: Vec<usize> = (1..p.frames.len())
+                .filter(|&i| {
+                    !(0.0..=HIT_MAX_FRAME).contains(&(p.frames[i].shown - p.frames[i - 1].shown))
+                })
+                .collect();
+            assert_eq!(outside, want, "{fps} fps");
+        }
+    }
+
+    /// At 60 frames a second the clock is the old one: 0.1 of the gap a frame is `1 - 0.9^1`, so
+    /// over reports with jitter and two seeks the two differ by rounding only.
+    #[test]
+    fn the_song_clock_at_60_fps_is_the_old_clock() {
+        let mut p = clock_replay::Player::new(60.0, 0.01);
+        p.play(3.0);
+        p.seek(p.t + 10.0 + 5.0);
+        p.play(2.0);
+        p.seek(p.t + 10.0 + 5.0 - 2.0 - 5.0);
+        p.play(3.0);
+        let mut prev = None;
+        let mut worst = 0.0f64;
+        for f in &p.frames {
+            let old = old_clock(prev, f);
+            worst = worst.max((old - f.shown).abs());
+            prev = Some((old, f.t));
+        }
+        assert!(worst < 1e-9, "{worst}");
+    }
+
+    /// The first frame after a pause shows where the music is, whatever the clock showed last,
+    /// on the four ways a pause goes: the paused loop looking every 50 ms for a long time, a pause
+    /// too short for the clock to go stale, a seek made while paused (a small one, which the
+    /// old clock smoothed, and a big one), and a pause nothing looked at.
+    #[test]
+    fn the_song_clock_shows_the_music_on_the_first_frame_after_a_pause() {
+        for fps in FRAME_RATES {
+            let paths: [(&str, f64, f64, Option<f64>); 5] = [
+                ("polled 50 ms for 2 s", 2.0, 0.05, None),
+                ("a short pause", 0.12, 0.05, None),
+                ("a small seek while paused", 1.0, 0.05, Some(0.2)),
+                ("a big seek while paused", 1.0, 0.05, Some(5.0)),
+                ("nothing looked", 5.0, 0.0, None),
+            ];
+            for (name, secs, poll, seek) in paths {
+                let mut p = clock_replay::Player::new(fps, 0.01);
+                p.play(2.0);
+                let before = *p.frames.last().unwrap();
+                p.pause(secs, poll);
+                let here = p.frames.last().unwrap().reported;
+                let to = seek.map(|by| here.max(before.reported) + by);
+                if let Some(to) = to {
+                    p.seek(to);
+                }
+                let first = p.resume(to);
+                assert!(
+                    (first.shown - first.reported).abs() < 1e-12,
+                    "{fps} fps, {name}: {first:?}"
+                );
+                if seek == Some(0.2) {
+                    // What the old clock gave there: a pull back of nine tenths of the gap.
+                    let last = p.frames[p.frames.len() - 2];
+                    let old = old_clock(Some((last.shown, last.t)), &first);
+                    assert!((old - first.reported).abs() > 0.01, "the old clock {old}");
+                }
+                // And it goes on as a follow, not a snap.
+                p.play(0.5);
+                let after = &p.frames[p.frames.len() - 10..];
+                for w in after.windows(2) {
+                    assert!(
+                        ((w[1].shown - w[0].shown) - (w[1].t - w[0].t)).abs() < 0.02,
+                        "{fps} fps, {name}: {w:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// `SEEK_THRESHOLD` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: in normal play the
     /// player's report is within 0.1 s of the clock (its report step) and a frame is at most a few
     /// hundredths of a second after the last, so the largest normal gap is about 0.15 s; a seek
@@ -3905,8 +4253,12 @@ mod tests {
         clock.tick(&playback(10.0, t0), t0);
         let soon = t0 + Duration::from_secs_f64(0.299);
         let shown = clock.tick(&report, soon);
+        // Still a follow: its own pace to 10.299, then the share of the gap that 0.299 s closes
+        // (per second, not per frame: `1 - 0.9^(60 * 0.299)`), not the reported time itself.
+        let (ahead, reported) = (10.0 + 0.299, 9.8 + 0.299);
+        let pull = 1.0 - (1.0 - CLOCK_PULL).powf(60.0 * 0.299);
         assert!(
-            (shown - (9.8 + 0.299)).abs() > 0.05,
+            (shown - (ahead + (reported - ahead) * pull)).abs() < 1e-9 && shown != reported,
             "SEEK_THRESHOLD wait 0.299 keeps the clock's own pace: {shown}"
         );
     }

@@ -136,8 +136,8 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 
 | ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
 |---|---|---|---|---|
-| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1491` (tick +1) | no |
-| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1495` (tick) | no |
+| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1497` (tick +1) | no |
+| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1502` (tick) | no |
 | `SILENT_LOUDNESS` | visualizer | deleted (was `src/chart.rs:48` at `60f0c667d`) | at that commit: loudness under which a span counts as silent: `src/chart.rs:1305` (silent); deleted in Wave A A2a (a dedup): `silent` reads `chart_analyzer::SILENCE`, the default of `Params::silence` | no |
 | `SILENT_SPAN` | visualizer | `src/chart.rs:51` | length of the span before a time that must all be silent: `src/chart.rs:1303` (silent) | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:77` | weight of a section's rank against its energy in the section level: `src/chart.rs:82` (section_level) | no |

@@ -1226,6 +1226,44 @@ mod tests {
         assert_eq!(step(3600.0), MAX_WALL_DT);
     }
 
+    /// The song clock gives the counter whole crossings, a frame at a time, at any frame rate: at
+    /// 220 bpm no frame of normal play crosses more than `MAX_JUMP` beats, none is swallowed, and
+    /// only the two seeks (+5 s, -2 s) count nothing. The set of frames the counter ignores is the
+    /// seek frames, as with the clock that pulled a share a frame (`HIT_MAX_FRAME` the same, in
+    /// `chart.rs`).
+    #[test]
+    fn the_song_clock_never_makes_the_counter_swallow_a_beat_but_at_a_seek() {
+        use crate::chart::clock_replay::Player;
+        for fps in [20.0, 30.0, 60.0, 120.0] {
+            let mut p = Player::new(fps, 0.01);
+            p.play(3.0);
+            p.seek(p.t + 10.0 + 5.0);
+            p.play(2.0);
+            p.seek(p.t + 10.0 + 5.0 - 2.0 - 5.0);
+            p.play(2.0);
+            let mut counter = EventCounter::default();
+            let mut before = None;
+            let mut ignored = vec![];
+            for (i, f) in p.frames.iter().enumerate() {
+                let beat = f.shown * 220.0 / 60.0;
+                let (n, _, _) = counter.tick(beat, 0.0, 0.0);
+                if let Some(before) = before {
+                    let crossed = f64::floor(beat) - f64::floor(before);
+                    if (1.0..=EventCounter::MAX_JUMP).contains(&crossed) {
+                        assert_eq!(f64::from(n), crossed, "{fps} fps, frame {i}");
+                    } else {
+                        assert_eq!(n, 0);
+                        if crossed != 0.0 {
+                            ignored.push(i);
+                        }
+                    }
+                }
+                before = Some(beat);
+            }
+            assert_eq!(ignored.len(), 2, "{fps} fps: {ignored:?}");
+        }
+    }
+
     /// `MAX_JUMP` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: a counter moves on by at most
     /// one or two crossings a frame at 4x speed, and a slow frame of `MAX_WALL_DT` at 220 bpm
     /// moves a beat counter by under 4; a seek moves it by tens. 8 lies strictly between. Both
