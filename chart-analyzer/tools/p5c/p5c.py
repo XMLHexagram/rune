@@ -11,11 +11,11 @@ Dev only; the corpus cell is left out of every run (--dataset). No 888-test file
 """
 import json, os, subprocess, sys, shlex, time
 
-P = "/Volumes/SSD2T2/tmp/viz-arch/p5"
+P = os.environ["P5_WORK"]
 R = P + "/5c"
-D = "/Volumes/SSD2T2/rune-eval-data"
-C = "/Users/hexagram/Projects/rune-losse/tools/chart"
-WT = "/Volumes/SSD2T2/rune-losse-cache/wt-viz-arch"
+D = os.environ["P5_EVAL_DATA"]
+C = os.environ["P5_CORPUS"]
+WT = os.environ["P5_REPO"]
 EVAL = P + "/bin/eval"
 PLAN = P + "/bin/plan_eval"
 FOLDS = WT + "/chart-analyzer/P5-FOLDS.json"
@@ -23,6 +23,8 @@ COMMON = f"--split dev --split-file {D}/split.json --manifest {D}/manifest.json"
 RUNFLAGS = (f"{COMMON} --corpus {C} --dataset ballroom --dataset gtzan --dataset asap --dataset smd "
             f"--workers 10 --front-cache {P}/front-cache --aux --drum-measure --charts-in-run --synthetic {P}/synth")
 SELFLAGS = f"{COMMON} --folds {FOLDS} --rung 3 --drum-truth"
+# design 7.3: the O8 drum-truth rule is for G1 to G9; G10 and G11 judge under the original DRUM_CELL_RULES
+SELFLAGS_PLAIN = f"{COMMON} --folds {FOLDS} --rung 3"
 BASE = R + "/base/run"
 STATE = R + "/state.json"
 
@@ -159,7 +161,7 @@ def do_select(g, only=None):
             tdir = f"{R}/{g}/tables"
             os.makedirs(tdir, exist_ok=True)
             cmd = (f"{EVAL} select {BASE} {cur} {' '.join(runs)} --objective {obj} --param {name} "
-                   f"--table-dir {tdir} {cflags} --plan-eval {PLAN} {SELFLAGS} --out {R}/{g}/{tag}.select.json")
+                   f"--table-dir {tdir} {cflags} --plan-eval {PLAN} {SELFLAGS if g not in ('G10', 'G11') else SELFLAGS_PLAIN} --out {R}/{g}/{tag}.select.json")
             r = sh(cmd, log=f"{R}/{g}/{tag}.select.txt", check=False)
             summarise(g, tag, r.stdout)
 

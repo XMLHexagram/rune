@@ -1,11 +1,11 @@
 """Writes the Results text of each group of P5-PARAMS.md from the select outputs (faithful excerpts)."""
 import json, os, re, sys
 
-R = "/Volumes/SSD2T2/tmp/viz-arch/p5/5c"
+R = os.environ["P5_WORK"] + "/5c"
 PRE = "ec9a9f1a4"
 
-NOTES = json.load(open("/Volumes/SSD2T2/tmp/viz-arch/p5/g-notes.json"))
-LABEL = json.load(open("/Volumes/SSD2T2/tmp/viz-arch/p5/g-labels.json"))  # group -> list of [param, label, note]
+NOTES = json.load(open(os.environ["P5_WORK"] + "/g-notes.json"))
+LABEL = json.load(open(os.environ["P5_WORK"] + "/g-labels.json"))  # group -> list of [param, label, note]
 
 
 def cpu(path):
@@ -32,7 +32,7 @@ def factor_block(g, factor, objs):
     d, pts = point_dirs(g, factor)
     for obj in objs:
         txt = open(f"{R}/{g}/{factor}.{obj}.select.txt").read().splitlines()
-        lines.append(f"Objective `{obj}`. Raw directory: `/Volumes/SSD2T2/tmp/viz-arch/p5/5c/{g}/` (runs in `{factor}/`, select output `{factor}.{obj}.select.txt`, tables in `tables/`).")
+        lines.append(f"Objective `{obj}`. Raw directory: `5c/{g}/` of the work directory (runs in `{factor}/`, select output `{factor}.{obj}.select.txt`, tables in `tables/`).")
         lines.append("")
         rows = [l for l in txt if l.startswith("| ") and not l.startswith("| value") and not l.startswith("| ---")]
         lines.append("| value | objective | gain vs current [95 % interval] | step gate | cumulative gate | plan_eval | constraints |")
@@ -91,5 +91,5 @@ FACT = {
 
 if __name__ == "__main__":
     res = {g: group_results(g, FACT[g]) for g in FACT}
-    json.dump(res, open("/Volumes/SSD2T2/tmp/viz-arch/p5/g-results.json", "w"))
+    json.dump(res, open(os.environ["P5_WORK"] + "/g-results.json", "w"))
     print({g: len(v) for g, v in res.items()})

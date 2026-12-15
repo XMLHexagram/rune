@@ -1,8 +1,8 @@
 import json, os, shutil, subprocess, hashlib
-P = "/Volumes/SSD2T2/tmp/viz-arch/p5"
+P = os.environ["P5_WORK"]
 R = P + "/5c/G10"
 fit = json.load(open(R + "/fit.json"))
-folds = json.load(open("/Volumes/SSD2T2/rune-losse-cache/wt-viz-arch/chart-analyzer/P5-FOLDS.json"))["folds"]
+folds = json.load(open(os.environ["P5_REPO"] + "/chart-analyzer/P5-FOLDS.json"))["folds"]
 
 
 def run(tag, w):

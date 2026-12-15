@@ -6,7 +6,7 @@ At Phase 5a this file is a skeleton: each section says what later fills it, and
 only section with data at 5a is `#audit`.
 
 Order of the groups: they run in data-flow order (design 5.1.8), not in numeric order: G1, G6, G2,
-G4, G5, G3, G7, G8, G9, G10, G11. No group is revisited.
+G4, G5, G3, G7, G8, G9, G10, G11. No group is revisited. Disclosure of the run order: the sweeps of G11 ran (about 18:15 to 18:16) before those of G10 (about 18:18 to 18:23). This has no effect on a result: G10 accepted no value, so G11's current values are the same as after G10; the CUR runs of all eleven groups agree on `chart_fnv` for all 838 tracks; and G11's `select` rerun on the frozen G10 outputs gives the same result.
 
 ## Guards
 
@@ -428,7 +428,7 @@ Verdicts:
 
 | param | label | why |
 |---|---|---|
-| `Params::local_seconds` | none (underpowered) | 14.5 % of the out-of-fold tracks change, the half-width is above 0.005; no candidate beats the incumbent with a lower bound above +0.002 |
+| `Params::local_seconds` | none (underpowered) | 14.5 % of the out-of-fold tracks change. 4.5 gains +0.0091 [+0.0035, +0.0156] and 6 gains +0.0089 [+0.0023, +0.0155], both above MIN_GAIN 0.002, but the 90 % half-widths (0.0052 and 0.0058) are above 0.005 (the precondition `underpowered`), only 3 of 5 folds choose one value, and every candidate fails the `eval compare` step and cumulative gates (56 and 78 lines), `plan_eval` and `same_beat_presence`; the incumbent stays |
 | `Params::local_floor` | none (no response) | 0.0 % of the tracks change at the chosen values |
 
 
@@ -667,8 +667,8 @@ Verdicts:
 | param | label | why |
 |---|---|---|
 | `Params::prior_bpm` | none (underpowered) | the values change tracks, but the half-width is above 0.005 and no value beats the incumbent |
-| `Params::feel_fast` | none (underpowered) | the out-of-fold 90 % half-width is above 0.005, so neither a gain nor a plateau is proved |
-| `Params::fast_below` | none (no response) | 3.7 % of the tracks change at most, below the 5 % bar |
+| `Params::feel_fast` | none (underpowered) | 3.7 % of the tracks change at the chosen value. 11.6 (and 8.7) gains +0.0318 [+0.0191, +0.0430] in 5 of 5 folds, but the half-width is 0.0098 to 0.0101 (`underpowered`), and the same 15 gate lines (O8 drum-track beat F drop, tempo class) and `plan_eval` fail; it is the same 3.7 % of tracks as `feel_band` 0.5 to 6 and `fast_below` 54 and 81 |
+| `Params::fast_below` | none (no response) | 3.7 % of the tracks change, below the 5 % response bar, so the nested protocol stops with `no response`; 54 and 81 give +0.0318 [+0.0191, +0.0430] on those tracks (the same tracks as `feel_fast`), with a half-width of 0.0099 and 0.0103 and the same O8 drum-track and `plan_eval` failures |
 
 
 ## G4
@@ -1096,7 +1096,7 @@ Verdicts:
 |---|---|---|
 | `Params::feel_win` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
 | `Params::feel_step` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
-| `Params::feel_band` | none (underpowered) | the out-of-fold 90 % half-width is above 0.005, so neither a gain nor a plateau is proved |
+| `Params::feel_band` | none (underpowered) | 3.7 % of the tracks change at the chosen value (the response precondition holds through another run) and the half-width is 0.0097. The chosen band 0.5 to 6 Hz gains +0.0318 [+0.0191, +0.0430] in 5 of 5 folds, but power is missing (`underpowered`); it also fails the O8 drum-track gate (15 gate lines, for example beat F fell by more than 0.1 on a Samba and a hiphop drum track) and `plan_eval` |
 
 
 ## G7
@@ -1276,9 +1276,9 @@ Verdicts:
 
 | param | label | why |
 |---|---|---|
-| `Params::beat_tightness` | none (swept, unstable) | 28.0 % of the tracks change and the power is enough, but no value is stable in 4 of 5 folds with a gain above MIN_GAIN |
+| `Params::beat_tightness` | none (swept, unstable) | 28.0 % of the tracks change and the power holds. 200 is chosen in 5 of 5 folds with +0.0046 [+0.0022, +0.0070] (lower bound above 0.002), but the `eval compare` step and cumulative gates fail on 35 lines (ASAP `tempo_acc2` lower bound -0.158, Ballroom `down_f` and others) and `plan_eval` fails, so the candidate is not eligible; response and power hold, the rejection is by the gates, hence `swept, unstable` |
 | `Params::skipped_beat` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
-| `Params::half_beat_span` | none (swept, unstable) | 15.6 % of the tracks change and the power is enough, but the choice is not stable in 4 of 5 folds |
+| `Params::half_beat_span` | none (swept, unstable) | 15.6 % of the tracks change and the power holds. 32 is chosen in 5 of 5 folds, but its gain +0.0031 [+0.0016, +0.0048] has a lower bound below MIN_GAIN 0.002, and the `eval compare` gates fail on 12 and 13 lines and `plan_eval` fails; hence `swept, unstable` |
 | `Params::half_beat_min` | none (no response) | no candidate changes 5 % of the tracks (response precondition), the nested protocol stops |
 | `Params::near_frames` | D (plateau) | response, power and TOST within +-0.005 hold for every value (fold choices 0,1,0,0,0) |
 | `beat tail` | D (plateau) | 25.5 % of the tracks change, power holds and TOST within +-0.005 holds for every value (the best, 4, gains +0.0014 < MIN_GAIN 0.002) |
@@ -1624,9 +1624,11 @@ Verdicts:
 
 | param | label | why |
 |---|---|---|
-| `Params::downbeat_weights` | none (underpowered) | the grouped logistic fit is stable (cosine with the all-dev fit >= 0.9996 in 5 of 5 folds) but its direction differs from the incumbent (cosine 0.905) and the nested OOF `down_f` falls by 0.0164 (interval [-0.0362, +0.0032]); the incumbent stays |
+| `Params::downbeat_weights` | none (underpowered) | the grouped logistic fit is stable (cosine with the all-dev fit at least 0.9996 in 5 of 5 folds) but its direction differs from the incumbent (cosine 0.905). Nested OOF `down_f` -0.0164 [-0.0362, +0.0032] (half-width 0.0164, `underpowered`), and `meter_acc` +0.0222 [+0.0045, +0.0433] chosen in 5 of 5 folds, which the `eval compare` gates stop (Ballroom `down_f` lower bounds -0.143 ChaChaCha, -0.219 Jive, -0.163 Rumba-International and others, 32 gate lines) and `plan_eval` fails; the incumbent stays |
 | `Params::meters` | none (underpowered) | the OOF `down_f` and `meter_acc` half-widths are above 0.005 (no value within TOST except 0.6 for `down_f`, a plateau that is not powered for `meter_acc`) |
 | `Params::meter_min_beats` | none (no response) | 0.0 % of the tracks change (every swept value leaves every chart byte-equal) |
+
+R2 re-judgement without `--drum-truth` (design 7.3 limits the O8 drum-truth rule to G1 to G9; G10 and G11 are judged under the original `DRUM_CELL_RULES`). The cached runs of `5c/G10/` were selected again without `--drum-truth` (`p5c.py select G10`, `SELFLAGS_PLAIN`, and the `downbeat_weights` select by hand): every outcome is the same (`meters`: `none (underpowered)` for `down_f` and `meter_acc`; `meter_min_beats`: `none (no response)`; `downbeat_weights`: `none (underpowered)` for `down_f`, TOST gain -0.0164, half-width 0.0164, and `meter_acc` +0.0222, half-width 0.0165), and no value changes. The earlier outputs with the rule are kept in `5c/G10/with-drum-truth/`.
 
 
 ## G11
@@ -1686,7 +1688,18 @@ Verdicts:
 
 | param | label | why |
 |---|---|---|
-| `Params::meter_margin` | none (underpowered) | 53.1 % of the tracks change, but the 90 % half-width of the ECE is above 0.005; 0.3 and 0.45 lower the ECE by 0.10 and 0.05 (intervals [+0.078, +0.119] and [+0.039, +0.061]) but fail the step and cumulative gates on ballroom/VienneseWaltz (beat F, down F, CMLt, AMLt lower bounds beyond the margin) and the plan_eval tempo gate, so the incumbent stays |
+| `Params::meter_margin` | none (underpowered) | 53.1 % of the tracks change. 0.3 and 0.45 lower the ECE by +0.1031 [+0.0779, +0.1188] and +0.0512 [+0.0388, +0.0613] in 5 of 5 folds, but the 90 % half-widths (0.0176 and 0.0094) are above 0.005 (`underpowered`), and each flips `slow_taken` on one track, `ballroom/VienneseWaltz/Media-104409.wav` (0 to 1, 181.2 to 91.29 BPM, beat F 0.92973 to 0.60870), which fails the step and cumulative gates on that cell (beat F, down F, CMLt, AMLt) and `plan_eval`; `meter_acc` stays 301 of 352. What would lift it: a larger dev sample for the ECE half-width, and a fix for the VienneseWaltz track (or the cell) that the gate protects |
+
+R2 re-judgement without `--drum-truth` (see G10): `meter_margin` selected again without the rule, outcome `none (underpowered: meter_ece, 4 candidates)` as before; the earlier output is kept in `5c/G11/with-drum-truth/`.
+
+`slow_taken` flips against the current run (from `G11/cur/tracks.jsonl` and `meter_margin=*/tracks.jsonl`) and the `meter_acc` guard:
+
+| value | flips | track | `slow_taken` | BPM | beat F | `meter_acc` (Ballroom, 352 tracks) |
+|---|---|---|---|---|---|---|
+| 0.3 | 1 | `ballroom/VienneseWaltz/Media-104409.wav` | 0 to 1 | 181.2 to 91.29 | 0.92973 to 0.60870 | 301 of 352 (unchanged) |
+| 0.45 | 1 | `ballroom/VienneseWaltz/Media-104409.wav` | 0 to 1 | 181.2 to 91.29 | 0.92973 to 0.60870 | 301 of 352 (unchanged) |
+| 0.9 | 0 | – | – | – | – | 301 of 352 |
+| 1.2 | 0 | – | – | – | – | 301 of 352 |
 
 
 ## Perf
@@ -1775,11 +1788,11 @@ Waiver (Phase 5b, `ad8df1136`): the Lead approved a static-equivalence performan
 
 ### Phase 5c: the full `perf_gate` at the 5c head (Lead waiver for load noise)
 
-Head: the 5c tree (`chart-analyzer/src` differs from `377e8dfa1` by the 5b changes recorded above and, from 5c, by `sweep.rs`, the four identity wrappers in `tempo.rs` and the `sweep-literals` feature; no value of any param changed in 5c). Driver `perf_gate` of the head tree built over each of `377e8dfa1`, `f57974b46` and `ae587d38e` (`--cfg perf_legacy`, chart cells only), 3 interleaved matrices (best of 5 per track, 19 tracks) and 5-rep median RSS on the 38 rows. Raw: `/Volumes/SSD2T2/tmp/viz-arch/p5c-perf/` (`*-m1..3.json`, `*-rss.json`, `verdict-head-vs-*.md`, `run.log`; verdict `rc=1`, kept as it came).
+Head: the 5c tree (`chart-analyzer/src` differs from `377e8dfa1` by the 5b changes recorded above and, from 5c, by `sweep.rs`, the four identity wrappers in `tempo.rs` and the `sweep-literals` feature; no value of any param changed in 5c). Driver `perf_gate` of the head tree built over each of `377e8dfa1`, `f57974b46` and `ae587d38e` (`--cfg perf_legacy`, chart cells only), 3 interleaved matrices (best of 5 per track, the first 16 tracks of the list: `--first 16`) and the 5-rep median RSS of all 19 tracks (38 rows: `chart_decode_none` and `bundle_decode_none`). Raw: `/Volumes/SSD2T2/tmp/viz-arch/p5c-perf/` (`*-m1..3.json`, `*-rss.json`, `verdict-head-vs-*.md`, `run.log`; verdict `rc=1`, kept as it came).
 
-**Original verdict: `rc=1` (FAIL).** The host load average was 41 to 81 during the run (an external video export, a game, a browser and OrbStack), and `perf_gate.sh` runs with `nice -n 5`, which on this Apple Silicon host moves processes to the efficiency cores. Matrix 1 ran on performance cores; from the middle of matrix 2 the trees were slowed unequally, so the median of 3 compared a fast `377e8dfa1` cell with a slow head cell. This is why the verdict says 1.32 to 1.45 times. The three matrices, cell sums (wall s and CPU s over the 19 tracks), head against `377e8dfa1`:
+**Original verdict: `rc=1` (FAIL).** The host load average was 41 to 81 during the run (an external video export, a game, a browser and OrbStack), and `perf_gate.sh` runs with `nice -n 5`, which lowers the scheduling priority of the process under load. Matrix 1 ran in the quiet part (wall and CPU differ by at most 0.01 s); from the middle of matrix 2 the trees were slowed unequally, so the median of 3 compared a fast `377e8dfa1` cell with a slow head cell. This is why the verdict says 1.32 to 1.45 times. The three matrices, cell sums (wall s and CPU s over the 16 timing tracks), head against `377e8dfa1`:
 
-Matrix 1 (quiet, performance cores; wall and CPU differ by at most 0.01 s):
+Matrix 1 (quiet; wall and CPU differ by at most 0.01 s):
 
 | cell | head wall s | 377e8dfa1 wall s | wall x | head cpu s | 377e8dfa1 cpu s | cpu x | cpu x vs f57974b46 | cpu x vs ae587d38e |
 |---|---|---|---|---|---|---|---|---|
@@ -1792,7 +1805,7 @@ Matrix 1 (quiet, performance cores; wall and CPU differ by at most 0.01 s):
 | chart_decode_none | 21.57 | 21.51 | 1.003 | 21.56 | 21.51 | 1.003 | 0.771 | 0.775 |
 | chart_decode_some | 21.63 | 21.51 | 1.006 | 21.63 | 21.51 | 1.006 | 0.770 | – |
 
-Matrix 2 (load rising, efficiency cores in the middle of the matrix):
+Matrix 2 (load rising in the middle of the matrix):
 
 | cell | head wall s | 377e8dfa1 wall s | wall x | head cpu s | 377e8dfa1 cpu s | cpu x | cpu x vs f57974b46 | cpu x vs ae587d38e |
 |---|---|---|---|---|---|---|---|---|
@@ -1829,6 +1842,10 @@ Cross-check by bisection (4 tracks, best of 3, 2 rounds, load about 41; the sum 
 | `60929faf4` | 8.87 | 7.46 |
 | `head` | 8.83 | 8.47 |
 
-The round-to-round spread of one tree (up to 8 %) is larger than the spread between trees: no step of 5b or 5c makes the code slower. Raw: `/Volumes/SSD2T2/tmp/viz-arch/p5c-bisect/`.
+The round-to-round spread of one tree (up to 16 %: `60929faf4` went from 8.87 s to 7.46 s) is larger than the spread between trees: no step of 5b or 5c makes the code slower. Raw: `/Volumes/SSD2T2/tmp/viz-arch/p5c-bisect/`.
 
-**Ruling.** The Lead ruled to take the quiet matrix 1 (18 of 18 cells within 1.02: against `377e8dfa1` 1.000 to 1.012 times on wall and CPU, against `f57974b46` 0.724 to 0.774, against `ae587d38e` 0.732 and 0.775 on the two chart cells), the load explanation of matrices 2 and 3, the RSS sum 1.0050 times, the bisection and the static equivalence (the 5c production diff is four `#[cfg(not(feature = "sweep-literals"))] #[inline(always)]` identity wrappers, no change of value, control flow or allocation) as the 5c record, and to **waive the full 3-matrix rerun for Phase 5c only**, which changed no production value. The waiver ends with 5c: any later commit that changes `chart-analyzer` production logic or a param value must run the full 3 matrices again on a quiet host without `nice -n 5`.
+**Ruling.** The Lead ruled to take the quiet matrix 1 (18 of 18 cells within 1.02: against `377e8dfa1` 1.000 to 1.012 times on wall and CPU, against `f57974b46` 0.724 to 0.774, against `ae587d38e` 0.732 and 0.775 on the two chart cells), the load explanation of matrices 2 and 3 (high external load, load average 46 to 81, with `nice -n 5`; no hardware counter was read, so no single scheduler cause is claimed), the RSS sum 1.0050 times, the bisection and the static equivalence (the 5c production diff is the six helpers of `sweep.rs`: four `#[inline(always)]` identity functions and two `#[inline]` functions, `floor_of` and `peak`, with no change of value, control flow or allocation) as the 5c record, and to **waive the full 3-matrix rerun for Phase 5c only**, which changed no production value. The ruling covers these items, and nothing else: (a) `ad8df1136` (5b) was not a tree of the 4-tree `perf_gate.sh` matrix (it is covered by the machine-code equality below and by the bisection); (b) the RSS rows above the per-row limit, 6 of 38 against `377e8dfa1` and 8 of 38 against `f57974b46` (head 1121152 kB against 1115904 kB = 1.0047, worst +2736 kB), found while the host was short of memory; (c) the timing failures of matrices 2 and 3, including the medians against `f57974b46` of `bundle_decode_some` 1.061 and `chart_decode_some` 1.058 wall; (d) the rows of `ae587d38e`, which has chart cells only (RSS 19 rows, 1.0868, reference only, not gating). The original `verdict-head-vs-*.md` files keep their FAIL as written. The waiver ends with 5c: any later commit that changes `chart-analyzer` production logic or a param value must run the full 3 matrices again on a quiet host without `nice -n 5`.
+
+**Machine-code equality (R2).** `chart-analyzer/tools/p5c/otool-equal.py` reads `otool -tvV` of the `perf_gate` binaries of `377e8dfa1`, `ad8df1136` (5b head), `60929faf4` (5c-1) and the 5c head, cuts out every function whose symbol names `chart_analyzer`, replaces addresses and branch targets with `ADDR`, drops the `17h<hash>E` suffix of the symbol and hashes the instruction text: 676 functions in each binary, 676 present in all, 676 equal against `377e8dfa1` for each of the three others, none differing and none on one side only (binaries kept in `/Volumes/SSD2T2/tmp/viz-arch/p5c-perf-bins/`; the R2 gate run repeats it for the R2 head in `p5c-r2-gates/otool.log`). So the compiled code that `perf_gate` reaches did not change between `377e8dfa1` and the 5c head, which is why matrices of equal code can differ only by load.
+
+**Tools for a later rerun (R2).** `examples/support/perf_gate.sh` reads `PERF_NO_NICE=1` to run without `nice -n 5` (the default is unchanged). `tools/p5c/perf-run.sh` puts `f57974b46` (a baseline with all 38 RSS rows) first, so it gates the memory verdict, and the paths come from environment variables.

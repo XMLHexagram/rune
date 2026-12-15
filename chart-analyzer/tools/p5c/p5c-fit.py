@@ -1,4 +1,4 @@
-#!/Volumes/SSD2T2/tmp/viz-arch/venv/bin/python
+#!/usr/bin/env python3
 """G10: the grouped logistic fit of `downbeat_weights` (design 5.2), nested on the committed outer folds.
 
   p5c-fit.py check FEATDIR RUN              reproduce the meter of every track from the features and the
@@ -16,7 +16,7 @@ import numpy as np
 
 INC = np.array([1.0, 0.7, -0.7, 0.3])
 METERS = [(4, 1.0), (3, 0.8)]
-FOLDS = "/Volumes/SSD2T2/rune-losse-cache/wt-viz-arch/chart-analyzer/P5-FOLDS.json"
+FOLDS = os.environ["P5_REPO"] + "/chart-analyzer/P5-FOLDS.json"
 
 
 def load(featdir):

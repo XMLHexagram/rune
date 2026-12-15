@@ -13,7 +13,7 @@
 # one, and so on, so that load from other processes falls on all trees alike.
 #
 # Environment: ONLY_RSS=1 skips the matrices (their JSON files must be in OUT_DIR already),
-# RSS_REPS (default 5) the repetitions of each memory row, whose median is kept. The first BASE
+# PERF_NO_NICE=1 runs the time matrices without `nice -n 5`, RSS_REPS (default 5) the repetitions of each memory row, whose median is kept. The first BASE
 # gates the memory verdict; the others are reference only. Exit status 1 when a verdict fails.
 set -u
 OUT=$1; TRACKS=$2; shift 2
@@ -23,13 +23,16 @@ names=(); bins=()
 for t in "$@"; do names+=("${t%%:*}"); bins+=("${t#*:}"); done
 n=${#names[@]}
 REPS=${REPS:-5}
+# `nice -n 5` by default; PERF_NO_NICE=1 runs the matrices at normal priority (a busy host).
+NICE=(nice -n 5)
+[ -n "${PERF_NO_NICE:-}" ] && NICE=()
 FIRST=${FIRST:-16}
 if [ -z "${ONLY_RSS:-}" ]; then
   for round in 1 2 3; do
     for ((k = 0; k < n; k++)); do
       i=$(( (k + round - 1) % n ))
       # shellcheck disable=SC2086
-      nice -n 5 "${bins[$i]}" time $GUARD --tracks "$TRACKS" --first "$FIRST" --reps "$REPS" \
+      ${NICE[@]+"${NICE[@]}"} "${bins[$i]}" time $GUARD --tracks "$TRACKS" --first "$FIRST" --reps "$REPS" \
         --out "$OUT/${names[$i]}-m$round.json" > /dev/null 2> "$OUT/${names[$i]}-m$round.log" \
         || { echo "time run failed: ${names[$i]} round $round"; exit 1; }
     done

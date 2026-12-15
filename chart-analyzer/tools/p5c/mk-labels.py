@@ -1,9 +1,10 @@
+import os
 import json
 
 NR = "no response"
 UP = "underpowered"
 SU = "swept, unstable"
-GATED = "swept, gated out"
+GATED = "swept, unstable: OOF Youden threshold 0.95 in 5/5 folds rejected by the hard drum-beatless gate, 56 drum-tagged tracks drop to beatless"
 PL = "D (plateau)"
 
 
@@ -74,7 +75,13 @@ L = {
         up("Params::meter_margin", "53.1 % of the tracks change, but the 90 % half-width of the ECE is above 0.005; 0.3 and 0.45 lower the ECE by 0.10 and 0.05 (intervals [+0.078, +0.119] and [+0.039, +0.061]) but fail the step and cumulative gates on ballroom/VienneseWaltz (beat F, down F, CMLt, AMLt lower bounds beyond the margin) and the plan_eval tempo gate, so the incumbent stays"),
     ],
 }
-json.dump(L, open("/Volumes/SSD2T2/tmp/viz-arch/p5/g-labels.json", "w"), indent=1)
+# R2: the whys that name the rejecting rule (taken from P5-PARAMS.md)
+R2_WHY = {'Params::local_seconds': '14.5 % of the out-of-fold tracks change. 4.5 gains +0.0091 [+0.0035, +0.0156] and 6 gains +0.0089 [+0.0023, +0.0155], both above MIN_GAIN 0.002, but the 90 % half-widths (0.0052 and 0.0058) are above 0.005 (the precondition `underpowered`), only 3 of 5 folds choose one value, and every candidate fails the `eval compare` step and cumulative gates (56 and 78 lines), `plan_eval` and `same_beat_presence`; the incumbent stays', 'Params::beat_tightness': '28.0 % of the tracks change and the power holds. 200 is chosen in 5 of 5 folds with +0.0046 [+0.0022, +0.0070] (lower bound above 0.002), but the `eval compare` step and cumulative gates fail on 35 lines (ASAP `tempo_acc2` lower bound -0.158, Ballroom `down_f` and others) and `plan_eval` fails, so the candidate is not eligible; response and power hold, the rejection is by the gates, hence `swept, unstable`', 'Params::half_beat_span': '15.6 % of the tracks change and the power holds. 32 is chosen in 5 of 5 folds, but its gain +0.0031 [+0.0016, +0.0048] has a lower bound below MIN_GAIN 0.002, and the `eval compare` gates fail on 12 and 13 lines and `plan_eval` fails; hence `swept, unstable`', 'Params::feel_band': '3.7 % of the tracks change at the chosen value (the response precondition holds through another run) and the half-width is 0.0097. The chosen band 0.5 to 6 Hz gains +0.0318 [+0.0191, +0.0430] in 5 of 5 folds, but power is missing (`underpowered`); it also fails the O8 drum-track gate (15 gate lines, for example beat F fell by more than 0.1 on a Samba and a hiphop drum track) and `plan_eval`', 'Params::feel_fast': '3.7 % of the tracks change at the chosen value. 11.6 (and 8.7) gains +0.0318 [+0.0191, +0.0430] in 5 of 5 folds, but the half-width is 0.0098 to 0.0101 (`underpowered`), and the same 15 gate lines (O8 drum-track beat F drop, tempo class) and `plan_eval` fail; it is the same 3.7 % of tracks as `feel_band` 0.5 to 6 and `fast_below` 54 and 81', 'Params::fast_below': '3.7 % of the tracks change, below the 5 % response bar, so the nested protocol stops with `no response`; 54 and 81 give +0.0318 [+0.0191, +0.0430] on those tracks (the same tracks as `feel_fast`), with a half-width of 0.0099 and 0.0103 and the same O8 drum-track and `plan_eval` failures', 'Params::downbeat_weights': 'the grouped logistic fit is stable (cosine with the all-dev fit at least 0.9996 in 5 of 5 folds) but its direction differs from the incumbent (cosine 0.905). Nested OOF `down_f` -0.0164 [-0.0362, +0.0032] (half-width 0.0164, `underpowered`), and `meter_acc` +0.0222 [+0.0045, +0.0433] chosen in 5 of 5 folds, which the `eval compare` gates stop (Ballroom `down_f` lower bounds -0.143 ChaChaCha, -0.219 Jive, -0.163 Rumba-International and others, 32 gate lines) and `plan_eval` fails; the incumbent stays', 'Params::meter_margin': '53.1 % of the tracks change. 0.3 and 0.45 lower the ECE by +0.1031 [+0.0779, +0.1188] and +0.0512 [+0.0388, +0.0613] in 5 of 5 folds, but the 90 % half-widths (0.0176 and 0.0094) are above 0.005 (`underpowered`), and each flips `slow_taken` on one track, `ballroom/VienneseWaltz/Media-104409.wav` (0 to 1, 181.2 to 91.29 BPM, beat F 0.92973 to 0.60870), which fails the step and cumulative gates on that cell (beat F, down F, CMLt, AMLt) and `plan_eval`; `meter_acc` stays 301 of 352. What would lift it: a larger dev sample for the ECE half-width, and a fix for the VienneseWaltz track (or the cell) that the gate protects'}
+for _g in L.values():
+    for _row in _g:
+        if _row[0] in R2_WHY:
+            _row[2] = R2_WHY[_row[0]]
+json.dump(L, open(os.environ["P5_WORK"] + "/g-labels.json", "w"), indent=1)
 N = {g: "" for g in L}
 N["G10"] = ("`downbeat_weights` fit (design 5.2): table of the four z-scored beat features of `back::meter_and_downbeats` for every beat the analysis found, "
             "built by `eval --beat-features` (763 tracks with a meter; the features reproduce the meter of all 763 from the incumbent weights), "
@@ -85,4 +92,4 @@ N["G10"] = ("`downbeat_weights` fit (design 5.2): table of the four z-scored bea
 N["G9"] = ("`min_pulse`: the song pulse is clamped to 1, 233 of 813 beat-annotated tracks lie below it. The OOF Youden thresholds against the fixed `usable_grid` label are 0.95 in every fold on a 0.05 grid (in-sample J 0.17 at 0.3, 0.43 at 1.0). "
            "The select objective reads the run's own `pulse`, not the beat presence, so it shows 0.0 % response for the `min_pulse` run; the run itself changes 182 charts (1 pulse value differs) and the gates below decide.")
 N["G11"] = "`slow_taken` is set on only 2 dev tracks, so no flip was logged at the incumbent; the candidates are judged by the ECE of the meter confidence (`meter_ece`)."
-json.dump(N, open("/Volumes/SSD2T2/tmp/viz-arch/p5/g-notes.json", "w"), indent=1)
+json.dump(N, open(os.environ["P5_WORK"] + "/g-notes.json", "w"), indent=1)

@@ -30,8 +30,8 @@ A `#[cfg(test)]` probe (`src/probe.rs`) sits before each comparison and counts h
 
 | constant | value | domain interval | unit and consumer tests | dev executions | dev triggers |
 |---|---|---|---|---|---|
-| `MOTION_OCTAVE_MAX` | 3 | [1, 126] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`), so 1 is the largest a chart can say; `follow_tempo` uses `2f64.powi(octave)` as a tempo factor, which stays a normal `f32` up to 126. All 864 dev charts have a value of 0. A corrupt file can say any `i32` | `motion_octave_guard_bounds` (1, -1, 3 and -3 decoded; 4, -4, 126, -126, 127 and -127 refused; `2^-126` is the last normal `f32` and the consumer `signals.rs:549` computes in `f64`), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
-| `MAX_OPTIONS` | 64 | [5, 2^24]: the largest `pick` of a built-in scene has 5 options (the peak of the replay, over the 4 `pick` binds of the built-in scenes); an index is a `u32` read from an `f32`, exact below 2^24 | `max_options_guard_bounds` (5 and 64 accepted; 65, 0, 1.5, -3, 16777216 = 2^24 and 16777217 refused), through `Evaluator::new` | 4 `pick` binds | 0 |
+| `MOTION_OCTAVE_MAX` | 3 | [1, 126] octaves: the analyzer writes -1, 0 or 1 (`chart.rs:353`), so 1 is the largest a chart can say; 126 is the symmetric bound of the normal `f32` exponents (`2^127` is still normal), not the largest octave the consumer can use: `follow_tempo` computes `grid * 2f64.powi(octave)` and stores an `f32` (`signals.rs:549` to `:497`), which is infinite from octave 121 on at 220 BPM, so the consumer's own upper end is 120 there. All 864 dev charts have a value of 0. A corrupt file can say any `i32` | `motion_octave_guard_bounds` (1, -1, 3 and -3 decoded; 4, -4, 126, -126, 127 and -127 refused; `2^-126` is the last normal `f32`; the test also holds that `220 * 2^120` is a finite `f32` and `220 * 2^121` is infinite), through `Chart::decode`; the existing test that refuses the extremes of `i32` | 864 | 0 |
+| `MAX_OPTIONS` | 64 | [5, 2^24]: the largest `pick` of a built-in scene has 5 options (the peak of the replay, over the 4 `pick` binds of the built-in scenes); an index is a `u32` read from an `f32`, exact up to 2^24 | `max_options_guard_bounds` (5 and 64 accepted; 65, 0, 1.5, -3, 16777216 = 2^24 and 16777218 = 2^24 + 2 refused; 2^24 + 1 is not an `f32`, it rounds to 2^24), through `Evaluator::new` | 4 `pick` binds | 0 |
 
 `SILENT_POWER` (`rhythm.rs`) is not a guard, by the rule of design 4.4: it gates `energy`, which the
 live path uses. `silent_power_decides_the_energy_at_a_fade_in` shows that the series steps from exactly 0
@@ -260,6 +260,8 @@ trees. Before 5d gates any change to live code (`rhythm.rs`, `scene/audio.rs`, `
 **A/A calibration** (`base` against `base`, 5 paired ABBA rounds, on the same quiet host) and show that the noise floor
 clears the gate (median mean ratio <= 1.02, p99 <= 1.05, worst frame <= 1.10 at every setting). An A/A that does not
 clear it means the host is too loaded to gate; the A/B run waits.
+
+**Phase 5c.** The only change of 5c in these files is `#[inline]` on `section_cue_strengths` (`scene/signals.rs`, 5c-0): no change of logic, and `live_eval compare` is equal row for row (80 rows, 0 differ, `p5c-gates/live/compare.txt`). The Lead approved a static-equivalence perf waiver for this one attribute; it does not carry over: 5d must run the `rhythm_bench` A/A calibration and the 5 ABBA rounds described above before it gates any change to live code.
 
 ### History of the measurement (every run is kept)
 

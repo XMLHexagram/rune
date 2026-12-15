@@ -1,4 +1,4 @@
-#!/Volumes/SSD2T2/tmp/viz-arch/venv/bin/python
+#!/usr/bin/env python3
 """Guards of Phase 5c that `eval select` does not compute (design 5.2). Dev rows only (the rows of the
 runs name only dev tracks); no test file is opened.
 
@@ -11,8 +11,8 @@ import json, sys, subprocess, os, statistics
 import numpy as np
 from scipy.stats import spearmanr
 
-D = "/Volumes/SSD2T2/rune-eval-data"
-P = "/Volumes/SSD2T2/tmp/viz-arch/p5"
+D = os.environ["P5_EVAL_DATA"]
+P = os.environ["P5_WORK"]
 
 
 def rows(d):
@@ -61,7 +61,7 @@ def cpu(sets_cur, sets_run, reps=3):
     import importlib.util
     spec = importlib.util.spec_from_file_location("p5c", P + "/p5c.py")
     # run eval directly (the driver module has side effects on import), flags from the same constants
-    C = "/Users/hexagram/Projects/rune-losse/tools/chart"
+    C = os.environ["P5_CORPUS"]
     base = (f"--split dev --split-file {D}/split.json --manifest {D}/manifest.json --corpus {C} --dataset ballroom "
             f"--dataset gtzan --dataset asap --dataset smd --workers 4 --front-cache {P}/front-cache")
     def one(tag, sets):

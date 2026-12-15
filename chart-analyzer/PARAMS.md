@@ -77,7 +77,7 @@ Legacy rows keep their labels (a bare `C` stays valid for a row that is not a `c
   (`no response`, `underpowered`, `swept, unstable`). The class cell may say `none (<reason>)` only
   for an ID whose destination is `keep-none` with that same reason. From Phase 5b a row that no data and no trace can move says its reason (`no truth: beat strength` are the others of this file),
   and `P5-PARAMS.md#residual` groups them and says what would lift each group. A bare `none` is a row still
-  `keep-none("pending")`: a class D candidate that waits for its sweep (none is left after 5c; a candidate that wins offline but is rejected by a hard gate is `swept, unstable` with the gate named).
+  `keep-none("pending")`: a class D candidate that waits for its sweep (none is left after 5c; the reason follows the order of the preconditions (design 5.1.7): response under 5 % is `no response`, a response with a 90 % half-width above 0.005 is `underpowered`, and a response with enough power but no stable gain (4 of 5 folds above MIN_GAIN) or a hard gate that rejects the candidate is `swept, unstable` with the cause named (`min_pulse` is the case of a fixed-label Youden sweep that a hard gate, the drum-beatless one, rejects)).
 
 ## Units
 
