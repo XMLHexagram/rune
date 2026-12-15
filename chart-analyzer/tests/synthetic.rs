@@ -153,12 +153,14 @@ fn assert_structure(
 
 #[test]
 fn structure_matches_the_python() {
-    // With beats: the units are the beats, the sections' starts move to a downbeat.
+    // With beats: the units are the beats, the sections' starts move to a downbeat when the raw
+    // meter margin reaches `snap_confidence` (Wave A A3c-2: this song's margin is under it, so
+    // the boundary stays where the novelty put it).
     assert_structure(
         &analyze(&song()),
         &[
-            (0.0, 10.746, "A", 0.54, 0, 1.0),
-            (10.746, 24.0, "B", 0.56, 0, 0.21),
+            (0.0, 11.743, "A", 0.54, 0, 1.0),
+            (11.743, 24.0, "B", 0.56, 0, 0.27),
         ],
         [
             (48, [0.249, 1.0], [23.746, 1.0]),
