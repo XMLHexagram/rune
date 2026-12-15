@@ -348,12 +348,7 @@ const P5_MIGRATION: [Migration; 102] = [
         "0.6",
         "anchor:P5-PARAMS.md#l4",
     ),
-    keep_none(
-        "NOTE_GAP",
-        "underpowered",
-        "0.1",
-        "anchor:P5-PARAMS.md#v3",
-    ),
+    keep_none("NOTE_GAP", "underpowered", "0.1", "anchor:P5-PARAMS.md#v3"),
     class(
         "NOTE_MIN_STRENGTH",
         "E (pending hand test)",
