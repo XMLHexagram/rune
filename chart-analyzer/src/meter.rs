@@ -138,6 +138,8 @@ pub struct Plan {
     pub beats_t: Vec<f64>,
     pub segments: Vec<MeterSegment>,
     pub meter: Meter,
+    /// The raw margin of the meter that holds longest (see `back::meter_and_downbeats_raw`).
+    pub raw_margin: f64,
     /// The denominator of the meter that holds longest.
     pub denominator: u32,
     pub bpm: f64,
@@ -767,17 +769,23 @@ fn build(s: &Search, r: &Rhythm, params: &Params, scaled: bool) -> Option<Plan> 
         })
         .collect();
     let mut segments = vec![];
+    let mut raws: Vec<f64> = vec![];
     for (k, &(mi, w0)) in stretches.iter().enumerate() {
         let m = &CATALOG[mi];
         let w1 = stretches.get(k + 1).map_or(windows.len(), |s| s.1);
-        let margin: Vec<f64> = (w0..w1)
+        let raw: Vec<f64> = (w0..w1)
             .map(|wi| {
                 let rival = (0..nm)
                     .filter(|&j| j != mi)
                     .map(|j| score[wi][j])
                     .fold(f64::NEG_INFINITY, f64::max);
-                ((score[wi][mi] - rival.max(0.0)) / params.meter_margin).clamp(0.0, 1.0)
+                score[wi][mi] - rival.max(0.0)
             })
+            .collect();
+        raws.push(mean(&raw));
+        let margin: Vec<f64> = raw
+            .iter()
+            .map(|m| (m / params.meter_margin).clamp(0.0, 1.0))
             .collect();
         segments.push(MeterSegment {
             start: seg_start[k],
@@ -808,6 +816,7 @@ fn build(s: &Search, r: &Rhythm, params: &Params, scaled: bool) -> Option<Plan> 
             beats_per_bar: m.beats_per_bar,
             confidence: m.confidence,
         },
+        raw_margin: raws[dom],
         denominator: m.denominator,
         segments,
         bpm,
