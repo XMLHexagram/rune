@@ -124,7 +124,7 @@ impl Signal for StartVisualizerRequest {
             // The callback (on_consumer_abandoned) is no longer used for restarting.
             tap.restore_consumer(input.consumer);
         }
-        let Some(consumer) = tap.take_consumer() else {
+        let Some((consumer, marks)) = tap.take_consumer_with_marks() else {
             return report(
                 "start",
                 Err(anyhow::anyhow!("The PCM tap is in use")),
@@ -134,16 +134,20 @@ impl Signal for StartVisualizerRequest {
         tap.set_enabled(true);
         let on_consumer_abandoned = {
             let tap = Arc::clone(&tap);
-            move || tap.take_consumer()
+            move || {
+                // The new ring has marks of its own.
+                tap.take_consumer_with_marks().map(|(consumer, marks)| {
+                    let starts: visualizer::TrackStarts =
+                        Box::new(move |count, starts| marks.consume(count, starts));
+                    (consumer, starts)
+                })
+            }
         };
         let input = PcmInput {
             consumer,
             channels: tap.channels(),
             sample_rate: tap.sample_rate(),
-            track_starts: {
-                let marks = tap.marks();
-                Box::new(move |count, starts| marks.consume(count, starts))
-            },
+            track_starts: Box::new(move |count, starts| marks.consume(count, starts)),
             on_consumer_abandoned: Box::new(on_consumer_abandoned),
         };
         visualizer.set_frame_listener(Some(Arc::new(|snapshot| {

@@ -51,7 +51,12 @@ fn start() -> (Visualizer, Feeder, Arc<Mutex<Vec<FrameSnapshot>>>) {
     tap.channels().store(2, Ordering::Relaxed);
     let on_consumer_abandoned = {
         let tap = Arc::clone(&tap);
-        move || tap.take_consumer()
+        move || {
+            tap.take_consumer().map(|consumer| {
+                let starts: visualizer::TrackStarts = Box::new(|_, starts| starts.clear());
+                (consumer, starts)
+            })
+        }
     };
     let input = PcmInput {
         consumer: tap.take_consumer().expect("PCM consumer"),

@@ -1854,13 +1854,32 @@ pub(crate) mod clock_replay {
         /// The next report to send is number `k`, at `k / 10` seconds.
         k: u64,
         seed: u32,
-        /// Reports on their way: (arrival time, the position they say).
-        in_flight: Vec<(f64, f64)>,
+        /// Reports on their way, in the order they arrive: each is made ahead, with the time it
+        /// is going to arrive at (which is before the time it is sent at, when it is early).
+        in_flight: Vec<Report>,
         pub frames: Vec<Frame>,
         /// When the report that carried the last seek arrived.
         pub seek_arrival: f64,
-        /// How late each report came (negative: early), every one sent, seeks included.
+        /// How late each report came (negative: early), every one made.
         pub lateness: Vec<f64>,
+        /// The reports the clock was given, and on which frame it was given them first.
+        pub deliveries: Vec<Delivery>,
+    }
+
+    /// A report of the player: the position the song was at when it was sent, and when it arrives.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Report {
+        pub sent: f64,
+        pub arrival: f64,
+        pub late: f64,
+        pub position: f64,
+    }
+
+    /// A report on the frame that first saw it (the first with `t >= arrival`).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Delivery {
+        pub report: Report,
+        pub frame: usize,
     }
 
     impl Player {
@@ -1885,6 +1904,7 @@ pub(crate) mod clock_replay {
                 frames: vec![],
                 seek_arrival: 0.0,
                 lateness: vec![],
+                deliveries: vec![],
             }
         }
 
@@ -1900,27 +1920,40 @@ pub(crate) mod clock_replay {
             f64::from(self.seed >> 8) / f64::from(1u32 << 24) * 2.0 - 1.0
         }
 
-        /// Send the reports due up to `upto`.
-        fn send(&mut self, upto: f64) {
-            while self.playback.playing && self.k as f64 / 10.0 <= upto {
-                let sent = self.k as f64 / 10.0;
-                let late = self.noise() * self.jitter;
-                self.lateness.push(late);
-                // Only the very first report cannot come before the start of the replay.
-                self.in_flight
-                    .push(((sent + late).max(0.0), sent + self.offset));
-                self.k += 1;
+        /// Make the reports that can have arrived by `upto`: report `k` is sent at `k / 10` s and
+        /// arrives `late` after that, up to `jitter` early or late.
+        fn make(&mut self, upto: f64) {
+            while self.playback.playing && self.k as f64 / 10.0 - self.jitter <= upto {
+                self.make_one();
             }
+        }
+
+        fn make_one(&mut self) {
+            let sent = self.k as f64 / 10.0;
+            let late = self.noise() * self.jitter;
+            self.lateness.push(late);
+            // Only the very first report cannot come before the start of the replay.
+            let arrival = (sent + late).max(0.0);
+            self.in_flight.push(Report {
+                sent,
+                arrival,
+                late,
+                position: sent + self.offset,
+            });
+            self.k += 1;
         }
 
         /// One tick of the clock at the current time.
         pub fn tick(&mut self) -> Frame {
             let t = self.t;
-            let due = self.in_flight.iter().filter(|(a, _)| *a <= t).count();
-            let arrived: Vec<(f64, f64)> = self.in_flight.drain(..due).collect();
-            if let Some(&(arrival, position)) = arrived.last() {
-                self.playback.position = Duration::from_secs_f64(position);
-                self.playback.at = Some(self.instant(arrival));
+            let due = self.in_flight.iter().filter(|r| r.arrival <= t).count();
+            let arrived: Vec<Report> = self.in_flight.drain(..due).collect();
+            let frame = self.frames.len();
+            self.deliveries
+                .extend(arrived.iter().map(|&report| Delivery { report, frame }));
+            if let Some(last) = arrived.last() {
+                self.playback.position = Duration::from_secs_f64(last.position);
+                self.playback.at = Some(self.instant(last.arrival));
             }
             let shown = self.clock.tick(&self.playback, self.instant(t));
             let at = self
@@ -1948,24 +1981,28 @@ pub(crate) mod clock_replay {
             let end = self.t + seconds;
             while self.t + 1.0 / self.fps <= end + 1e-9 {
                 self.t += 1.0 / self.fps;
-                self.send(self.t);
+                self.make(self.t);
                 self.tick();
             }
         }
 
-        /// The music jumps to `to` now; the next report carries it.
+        /// The music jumps to `to` now. The reports that have arrived stay as they are; the ones
+        /// sent before now and still on their way keep the old place; the ones sent from now on
+        /// (made ahead or not yet) say the new one, and the first of them carries the seek.
         pub fn seek(&mut self, to: f64) {
-            self.send(self.t);
+            self.make(self.t);
             self.offset = to - self.t;
             if self.playback.playing {
-                let sent = self.k as f64 / 10.0;
-                let late = self.noise() * self.jitter;
-                self.lateness.push(late);
-                // A report cannot arrive before the frame that is already drawn.
-                let arrival = (sent + late).max(self.t + 1e-9);
-                self.in_flight.push((arrival, sent + self.offset));
-                self.seek_arrival = arrival;
-                self.k += 1;
+                let now = self.t;
+                for r in self.in_flight.iter_mut().filter(|r| r.sent >= now) {
+                    r.position = r.sent + self.offset;
+                }
+                if !self.in_flight.iter().any(|r| r.sent >= now) {
+                    self.make_one();
+                }
+                let first = self.in_flight.iter().find(|r| r.sent >= now).unwrap();
+                assert!(first.arrival > now, "the seek report is still to come");
+                self.seek_arrival = first.arrival;
             } else {
                 // A seek while paused is reported at once (`set_playback`).
                 self.playback.position = Duration::from_secs_f64(to);
@@ -1975,7 +2012,7 @@ pub(crate) mod clock_replay {
 
         /// Pause now. The loop looks at the clock every `poll` seconds while it waits (0: never).
         pub fn pause(&mut self, seconds: f64, poll: f64) {
-            self.send(self.t);
+            self.make(self.t);
             let here = self.t + self.offset;
             self.playback.playing = false;
             self.playback.position = Duration::from_secs_f64(here);
@@ -4159,6 +4196,52 @@ mod tests {
             assert!(p.lateness.iter().any(|&l| l < -0.005), "{fps} fps: early");
             assert!(p.lateness.iter().any(|&l| l > 0.005), "{fps} fps: late");
             assert!(p.lateness.iter().all(|l| l.abs() <= 0.01 + 1e-12));
+            // Early and late reports are given to the clock on the first frame at or after the
+            // time they arrive, not before and not on the frame of their nominal time: that frame
+            // has the report's own position and arrival.
+            for (name, picked) in [("early", -1.0), ("late", 1.0)] {
+                let mut seen = 0;
+                for (k, d) in p.deliveries.iter().enumerate() {
+                    let r = d.report;
+                    let last_of_frame = p.deliveries.get(k + 1).is_none_or(|n| n.frame != d.frame);
+                    if r.late * picked < 0.003 || r.arrival <= 0.0 || !last_of_frame {
+                        continue;
+                    }
+                    seen += 1;
+                    let (frame, before) = (&p.frames[d.frame], &p.frames[d.frame - 1]);
+                    assert!(
+                        frame.t >= r.arrival && before.t < r.arrival,
+                        "{fps} fps {name}"
+                    );
+                    // (to the nanosecond: the clock takes `Duration`s)
+                    assert!(
+                        (frame.at - r.arrival).abs() < 1e-8,
+                        "{fps} fps {name}: {r:?}"
+                    );
+                    assert!(
+                        (frame.position - r.position).abs() < 1e-8,
+                        "{fps} fps {name}: {r:?}"
+                    );
+                    assert!(
+                        before.at < r.arrival,
+                        "{fps} fps {name}: not seen a frame early"
+                    );
+                    // By the frame of the nominal time an early report is seen already; a late one is not
+                    // seen before it.
+                    let nominal = p
+                        .frames
+                        .iter()
+                        .position(|f| f.t >= r.sent)
+                        .unwrap_or(usize::MAX);
+                    let ok = if picked < 0.0 {
+                        d.frame <= nominal
+                    } else {
+                        d.frame >= nominal
+                    };
+                    assert!(ok, "{fps} fps {name}: {r:?}");
+                }
+                assert!(seen > 3, "{fps} fps: {seen} {name} reports");
+            }
             let mut smooth = 0;
             let mut snapped = vec![];
             for i in 1..p.frames.len() {

@@ -83,14 +83,6 @@ impl PcmMarks {
         true
     }
 
-    /// A new ring: nothing queued is left, so the next batch starts a mark of its own.
-    fn reset(&self) {
-        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
-        log.read = log.written;
-        log.last_source = 0;
-        log.marks.clear();
-    }
-
     /// Consumer: the consumer has just taken `count` samples out of the ring. Fills `out` with
     /// `(index of the first sample, source)` for each source that starts among them, in order.
     pub fn consume(&self, count: usize, out: &mut Vec<(usize, u64)>) {
@@ -110,7 +102,9 @@ impl PcmMarks {
 }
 
 pub struct PcmTap {
-    marks: Arc<PcmMarks>,
+    /// The marks of the current ring: every ring has marks of its own, so a consumer of an old
+    /// ring can never move the reading place of the new one.
+    marks: Mutex<Arc<PcmMarks>>,
     next_source: AtomicU64,
     enabled: AtomicBool,
     channels: Arc<AtomicU32>,
@@ -129,7 +123,7 @@ impl PcmTap {
     pub fn with_capacity(capacity: usize) -> Arc<Self> {
         let (producer, consumer) = RingBuffer::new(capacity);
         Arc::new(Self {
-            marks: Arc::new(PcmMarks::new()),
+            marks: Mutex::new(Arc::new(PcmMarks::new())),
             next_source: AtomicU64::new(1),
             enabled: AtomicBool::new(false),
             channels: Arc::new(AtomicU32::new(0)),
@@ -155,7 +149,17 @@ impl PcmTap {
 
     /// Where each track starts in the ring (see [`PcmMarks`]).
     pub fn marks(&self) -> Arc<PcmMarks> {
-        Arc::clone(&self.marks)
+        Arc::clone(&self.marks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// [`Self::take_consumer`], with the marks of the same ring.
+    pub fn take_consumer_with_marks(&self) -> Option<(Consumer<f32>, Arc<PcmMarks>)> {
+        // The ring is replaced under this lock, so the marks are those of this consumer's ring.
+        let mut slot = self.consumer.lock().ok()?;
+        let consumer = slot.take()?;
+        let marks = self.marks();
+        drop(slot);
+        Some((consumer, marks))
     }
 
     /// Channel count of the current source (0 before the first track).
@@ -199,13 +203,14 @@ impl PcmTap {
         // Lock consumer first as it's less likely to be held during audio playback.
         let mut consumer_guard = self.consumer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut producer_guard = self.producer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut marks_guard = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
 
         // Both locks acquired - replace atomically
         let old_producer = std::mem::replace(&mut *producer_guard, new_producer);
         let old_consumer = (*consumer_guard).replace(new_consumer);
+        *marks_guard = Arc::new(PcmMarks::new());
         drop(old_producer);
         drop(old_consumer);
-        self.marks.reset();
 
         // Increment generation to invalidate old sources
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -265,7 +270,10 @@ impl PcmTap {
             }
             // The mark goes in before the samples, so a consumer never pops samples whose
             // source it cannot find.
-            if !self.marks.note(source_id, samples.len()) {
+            let Ok(marks) = self.marks.try_lock() else {
+                return;
+            };
+            if !marks.note(source_id, samples.len()) {
                 return;
             }
             let (first, second) = chunk.as_mut_slices();

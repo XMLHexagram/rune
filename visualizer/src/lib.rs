@@ -173,7 +173,8 @@ pub struct PcmInput {
     /// tracks in it.
     pub track_starts: TrackStarts,
     /// Callback to get a new consumer when the old one is abandoned.
-    pub on_consumer_abandoned: Box<dyn Fn() -> Option<Consumer<f32>> + Send + Sync>,
+    /// The new consumer comes with the track starts of its own ring.
+    pub on_consumer_abandoned: Box<dyn Fn() -> Option<(Consumer<f32>, TrackStarts)> + Send + Sync>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1387,8 +1388,9 @@ fn run(
         };
 
         if input.consumer.is_abandoned() {
-            if let Some(new_consumer) = (input.on_consumer_abandoned)() {
+            if let Some((new_consumer, new_starts)) = (input.on_consumer_abandoned)() {
                 input.consumer = new_consumer;
+                input.track_starts = new_starts;
                 channels = match input.channels.load(Ordering::Relaxed) {
                     0 => 2,
                     n => n as usize,
@@ -2772,6 +2774,8 @@ mod track_change {
 
     /// What the render loop does with the ring each frame (`run`), in the same order.
     struct Listener {
+        tap: Arc<PcmTap>,
+        channels: usize,
         consumer: Consumer<f32>,
         starts: TrackStarts,
         tracker: BeatTracker,
@@ -2784,9 +2788,11 @@ mod track_change {
 
     impl Listener {
         fn new(tap: &Arc<PcmTap>, by_track: bool) -> Self {
-            let marks = tap.marks();
+            let (consumer, marks) = tap.take_consumer_with_marks().unwrap();
             Self {
-                consumer: tap.take_consumer().unwrap(),
+                tap: Arc::clone(tap),
+                channels: CHANNELS,
+                consumer,
                 starts: Box::new(move |count, starts| marks.consume(count, starts)),
                 tracker: BeatTracker::new(RATE),
                 heard: 0,
@@ -2796,8 +2802,27 @@ mod track_change {
             }
         }
 
-        fn frame(&mut self) {
+        /// The first half of a frame of the loop: take what the ring holds (a new ring first,
+        /// when the old one was dropped).
+        fn take(&mut self) {
+            self.channels = match self.tap.channels().load(Ordering::Relaxed) {
+                0 => 2,
+                n => n as usize,
+            };
+            if self.consumer.is_abandoned() {
+                if let Some((consumer, marks)) = self.tap.take_consumer_with_marks() {
+                    self.consumer = consumer;
+                    self.starts = Box::new(move |count, starts| marks.consume(count, starts));
+                } else {
+                    self.pcm.clear();
+                    return;
+                }
+            }
             drain(&mut self.consumer, &mut self.pcm);
+        }
+
+        /// The second half: where the tracks start, and the tracker.
+        fn finish(&mut self) {
             (self.starts)(self.pcm.len(), &mut self.marks);
             if !self.by_track {
                 self.marks.clear();
@@ -2806,9 +2831,14 @@ mod track_change {
                 &mut self.tracker,
                 &mut self.heard,
                 &self.pcm,
-                CHANNELS,
+                self.channels,
                 &self.marks,
             );
+        }
+
+        fn frame(&mut self) {
+            self.take();
+            self.finish();
         }
     }
 
@@ -2881,5 +2911,47 @@ mod track_change {
             );
             assert_eq!(listener.heard, 2, "the second track the tap saw");
         }
+    }
+
+    fn mono(frames: usize, seed: u32, level: f32) -> Vec<f32> {
+        music(frames, seed, level)
+            .iter()
+            .step_by(CHANNELS)
+            .copied()
+            .collect()
+    }
+
+    /// The format changes (a new ring) between the loop taking samples from the old ring and
+    /// asking where the tracks start: the old ring's marks answer, so the place the new ring has
+    /// been read to is not moved, and the cut between B and C in it is where it was.
+    #[test]
+    fn a_new_ring_between_the_take_and_the_marks_leaves_the_new_cuts_where_they_are() {
+        let a = music(RATE as usize / 2 + 123, 5, 1.0);
+        let b = mono(RATE as usize / 3 + 11, 6, 0.5);
+        let c = mono(RATE as usize / 2 + 59, 7, 0.1);
+        let mut fresh = BeatTracker::new(RATE);
+        fresh.push(&c, 1);
+        let expect = snapshot(&fresh);
+        let tap = PcmTap::new();
+        tap.set_enabled(true);
+        let mut listener = Listener::new(&tap, true);
+        tap.wrap(source(&a)).for_each(drop);
+        listener.take();
+        assert_eq!(listener.pcm.len(), a.len());
+        // Mono follows stereo: the tap drops the old ring, and B and C go into the new one.
+        let mono_source = |samples: &[f32]| {
+            SamplesBuffer::new(
+                NonZero::new(1).unwrap(),
+                NonZero::new(RATE).unwrap(),
+                samples.to_vec(),
+            )
+        };
+        tap.wrap(mono_source(&b)).for_each(drop);
+        tap.wrap(mono_source(&c)).for_each(drop);
+        assert!(listener.consumer.is_abandoned());
+        listener.finish();
+        listener.frame();
+        assert_eq!(listener.pcm.len(), b.len() + c.len());
+        assert_eq!(snapshot(&listener.tracker), expect);
     }
 }
