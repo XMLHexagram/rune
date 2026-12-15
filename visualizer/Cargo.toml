@@ -35,6 +35,9 @@ test = true
 [features]
 # Makes the seven note constants settable by `note_eval --set` (Phase 5d). Off in the player.
 sweep-literals = []
+# Lets the runners of `examples/` read the test split (`--split test`), for the one final 888-test
+# confirmation of Phase 5f (design §7.2). Never in the default features. Off in the player.
+final-test-confirm = []
 
 [dependencies]
 anyhow = "1.0.98"

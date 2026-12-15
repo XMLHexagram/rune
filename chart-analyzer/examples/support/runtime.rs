@@ -261,7 +261,11 @@ mod tests {
             vec![
                 "/nonexistent/x.wav",
                 "--split",
-                "test",
+                if guard::test_allowed() {
+                    "excluded"
+                } else {
+                    "test"
+                },
                 "--split-file",
                 "/s",
                 "--manifest",

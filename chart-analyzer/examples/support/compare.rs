@@ -497,9 +497,10 @@ impl Report {
     }
 }
 
-/// Only the dev subset is read in this phase.
+/// Only the dev subset is read in this phase (and the test one, in a build with
+/// `final-test-confirm`).
 fn check_subset(subset: &str) -> Result<()> {
-    if subset != "dev" {
+    if subset != "dev" && !(subset == "test" && guard::test_allowed()) {
         bail!("--subset {subset} is refused: a comparison reads dev only");
     }
     Ok(())
@@ -1129,8 +1130,11 @@ pub fn strict(
             if r.get("error").is_some() {
                 diffs.push(format!("{name}: `{audio}` failed"));
             }
-            if str_field(r, "split") != "dev" {
-                diffs.push(format!("{name}: `{audio}` is not of the dev split"));
+            if str_field(r, "split") != pinned.split() {
+                diffs.push(format!(
+                    "{name}: `{audio}` is not of the {} split",
+                    pinned.split()
+                ));
             }
         }
     }
@@ -1713,7 +1717,12 @@ mod tests {
         let nometa = plain_run("nometa", "dev", false);
         let (t, n) = (ok.join("tracks.jsonl"), nometa.join("tracks.jsonl"));
         assert!(check_inputs(&t, &t, "dev").is_ok());
-        for subset in ["test", "all", ""] {
+        let others: &[&str] = if guard::test_allowed() {
+            &["all", ""]
+        } else {
+            &["test", "all", ""]
+        };
+        for subset in others {
             let e = check_inputs(&t, &t, subset).unwrap_err().to_string();
             assert!(e.contains("refused"), "{subset}: {e}");
         }
@@ -1729,7 +1738,7 @@ mod tests {
             drum_truth: false,
             pool: false,
         };
-        assert!(report(&t, &t, &o("test")).is_err());
+        assert_eq!(report(&t, &t, &o("test")).is_err(), !guard::test_allowed());
         assert!(compare(&t, &n, &o("dev")).is_err());
         assert!(compare(&n, &t, &o("dev")).is_err());
         assert!(compare(&t, &t, &o("dev")).unwrap().1);

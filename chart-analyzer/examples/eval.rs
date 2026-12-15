@@ -1554,9 +1554,11 @@ fn main() -> Result<()> {
             a.split_file.as_deref(),
             a.manifest.as_deref(),
         )?);
+        let split = a.pinned.as_ref().map_or("dev", |p| p.split()).to_string();
         match a.subset.as_deref() {
-            None | Some("dev") => a.subset = Some("dev".into()),
-            Some(other) => bail!("--subset {other} is refused: a run reads dev only"),
+            None => a.subset = Some(split),
+            Some(s) if s == split => {}
+            Some(other) => bail!("--subset {other} is refused: a {split} run reads {split} only"),
         }
         if a.dump_bundles.is_some() && (a.front_cache.is_some() || a.synthetic.is_some()) {
             bail!("--dump-bundles does not go with --front-cache or --synthetic");
@@ -1784,7 +1786,14 @@ mod tests {
         for (key, value) in [
             ("split_sha256", json!("0")),
             ("manifest_sha256", json!("0")),
-            ("split", json!("test")),
+            (
+                "split",
+                json!(if guard::test_allowed() {
+                    "excluded"
+                } else {
+                    "test"
+                }),
+            ),
             ("split_sha256", Value::Null),
         ] {
             let mut other = ok.clone();

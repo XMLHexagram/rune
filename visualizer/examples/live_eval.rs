@@ -309,7 +309,11 @@ mod tests {
         other["split_sha256"] = json!("0");
         let moved = write("moved.json", json!({"identity": other, "rows": rows}));
         let mut test = pinned.clone();
-        test["split"] = json!("test");
+        test["split"] = json!(if guard::test_allowed() {
+            "excluded"
+        } else {
+            "test"
+        });
         let on_test = write("test.json", json!({"identity": test, "rows": rows}));
         assert!(compare(&[ok.clone(), ok.clone()]).unwrap());
         for bad in [&none, &moved, &on_test] {
