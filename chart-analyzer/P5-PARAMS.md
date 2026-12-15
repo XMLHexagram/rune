@@ -1849,3 +1849,78 @@ The round-to-round spread of one tree (up to 16 %: `60929faf4` went from 8.87 s 
 **Machine-code equality (R2).** `chart-analyzer/tools/p5c/otool-equal.py` reads `otool -tvV` of the `perf_gate` binaries of `377e8dfa1`, `ad8df1136` (5b head), `60929faf4` (5c-1) and the 5c head, cuts out every function whose symbol names `chart_analyzer`, replaces addresses and branch targets with `ADDR`, drops the `17h<hash>E` suffix of the symbol and hashes the instruction text: 676 functions in each binary, 676 present in all, 676 equal against `377e8dfa1` for each of the three others, none differing and none on one side only (binaries kept in `/Volumes/SSD2T2/tmp/viz-arch/p5c-perf-bins/`; the R2 gate run repeats it for the R2 head in `p5c-r2-gates/otool.log`). So the compiled code that `perf_gate` reaches did not change between `377e8dfa1` and the 5c head, which is why matrices of equal code can differ only by load.
 
 **Tools for a later rerun (R2).** `examples/support/perf_gate.sh` reads `PERF_NO_NICE=1` to run without `nice -n 5` (the default is unchanged). `tools/p5c/perf-run.sh` puts `f57974b46` (a baseline with all 38 RSS rows) first, so it gates the memory verdict, and the paths come from environment variables.
+
+## Wave A A3 reports
+
+Reports of the no-response audit (TASK-4.39 Wave A, A3). Raw files are under `/Volumes/SSD2T2/tmp/viz-arch/wave-a3/` (listed per section). Nothing here is a class label unless the ledger (`tests/ledger.rs`, `WAVE_A`) says so.
+
+### A3a: what moved, what did not
+
+| row | result |
+|---|---|
+| `Params::skipped_beat` | `none` to `C (derivation)`: 1.5 is the exact edge between one beat and two when a step is read as the nearest whole number of periods; the float expression `gap > 1.5 * period` is unchanged and both call sites share one function. Bytes-identical on dev 864 (none and some, `eval --strict` and `plan_eval --strict`: 0 differences, `wave-a3/a3a-bytes`). |
+| `Params::half_beat_min` | deleted: `half_beat_span / 2` (a dedup into `half_beat_span`, which stays `none`). Differs from 8 only at a non-default span; dev 864 strict 0 differences (`wave-a3/a3b-bytes`). |
+| `Params::double_tolerance` | deleted, see A3c-1 below. |
+| `tempo lag window` | stays `none (no response)`. The reads of the autocorrelation end at lag 481 (`tempo_scores`: `round(4 lag_max) + 1` with `lag_max` 120; the clarity reads up to `2 lag_max + 2`) and the window is 485 lags; a test pins both and that a window of exactly the reach gives the same scores to the bit. But the literal 4 is the longest default multiple, and a window made of the reach alone would not be byte-equal where the row is longer than the segment (`tempo_win` under about 5 s) or where a multiple above 4 is cut at the segment's end (the sweep `tempo_lag_window` and `multiples` variants). So there is no derivation that holds in every regime the code has, and the row keeps its reason. One number is not a proof: 485 was not used as one. |
+| `Params::feel_win` | stays `none`; its default shares `DEFAULT_WINDOW` with `tempo_win`, and it keeps its own field for sweeps. |
+| multiple search half-width | stays `none`. The strict quantisation of the half-width at the multiples 2, 3 and 4 gives `(1, 2, 2)` frames either side; the code has `(0, 1, 1)`. They conflict, so no label. |
+
+### A3a: continuous time and the step (sensitivity, not a label)
+
+`tempo_path` now scores `emit * dt + max_i [score - tempo_change * (log2 bpm_j - log2 bpm_i)^2 / dt]`; `dt` is the actual hop in whole frames over the default hop's (1.0 at the default `tempo_step`, so the default analysis is unchanged to the bit). Dev 838 non-corpus tracks, one run per value (`wave-a3/a3a-sens/`, `SENS.md`). The numbers are a sensitivity report; by decision R3 they are not evidence for a class label and `tempo_step`, `feel_step`, `min_bpm` and `max_bpm` stay `none`.
+
+tempo_step (reference tempo_step=1.0, 838 dev tracks, corpus left out)
+| run | acc1 | acc2 | beat_f | tracks with another chart | tempo class changed | bpm changed >4 % |
+|---|---|---|---|---|---|---|
+| tempo_step=0.25 | 0.6371 | 0.9041 | 0.7385 | 552 | 7 | 10 |
+| tempo_step=0.5 | 0.6371 | 0.9004 | 0.7386 | 543 | 5 | 8 |
+| tempo_step=1.0 | 0.6396 | 0.8979 | 0.7393 | 0 | 0 | 0 |
+
+feel_step (reference feel_step=2.0, 838 dev tracks, corpus left out)
+| run | acc1 | acc2 | beat_f | tracks with another chart | tempo class changed | bpm changed >4 % |
+|---|---|---|---|---|---|---|
+| feel_step=0.5 | 0.6384 | 0.8979 | 0.7391 | 838 | 1 | 1 |
+| feel_step=1.0 | 0.6396 | 0.8979 | 0.7393 | 838 | 0 | 0 |
+| feel_step=2.0 | 0.6396 | 0.8979 | 0.7393 | 0 | 0 | 0 |
+
+`feel_step` changes the sample points of `curves.feel`, so every chart differs (838 of 838) while the tempo hardly moves (1 track at 0.5); the default 2.0 is not changed.
+
+### A3c-1: `double_tolerance` to a closed lag interval (merged)
+
+Twice or half the choice's lag has to lie in `[lag_min - 0.5, lag_max + 0.5]` at all five call sites. It differs from the 0.1 tolerance at lag 52 (fast) and 61 to 63 (slow). Dev 864 none and some: `eval compare` with O8 PASS, `plan_eval compare` with the current tempo gate PASS (864 of 864 tempo identical), P3b gate PASS, and charts and bundles equal to the byte against the base run (`wave-a3/a3c-double-tol/REPORT.md`). The row is a dedup into `min_bpm` and `max_bpm` (both `none`): the field is gone, so there is no row to label.
+
+### A3c-2: `meter_margin` (raw margin merged; calibration rejected, `0.6` stays `none`)
+
+Step 1 (merged): the decisions (`keeps_slow_grid`, the sections' snap to downbeats with the existing `snap_confidence`, the odd-meter plan) read the raw margin `m = s - rival`; `meter_margin` only scales the reported confidence. `tests/meter_margin_scale.rs` shows that sweeping the report scale changes the two reported confidences and no other byte of the bundle (odd meter on and off). Dev 864: `eval compare` with O8 (C3) PASS, `plan_eval` current gate PASS, P3b PASS; 51 of 864 charts differ (sections snapping at a margin of 0.3 instead of a confidence of 0.3) (`wave-a3/a3c-meter-margin/`).
+
+Step 2 (rejected): 5-fold grouped out-of-fold calibration on the 352 Ballroom dev tracks with a meter truth (the style's meter, 3 for Waltz and Viennese Waltz, else 4; 219 groups; folds of `P5-FOLDS.json`), Brier score as the objective with a 10-bin ECE guard, grid {0.10 ... 0.60} with both ends refused, 2000 group-bootstrap draws, 4 of 5 folds on one value. Every candidate value gives the same label (the decisions do not move), so only the reported probability changes.
+
+| `meter_margin` | Brier | ECE (10 bins) |
+|---|---|---|
+| 0.10 | 0.0894 | 0.0937 |
+| 0.15 | 0.0982 | 0.1069 |
+| 0.20 | 0.1036 | 0.1073 |
+| 0.25 | 0.1141 | 0.1212 |
+| 0.30 | 0.1260 | 0.1413 |
+| 0.35 | 0.1379 | 0.1628 |
+| 0.40 | 0.1492 | 0.1720 |
+| 0.45 | 0.1608 | 0.1921 |
+| 0.50 | 0.1731 | 0.2100 |
+| 0.60 | 0.1978 | 0.2513 |
+
+| outer fold | test tracks | value chosen on the other four | train Brier | test Brier (chosen) | test Brier (0.60) |
+|---|---|---|---|---|---|
+| 0 | 69 | 0.10 | 0.0888 | 0.0917 | 0.2077 |
+| 1 | 67 | 0.10 | 0.0769 | 0.1426 | 0.2571 |
+| 2 | 75 | 0.10 | 0.0959 | 0.0651 | 0.1563 |
+| 3 | 69 | 0.10 | 0.0947 | 0.0673 | 0.1669 |
+| 4 | 72 | 0.10 | 0.0907 | 0.0840 | 0.2060 |
+
+Out-of-fold Brier 0.0894 against 0.1978 at 0.60 (improvement +0.1084, 95 % interval [+0.0746, +0.1400]); ECE 0.0937 against 0.2513. All five folds choose 0.10, **the lower end of the grid**, which the protocol refuses: the loss falls with every step to the left, so the optimum is outside the pre-registered grid and a value inside it would be an arbitrary stop. Outcome: no new value, `meter_margin` stays 0.6 and `none (underpowered)`; no `policy-frozen` label. (A wider grid to the left would be a new pre-registration, not a change of this one.) Script and table: `wave-a3/a3c-meter-margin/oof.py`, `oof.json`.
+
+### A3d: octave candidate (b), report only (not merged)
+
+Candidate (b): the `feel_fast` rule with the extra condition `w_song >= 0.5` (the song's drum weight; the rule that doubles a slow-looking tempo to its fast octave). Run as an experiment build (`wave-a3/a3d-octave.patch`, a Params field `feel_fast_min_drum` that is not in the code), G3 protocol: the 838 non-corpus dev tracks, nested 5-fold grouped OOF with `P5-FOLDS.json`, 2000 group-bootstrap draws, `eval select` with the O8 drum-truth rule, `plan_eval` and the constraints `same_beat_presence` and `drum_auc` (`wave-a3/a3d-octave-b/select.txt`).
+
+- acc1 0.6333 for both the current rule and (b); out-of-fold gain +0.0000 [+0.0000, +0.0000]; 0.0 % of the out-of-fold tracks change tempo; step and cumulative gates PASS, `plan_eval`: beats unchanged; `same_beat_presence` PASS, `drum_auc` 0.9719 to 0.9719.
+- Outcome of the nested protocol: none (no response). On dev the extra condition changes no track, so it shows no truth improvement and no regression; the production rule is unchanged. (`select` exits with 1 because the decision is REJECT.)
