@@ -1,11 +1,11 @@
 # 10 test tracks: the alphabetically first test track of each of the cells ballroom/Waltz, ballroom/Samba, ballroom/Tango, ballroom/ChaChaCha, gtzan/classical, gtzan/metal, gtzan/jazz, gtzan/pop, asap/piano-classical, smd/piano-classical
-/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Waltz/Albums-Chrisanne3-01.wav
-/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Samba/Albums-AnaBelen_Veneo-02.wav
-/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Tango/Albums-Chrisanne3-04.wav
-/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/ChaChaCha/Albums-Fire-01.wav
-/Volumes/SSD2T2/rune-eval-data/gtzan/genres/classical/classical.00000.wav
-/Volumes/SSD2T2/rune-eval-data/gtzan/genres/metal/metal.00000.wav
-/Volumes/SSD2T2/rune-eval-data/gtzan/genres/jazz/jazz.00002.wav
-/Volumes/SSD2T2/rune-eval-data/gtzan/genres/pop/pop.00000.wav
-/Volumes/SSD2T2/rune-eval-data/asap/audio/Bach_Fugue_bwv_860_TuanS01M.wav
-/Volumes/SSD2T2/rune-eval-data/smd/wav_22050_mono/Bach_BWV871-01_002_20090916-SMD.wav
+ballroom/BallroomData/Waltz/Albums-Chrisanne3-01.wav
+ballroom/BallroomData/Samba/Albums-AnaBelen_Veneo-02.wav
+ballroom/BallroomData/Tango/Albums-Chrisanne3-04.wav
+ballroom/BallroomData/ChaChaCha/Albums-Fire-01.wav
+gtzan/genres/classical/classical.00000.wav
+gtzan/genres/metal/metal.00000.wav
+gtzan/genres/jazz/jazz.00002.wav
+gtzan/genres/pop/pop.00000.wav
+asap/audio/Bach_Fugue_bwv_860_TuanS01M.wav
+smd/wav_22050_mono/Bach_BWV871-01_002_20090916-SMD.wav

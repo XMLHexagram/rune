@@ -7,11 +7,19 @@ that names exactly the one disclosed Rumba track, the low stream of that track k
 retention it had at P3b (`48bdf814a`), and no other drum-tagged track or stream is under 50 %.
 Writes adjudication-L3.json and adjudication-L3.md.
 """
-import json, re
+import json, os, re
 
-P = '/Volumes/SSD2T2/tmp/viz-arch/p5f'
-P3B = '/Volumes/SSD2T2/tmp/viz-arch/p3b/test/eval-compare.md'
-RUMBA = '/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Rumba-Misc/Media-103911.wav'
+def need(name):
+    v = os.environ.get(name)
+    if not v:
+        raise SystemExit(f'set {name} (see README.md)')
+    return v.rstrip('/')
+
+
+
+P = need('P5F_DIR')
+P3B = need('P3B_DIR') + '/test/eval-compare.md'
+RUMBA = need('EVAL_DATA') + '/ballroom/BallroomData/Rumba-Misc/Media-103911.wav'
 
 
 def fail_lines(text):

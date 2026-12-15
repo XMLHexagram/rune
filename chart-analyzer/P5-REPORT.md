@@ -334,8 +334,8 @@ Other fields also have a single value with an upward move and no downward one (`
 - One run on the 888 test tracks of the pinned `split.json` (sha256 `14651092…`) and the frozen `manifest.json` (sha256 `03b1cb1a…`), with the explicit non-default cargo feature `final-test-confirm` (`5f-0`). Without it every runner still refuses `--split test` (tests for both builds are in `guard.rs`). With it the guard also checks the 888 count, that no test track shares a file name with another or with a dev track, and writes `"split": "test"` into `run_meta.json`.
 - `eval` was built from `c726241469179e873bcedd1b5cb329205a8567ce` and run once with prior None and once with prior Some (`test_priors.jsonl` of P3b, sha256 `f904477e…`, the model unchanged), with `--dump-charts` and `--dump-bundles`: 888 rows each.
 - After the first run, `plan_eval` stopped at its own check `only dev rows are read` (it had its own copy of the dev rule besides the guard). That is fixed in `5f-0b` (`8767f6e5a721914d5a3141b880d4e4de6d6b8d73`), which changes `visualizer/examples/plan_eval.rs` only. `plan_eval`, `live_eval` and `note_eval` ran from `5f-0b`; the `eval` binary is that of `5f-0`, and `5f-0b` does not touch it. The first `plan_eval` try stopped before it wrote a row, so no plan result was seen before the fix. The `note_eval chart` runs of that first try (which the fix does not touch) were kept, not run again.
-- Baselines. Lines 1 and 2: P3b's test runs at `48bdf814a` (the `tracks.jsonl` and charts of `/Volumes/SSD2T2/tmp/viz-arch/p3b/test/{none,some}/eval`). P3b wrote no split and manifest identity in `run_meta.json`, and today's `compare` refuses a run without it. The frozen P3b files were not changed: `/Volumes/SSD2T2/tmp/viz-arch/p5f/base-p3b/` has symbolic links to them and a `run_meta.json` that adds the identity with a note that says why (the 888 rows are exactly the 888 test tracks of the pinned split, each once).
-- `plan_eval`, `note_eval` and `live_eval` baselines are runs at `f57974b46` made in this same batch. The three drivers of `5f-0b` were copied onto `f57974b46` (the tree in `/Volumes/SSD2T2/rune-losse-cache/wt-p5f-base`, removed after the run). `LiveReplay` (`scene/live.rs`, identical to the file of the 5d head) and the `SongPlan::notes` field (5 lines of `plan.rs`) are new since `f57974b46`; they were copied in with their `mod` and `pub use` lines (2 lines in `scene/mod.rs`, 1 in `lib.rs`). The change adds 8 lines and removes 0 in tracked files of `visualizer/src` (the patch is `/Volumes/SSD2T2/tmp/viz-arch/p5f/base-backport-src.patch`; `live.rs` was copied as is, its sha256 equal to the one at the head: True). The five driver files were copied unchanged (equal to `5f-0b`: True).
+- Baselines. Lines 1 and 2: P3b's test runs at `48bdf814a` (the `tracks.jsonl` and charts of `$P3B_DIR/test/{none,some}/eval`). P3b wrote no split and manifest identity in `run_meta.json`, and today's `compare` refuses a run without it. The frozen P3b files were not changed: `$P5F_DIR/base-p3b/` has symbolic links to them and a `run_meta.json` that adds the identity with a note that says why (the 888 rows are exactly the 888 test tracks of the pinned split, each once).
+- `plan_eval`, `note_eval` and `live_eval` baselines are runs at `f57974b46` made in this same batch. The three drivers of `5f-0b` were copied onto `f57974b46` (a temporary worktree, removed after the run). `LiveReplay` (`scene/live.rs`, identical to the file of the 5d head) and the `SongPlan::notes` field (5 lines of `plan.rs`) are new since `f57974b46`; they were copied in with their `mod` and `pub use` lines (2 lines in `scene/mod.rs`, 1 in `lib.rs`). The change adds 8 lines and removes 0 in tracked files of `visualizer/src` (the patch is `$P5F_DIR/base-backport-src.patch`; `live.rs` was copied as is, its sha256 equal to the one at the head: True). The five driver files were copied unchanged (equal to `5f-0b`: True).
 - The charts of `f57974b46` itself were made too, to remove the assumption that its charts are P3b's: `f57974b46`'s own `eval` (its old `--subset test` command) on the 888 test tracks, None and Some. `chart_fnv` is equal to the P5 value on 888 of 888 (None) and 888 of 888 (Some) rows, so the plan and note baselines read the same chart bytes as the P5 runs do.
 
 ### 5.2 `eval compare` (the three lines, raw and adjudicated)
@@ -350,7 +350,7 @@ The raw output of each line is kept as it came out (files below). One sentence e
 
 **Lines 1 and 2.** P5 and P3b are equal row for row: on all 888 tracks of both runs, every field of `tracks.jsonl` that is not a timing (`chart_fnv` and every metric) is equal (888 of 888 and 888 of 888 `chart_fnv`), and the config hash is the same (`b247892509ecce4b`). So Phase 5 changed no chart on the test split. The non-inferiority of these two lines is therefore met with a difference of exactly 0, and it carries no information on top of the equality; it is reported because the rule asks for it.
 
-**Line 3.** `eval compare` of P5 None and P5 Some fails once, as P3b's did: `FAIL (drum cells): 1 drum-tagged tracks kept less than 50 % of their low+mid+high events, or of one stream's events: /Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Rumba-Misc/Media-103911.wav`. The adjudication allows only the exception that §7.2 names: the failing track is `ballroom/Rumba-Misc/Media-103911.wav` and nothing else, and its low stream keeps at least the retention P3b had. Checks (from `adjudication-L3.json`):
+**Line 3.** `eval compare` of P5 None and P5 Some fails once, as P3b's did: `FAIL (drum cells): 1 drum-tagged tracks kept less than 50 % of their low+mid+high events, or of one stream's events: $EVAL_DATA/ballroom/BallroomData/Rumba-Misc/Media-103911.wav`. The adjudication allows only the exception that §7.2 names: the failing track is `ballroom/Rumba-Misc/Media-103911.wav` and nothing else, and its low stream keeps at least the retention P3b had. Checks (from `adjudication-L3.json`):
 
 - Rumba low stream keeps at least its P3b retention: yes
 - exactly one FAIL line: yes
@@ -447,13 +447,13 @@ Event retention (drum-tagged tracks, line 3): the only track below 50 %, in tota
 
 | file | sha256 |
 |---|---|
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/none/eval/tracks.jsonl` | 2070903addecaa6738f1f9207ccd9259cbec17b60138caabd7e8c149d04a0870 |
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/some/eval/tracks.jsonl` | 4b0822dbf49559704a5cb077299de5ba1017431de8dfeef66223b825bfe959da |
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/eval-compare-L1.md` | 4eb86aab3d45c30cef7bab16bd58a8c286e992f2f2d872189af07f3dd678b5e7 |
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/eval-compare-L2.md` | 1b67ad07c416978bc045e5eaba2edf2e0ef9e31b1d8efbfcac5c31ab3faeac11 |
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/eval-compare-L3.md` | 3f9daa9d0d1f86b4a27827b7a6f00e3a277c0552199d45ebc7ecc23adfdb65b3 |
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/verify_test.json` | 1f53f6c8764dce2f1c733cf2491cd51e6e463aaefc53a18c7f79742ecb7c3f1b |
-| `/Volumes/SSD2T2/tmp/viz-arch/p5f/adjudication-L3.json` | 5d2611c8b4c13821c2a3538100b7cfe154c4dbebdce830ebbd283fba8997fc5e |
+| `$P5F_DIR/none/eval/tracks.jsonl` | 2070903addecaa6738f1f9207ccd9259cbec17b60138caabd7e8c149d04a0870 |
+| `$P5F_DIR/some/eval/tracks.jsonl` | 4b0822dbf49559704a5cb077299de5ba1017431de8dfeef66223b825bfe959da |
+| `$P5F_DIR/eval-compare-L1.md` | 4eb86aab3d45c30cef7bab16bd58a8c286e992f2f2d872189af07f3dd678b5e7 |
+| `$P5F_DIR/eval-compare-L2.md` | 1b67ad07c416978bc045e5eaba2edf2e0ef9e31b1d8efbfcac5c31ab3faeac11 |
+| `$P5F_DIR/eval-compare-L3.md` | 3f9daa9d0d1f86b4a27827b7a6f00e3a277c0552199d45ebc7ecc23adfdb65b3 |
+| `$P5F_DIR/verify_test.json` | 1f53f6c8764dce2f1c733cf2491cd51e6e463aaefc53a18c7f79742ecb7c3f1b |
+| `$P5F_DIR/adjudication-L3.json` | 5d2611c8b4c13821c2a3538100b7cfe154c4dbebdce830ebbd283fba8997fc5e |
 
 ## 6. Next: the zero-`none` route
 

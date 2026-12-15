@@ -1,8 +1,8 @@
 #!/bin/bash
 # 5f stage B: plan_eval, note_eval, live_eval of §7.2 (5f-0 drivers on the P5 head; the same drivers on f57974b46).
 set -u
-P=/Volumes/SSD2T2/tmp/viz-arch/p5f; E=/Volumes/SSD2T2/rune-eval-data; SF=$E/split.json; M=$E/manifest.json
-export TMPDIR=/Volumes/SSD2T2/tmp
+: "${P5F_DIR:?set P5F_DIR (see README.md)}" "${P3B_DIR:?set P3B_DIR}" "${EVAL_DATA:?set EVAL_DATA}" "${CORPUS_DIR:?set CORPUS_DIR}" "${TMPDIR:?set TMPDIR}"
+P=$P5F_DIR; E=$EVAL_DATA; SF=$E/split.json; M=$E/manifest.json
 S=$P/statusB2; : > $S
 N=$P/bin; O=$P/bin-base
 mkdir -p $P/plan $P/note $P/live
@@ -18,8 +18,9 @@ F=$P/smd_test_folds.json
 ST=44100:20,44100:30,44100:60,48000:20,48000:30,48000:60
 $N/note_eval-bin live --split test --split-file $SF --manifest $M --folds $F --settings $ST --out $P/note/live_p5.json > $P/note/live_p5.log 2>&1; echo "note-live-p5 rc=$?" >> $S
 $O/note_eval-bin live --split test --split-file $SF --manifest $M --folds $F --settings $ST --out $P/note/live_base.json > $P/note/live_base.log 2>&1; echo "note-live-base rc=$?" >> $S
-# live_eval
-$N/live_eval-bin run --split test --split-file $SF --manifest $M --tracks $P/live_tracks.txt --events --out $P/live/p5.json > $P/live/p5.log 2>&1; echo "live-p5 rc=$?" >> $S
-$O/live_eval-bin run --split test --split-file $SF --manifest $M --tracks $P/live_tracks.txt --events --out $P/live/base.json > $P/live/base.log 2>&1; echo "live-base rc=$?" >> $S
+# live_eval (live_tracks.txt holds paths relative to EVAL_DATA)
+sed -e '/^#/d' -e "s|^|$E/|" "$(dirname "$0")/live_tracks.txt" > $P/live_tracks.abs.txt
+$N/live_eval-bin run --split test --split-file $SF --manifest $M --tracks $P/live_tracks.abs.txt --events --out $P/live/p5.json > $P/live/p5.log 2>&1; echo "live-p5 rc=$?" >> $S
+$O/live_eval-bin run --split test --split-file $SF --manifest $M --tracks $P/live_tracks.abs.txt --events --out $P/live/base.json > $P/live/base.log 2>&1; echo "live-base rc=$?" >> $S
 $N/live_eval-bin compare $P/live/base.json $P/live/p5.json > $P/live/compare.txt 2>&1; echo "live-compare rc=$?" >> $S
 echo DONE >> $S

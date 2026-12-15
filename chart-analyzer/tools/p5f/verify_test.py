@@ -20,18 +20,26 @@ corpus rows left out, groups from split.json resampled within each cell).
 """
 import json, math, os, random, sys
 
-P = '/Volumes/SSD2T2/tmp/viz-arch/p5f'
-E = '/Volumes/SSD2T2/rune-eval-data'
+def need(name):
+    v = os.environ.get(name)
+    if not v:
+        raise SystemExit(f'set {name} (see README.md)')
+    return v.rstrip('/')
+
+
+
+P = need('P5F_DIR')
+E = need('EVAL_DATA')
 SEED = 5_150_000
 REPS = 2000
 MARGIN = 0.01
-RUMBA = '/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Rumba-Misc/Media-103911.wav'
+RUMBA = E + '/ballroom/BallroomData/Rumba-Misc/Media-103911.wav'
 POOLED = {'ballroom/Rumba-American': 'ballroom/Rumba-Misc', 'corpus/rubato': 'corpus/built'}
 RUNS = {
     'p5_none': f'{P}/none/eval/tracks.jsonl',
     'p5_some': f'{P}/some/eval/tracks.jsonl',
-    'p3b_none': '/Volumes/SSD2T2/tmp/viz-arch/p3b/test/none/eval/tracks.jsonl',
-    'p3b_some': '/Volumes/SSD2T2/tmp/viz-arch/p3b/test/some/eval/tracks.jsonl',
+    'p3b_none': need('P3B_DIR') + '/test/none/eval/tracks.jsonl',
+    'p3b_some': need('P3B_DIR') + '/test/some/eval/tracks.jsonl',
 }
 split = json.load(open(f'{E}/split.json'))
 GROUPS = split['groups']

@@ -6,7 +6,7 @@ Every number in the report is read here from one of these sources and checked, n
     through `ledger_dump.py`;
   - `chart-analyzer/PARAMS.md`, `visualizer/PARAMS.md`, `chart-analyzer/P5-PARAMS.md`,
     `visualizer/P5-PARAMS.md`;
-  - the raw artifacts of the 888-test run under `P5F` (`/Volumes/SSD2T2/tmp/viz-arch/p5f`).
+  - the raw artifacts of the 888-test run under `P5F` (`$P5F_DIR`).
 It stops with an assertion where a source and a stated expectation disagree.
 
 usage: gen_report.py REPO OUT.md
@@ -20,8 +20,16 @@ import ledger_dump  # noqa: E402
 REPO = sys.argv[1] if len(sys.argv) > 1 else ledger_dump.W
 OUT = sys.argv[2] if len(sys.argv) > 2 else f'{REPO}/chart-analyzer/P5-REPORT.md'
 ledger_dump.W = REPO
-P5F = '/Volumes/SSD2T2/tmp/viz-arch/p5f'
-P3B = '/Volumes/SSD2T2/tmp/viz-arch/p3b'
+def need(name):
+    v = os.environ.get(name)
+    if not v:
+        raise SystemExit(f'set {name} (see README.md)')
+    return v.rstrip('/')
+
+
+P5F = need('P5F_DIR')
+P3B = need('P3B_DIR')
+EVAL_DATA = need('EVAL_DATA')
 
 
 def read(path):
@@ -397,7 +405,7 @@ w(f"- One run on the 888 test tracks of the pinned `split.json` (sha256 `1465109
 w(f"- `eval` was built from `{head_eval}` and run once with prior None and once with prior Some (`test_priors.jsonl` of P3b, sha256 `f904477e…`, the model unchanged), with `--dump-charts` and `--dump-bundles`: 888 rows each.")
 w(f"- After the first run, `plan_eval` stopped at its own check `only dev rows are read` (it had its own copy of the dev rule besides the guard). That is fixed in `5f-0b` (`{head}`), which changes `visualizer/examples/plan_eval.rs` only. `plan_eval`, `live_eval` and `note_eval` ran from `5f-0b`; the `eval` binary is that of `5f-0`, and `5f-0b` does not touch it. The first `plan_eval` try stopped before it wrote a row, so no plan result was seen before the fix. The `note_eval chart` runs of that first try (which the fix does not touch) were kept, not run again.")
 w(f"- Baselines. Lines 1 and 2: P3b's test runs at `48bdf814a` (the `tracks.jsonl` and charts of `{P3B}/test/{{none,some}}/eval`). P3b wrote no split and manifest identity in `run_meta.json`, and today's `compare` refuses a run without it. The frozen P3b files were not changed: `{P5F}/base-p3b/` has symbolic links to them and a `run_meta.json` that adds the identity with a note that says why (the 888 rows are exactly the 888 test tracks of the pinned split, each once).")
-w(f"- `plan_eval`, `note_eval` and `live_eval` baselines are runs at `f57974b46` made in this same batch. The three drivers of `5f-0b` were copied onto `f57974b46` (the tree in `/Volumes/SSD2T2/rune-losse-cache/wt-p5f-base`, removed after the run). `LiveReplay` (`scene/live.rs`, identical to the file of the 5d head) and the `SongPlan::notes` field ({bp['per_file_added_removed']['visualizer/src/plan.rs'][0]} lines of `plan.rs`) are new since `f57974b46`; they were copied in with their `mod` and `pub use` lines ({bp['per_file_added_removed']['visualizer/src/scene/mod.rs'][0]} lines in `scene/mod.rs`, {bp['per_file_added_removed']['visualizer/src/lib.rs'][0]} in `lib.rs`). The change adds {bp['added']} lines and removes {bp['removed']} in tracked files of `visualizer/src` (the patch is `{P5F}/base-backport-src.patch`; `live.rs` was copied as is, its sha256 equal to the one at the head: {bp['live_rs_identical']}). The five driver files were copied unchanged (equal to `5f-0b`: {bp['examples_identical_to_5f0b']}).")
+w(f"- `plan_eval`, `note_eval` and `live_eval` baselines are runs at `f57974b46` made in this same batch. The three drivers of `5f-0b` were copied onto `f57974b46` (a temporary worktree, removed after the run). `LiveReplay` (`scene/live.rs`, identical to the file of the 5d head) and the `SongPlan::notes` field ({bp['per_file_added_removed']['visualizer/src/plan.rs'][0]} lines of `plan.rs`) are new since `f57974b46`; they were copied in with their `mod` and `pub use` lines ({bp['per_file_added_removed']['visualizer/src/scene/mod.rs'][0]} lines in `scene/mod.rs`, {bp['per_file_added_removed']['visualizer/src/lib.rs'][0]} in `lib.rs`). The change adds {bp['added']} lines and removes {bp['removed']} in tracked files of `visualizer/src` (the patch is `{P5F}/base-backport-src.patch`; `live.rs` was copied as is, its sha256 equal to the one at the head: {bp['live_rs_identical']}). The five driver files were copied unchanged (equal to `5f-0b`: {bp['examples_identical_to_5f0b']}).")
 w(f"- The charts of `f57974b46` itself were made too, to remove the assumption that its charts are P3b's: `f57974b46`'s own `eval` (its old `--subset test` command) on the 888 test tracks, None and Some. `chart_fnv` is equal to the P5 value on {fnv_same_f57[0]} of 888 (None) and {fnv_same_f57[1]} of 888 (Some) rows, so the plan and note baselines read the same chart bytes as the P5 runs do.\n")
 w('### 5.2 `eval compare` (the three lines, raw and adjudicated)\n')
 w('The raw output of each line is kept as it came out (files below). One sentence each:\n')
@@ -412,7 +420,7 @@ w(f"**Line 3.** `eval compare` of P5 None and P5 Some fails once, as P3b's did: 
 for k, v in adj['checks'].items():
     w(f"- {k}: {'yes' if v else 'NO'}")
 r = adj['rumba_low_stream_retention']
-RUMBA = '/Volumes/SSD2T2/rune-eval-data/ballroom/BallroomData/Rumba-Misc/Media-103911.wav'
+RUMBA = EVAL_DATA + '/ballroom/BallroomData/Rumba-Misc/Media-103911.wav'
 rl = ver['line3_drum_tracks_below_50'][RUMBA]
 l3f = ver['lines']['L3 P5 Some vs P5 None']['rows_differing_per_field']
 assert all(l3f[k] == 0 for k in ('beat_f', 'tempo_acc1', 'tempo_acc2', 'down_f', 'meter', 'meter_conf', 'bpm', 'n_beats', 'ece_bins'))
@@ -475,5 +483,8 @@ w(f"1. **Anchor to standards.** The rows with `no truth: ...` reasons ({sum(n fo
 w(f"2. **Decouple the coupled parameters.** After the nested sweeps of 5c and 5d, {reason_total['no response']} rows are `no response` (the candidate values change almost no out-of-fold track), {reason_total['underpowered']} are `underpowered` (a gain shows but its 90 % half-width is above 0.005) and {sum(n for k, n in reason_total.items() if k.startswith('swept'))} are `swept, unstable` (not stable in the folds, or blocked by a gate). Fields that act together need a joint design with more tracks that have the truth, and the front fields that feed the Semantic Tone model need to be told apart from the ones that do not (section 4 lists where a later model may find room).")
 w(f"3. **More genres and public data.** The data of this PR is Ballroom, GTZAN (pseudo-groups), ASAP, SMD and a small corpus; the SMD live note truth is solo piano. A public set per missing quantity (drums, sections, non-piano onsets, other meters) would let the `no truth` and `underpowered` rows get a protocol, with the folds and hashes of the current `split.json` kept as they are and the new data held apart as a second manifest.\n")
 w('Any of these is a separate pull request, and none is needed to merge this one.\n')
-open(OUT, 'w').write('\n'.join(W))
-print('wrote', OUT, len('\n'.join(W)))
+text = '\n'.join(W)
+for real, label in ((P5F, '$P5F_DIR'), (P3B, '$P3B_DIR'), (EVAL_DATA, '$EVAL_DATA')):
+    text = text.replace(real, label)
+open(OUT, 'w').write(text)
+print('wrote', OUT, len(text))

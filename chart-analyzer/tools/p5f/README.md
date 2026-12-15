@@ -1,7 +1,18 @@
 # Phase 5f: the 888-test run and the report
 
 The scripts of the one final 888-test confirmation (design 7.2) and of `chart-analyzer/P5-REPORT.md`.
-The raw files they read and write are under `/Volumes/SSD2T2/tmp/viz-arch/p5f/` (not in the repository).
+The raw files they read and write are in `$P5F_DIR` (not in the repository). No script has a machine path: set the variables below, or the script stops with a hint.
+
+| variable | what |
+|---|---|
+| `P5F_DIR` | directory of the raw run files (`none/`, `some/`, `plan/`, `note/`, `live/`, `head`, `verify_test.json`, ...) |
+| `P3B_DIR` | directory of the P3b (`48bdf814a`) test outputs (`test/`, `test_priors.jsonl`) |
+| `EVAL_DATA` | eval data root (`split.json`, `manifest.json`, `ballroom/`, `gtzan/`, ...) |
+| `CORPUS_DIR` | the `tools/chart` corpus directory (`stageA.sh`, `stageC.sh`) |
+| `BASE_TARGET_DIR` | cargo target directory of the `f57974b46` tree (`stageC.sh`) |
+| `TMPDIR` | scratch directory with enough space (shell scripts) |
+
+`gen_report.py REPO OUT.md` needs `P5F_DIR`, `P3B_DIR`, `EVAL_DATA`. The report shows these paths as `$P5F_DIR`, `$P3B_DIR`, `$EVAL_DATA`.
 
 | file | what |
 |---|---|
