@@ -344,9 +344,9 @@ impl Default for Params {
             min_bpm: 50.0,
             max_bpm: 220.0,
             prior_bpm: 140.0,
-            tempo_win: 8.0,
+            tempo_win: DEFAULT_WINDOW,
             tempo_step: 1.0,
-            feel_win: 8.0,
+            feel_win: DEFAULT_WINDOW,
             feel_step: 2.0,
             feel_band: (0.5, 12.0),
             feel_fast: 5.8,
@@ -841,6 +841,11 @@ impl Params {
 /// two cannot drift apart.
 pub const SILENCE: f64 = 0.05;
 
+/// The default of both analysis windows, [`Params::tempo_win`] and [`Params::feel_win`], in
+/// seconds: one number so that the two default windows cannot drift apart. They stay two fields,
+/// so that a sweep can move one without the other.
+const DEFAULT_WINDOW: f64 = 8.0;
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
@@ -853,6 +858,25 @@ mod tests {
     #[test]
     fn the_default_silence_is_the_exported_silence() {
         assert_eq!(Params::default().silence, SILENCE);
+    }
+
+    #[test]
+    fn the_two_default_windows_are_one_number_and_two_fields() {
+        let d = Params::default();
+        assert_eq!((d.tempo_win, d.feel_win), (8.0, 8.0));
+        assert_eq!(d.tempo_win, DEFAULT_WINDOW);
+        assert_eq!(d.feel_win, DEFAULT_WINDOW);
+        let slower = Params {
+            tempo_win: 12.0,
+            ..Params::default()
+        };
+        assert_eq!(slower.feel_win, DEFAULT_WINDOW);
+        let faster = Params {
+            feel_win: 4.0,
+            ..Params::default()
+        };
+        assert_eq!(faster.tempo_win, DEFAULT_WINDOW);
+        assert_eq!(faster.validate(), Ok(()));
     }
 
     #[test]

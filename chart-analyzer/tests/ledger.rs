@@ -1736,7 +1736,9 @@ const EXEMPT: [(&str, &[&str]); 10] = [
     ("chart.rs", &["ANALYZER", "CHART_VERSION"]),
     // `SILENCE` (Wave A) is the default of `Params::silence`, which has the row, exported so that
     // the visualizer reads the same number: a name for the value of a row, not a row of its own.
-    ("params.rs", &["SILENCE"]),
+    // `DEFAULT_WINDOW` (Wave A) is the shared default of `tempo_win` and `feel_win`: a name for
+    // the value of two rows, which keep their own rows and their own override.
+    ("params.rs", &["SILENCE", "DEFAULT_WINDOW"]),
     ("np.rs", &["BLOCK"]),
     (
         "front_whole.rs",
