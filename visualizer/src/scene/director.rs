@@ -3158,7 +3158,7 @@ mod tests {
         let embedded = RuntimeBindings::embedded();
         // The lift of the song is 0.7, and a burst of 4 cuts comes before it.
         assert!(run(&embedded) >= 5);
-        let custom = embedded_with("lift = 0.1,", "lift = 0.9,");
+        let custom = embedded_with("to = \"next_energy\",", "to = \"next_energy\", lift = 0.9,");
         assert_eq!(run(&custom), 2);
     }
 

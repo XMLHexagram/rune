@@ -1723,7 +1723,9 @@ const EXEMPT: [(&str, &[&str]); 10] = [
     ("lib.rs", &[]),
     ("construction.rs", &[]),
     ("chart.rs", &["ANALYZER", "CHART_VERSION"]),
-    ("params.rs", &[]),
+    // `SILENCE` (Wave A) is the default of `Params::silence`, which has the row, exported so that
+    // the visualizer reads the same number: a name for the value of a row, not a row of its own.
+    ("params.rs", &["SILENCE"]),
     ("np.rs", &["BLOCK"]),
     (
         "front_whole.rs",

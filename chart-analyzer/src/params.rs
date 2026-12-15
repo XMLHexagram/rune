@@ -385,7 +385,7 @@ impl Default for Params {
             share_sigma: 1.0,
             share_power: 0.3,
             share_base: 0.3,
-            silence: 0.05,
+            silence: SILENCE,
             min_salience: 0.15,
             takeover_ratio: 1.3,
             takeover_steps: 4,
@@ -836,6 +836,11 @@ impl Params {
     }
 }
 
+/// The loudness (0 to 1, against the song's own range) below which a span counts as silent: the
+/// default of [`Params::silence`] and the number the visualizer's silence check reads too, so the
+/// two cannot drift apart.
+pub const SILENCE: f64 = 0.05;
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
@@ -844,6 +849,11 @@ mod tests {
 
     /// A sweep's mistake: the field it should be refused for, and how to make it.
     type Mistake = (&'static str, fn(&mut Params));
+
+    #[test]
+    fn the_default_silence_is_the_exported_silence() {
+        assert_eq!(Params::default().silence, SILENCE);
+    }
 
     #[test]
     fn the_defaults_are_valid() {

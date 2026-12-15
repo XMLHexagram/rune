@@ -25,7 +25,7 @@ use std::path::Path;
 #[path = "../../chart-analyzer/tests/p5_ledger/mod.rs"]
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, audit_holds, cited_lines, class,
+    Dest, Disk, Env, Migration, WaveA, WaveKind, audit_holds, cited_lines, class,
     covers_every_frozen_id_once, delete, dest_of, destinations_hold, effective_migrations,
     evidence_and_labels_hold, inline_cell_holds, is_class_for, is_inline, keep_none, literals,
     mirrors_hold, table_rows, wave_a_none_values, wave_a_table_holds,
@@ -1180,7 +1180,30 @@ fn missing_protocol(rows: &[Row], exists: impl Fn(&str) -> bool) -> Option<Strin
 
 /// The moves of Wave A (TASK-4.39) after Phase 5: new evidence, dedups and declared value changes,
 /// each with its pinning test and commit. `FROZEN_NONE` and `P5_MIGRATION` stay as they are.
-const WAVE_A: [WaveA; 0] = [];
+///
+/// A2a (bytes-identical): both are the same number as a surviving row, so the copy goes. The
+/// `commit` of a dedup is the commit at which the deleted row was last alive (the row cannot name
+/// the commit that deletes it).
+const WAVE_A: [WaveA; 2] = [
+    WaveA {
+        id: "SILENT_LOUDNESS",
+        kind: WaveKind::Dedup,
+        dest: Dest::Delete,
+        value: "",
+        parent: "Params::silence",
+        evidence: "test:the_silent_floor_is_the_analyzers_silence",
+        commit: "60f0c667d",
+    },
+    WaveA {
+        id: "director.burst.lift",
+        kind: WaveKind::Dedup,
+        dest: Dest::Delete,
+        value: "",
+        parent: "CUE_LIFT",
+        evidence: "test:the_burst_lift_is_the_cue_lift_and_runtime_toml_does_not_repeat_it",
+        commit: "60f0c667d",
+    },
+];
 
 /// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
 fn effective() -> Vec<Migration> {

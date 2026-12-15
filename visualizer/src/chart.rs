@@ -24,7 +24,7 @@ use std::{
 use chart_analyzer::MediaSource;
 use chart_analyzer::chart::{Beat, Curves};
 use chart_analyzer::decode::Cancelled;
-use chart_analyzer::{AnticipationSpan, anticipation_spans};
+use chart_analyzer::{AnticipationSpan, SILENCE, anticipation_spans};
 use fsio::FsIo;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -43,10 +43,10 @@ const SEEK_THRESHOLD: f64 = 0.3;
 /// Share of the gap to the reported song time closed each frame, which smooths the 100 ms
 /// steps of the player's reports.
 const CLOCK_PULL: f64 = 0.1;
-/// The loudness (0 to 1, against the song's own range) under which the chart's music counts as
-/// silent, as the analyzer's streams take it.
-const SILENT_LOUDNESS: f64 = 0.05;
-/// How long (seconds) the loudness must have stayed under [`SILENT_LOUDNESS`] for the song to
+// The loudness (0 to 1, against the song's own range) under which the chart's music counts as
+// silent is `chart_analyzer::SILENCE`, the number the analyzer's streams take: it is read from
+// the analyzer, so that the two cannot differ.
+/// How long (seconds) the loudness must have stayed under [`chart_analyzer::SILENCE`] for the song to
 /// count as silent: a short gap or a staccato rest keeps the beat.
 const SILENT_SPAN: f64 = 1.0;
 
@@ -1293,7 +1293,7 @@ fn curve(values: &[f64], hop: f64, t: f64) -> f64 {
     values[i] * (1.0 - f) + values[j] * f
 }
 
-/// Whether the loudness curve stayed under [`SILENT_LOUDNESS`] over the last [`SILENT_SPAN`]
+/// Whether the loudness curve stayed under [`chart_analyzer::SILENCE`] over the last [`SILENT_SPAN`]
 /// before `t`; never without a curve, as in an older chart.
 fn silent(values: &[f64], hop: f64, t: f64) -> bool {
     if values.is_empty() || hop <= 0.0 {
@@ -1302,7 +1302,7 @@ fn silent(values: &[f64], hop: f64, t: f64) -> bool {
     let last = values.len() - 1;
     let from = (((t - SILENT_SPAN) / hop).max(0.0) as usize).min(last);
     let to = ((t / hop).max(0.0).ceil() as usize).min(last);
-    values[from..=to].iter().all(|&v| v < SILENT_LOUDNESS)
+    values[from..=to].iter().all(|&v| v < SILENCE)
 }
 
 /// The stable identity used to associate a feed chart with a player's item.
@@ -2847,6 +2847,19 @@ mod tests {
         assert_eq!(chart().at(0.25).song_feel, 5.0);
         assert!((chart().at(0.75).loudness - 0.75).abs() < 1e-9);
         assert_eq!(chart().at(99.0).loudness, 0.5);
+    }
+
+    #[test]
+    fn the_silent_floor_is_the_analyzers_silence() {
+        // One number for both crates: the analyzer's default and the one the live check reads.
+        assert_eq!(
+            chart_analyzer::Params::default().silence,
+            chart_analyzer::SILENCE
+        );
+        let below = [chart_analyzer::SILENCE.next_down(); 8];
+        let at = [chart_analyzer::SILENCE; 8];
+        assert!(silent(&below, 0.25, 1.5));
+        assert!(!silent(&at, 0.25, 1.5));
     }
 
     #[test]

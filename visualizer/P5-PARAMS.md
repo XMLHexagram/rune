@@ -95,8 +95,8 @@ Phase 5b rewrites every row that no data and no trace can move as `none (<reason
 
 | reason | rows | what would lift them |
 |---|---|---|
-| no truth: silence | 4: `SILENT_SPAN`, `SILENT_LOUDNESS`, `AUDIBLE_FULL`, `SILENT_POWER` | Lifted by licensed audio with annotated silent spans and fades, so that a silence decision could be scored. |
-| no truth: lift/energy | 8: `CUE_LIFT`, `director.burst.lift`, `IMPACT_LEVEL`, `IMPACT_DRIVE`, `IMPACT_GAP`, `LEVEL_BINS`, `ENERGY_SHORT_SECONDS`, `ENERGY_LONG_SECONDS` | Lifted by annotations of energy lifts and section energy, to score what the value decides. |
+| no truth: silence | 3: `SILENT_SPAN`, `AUDIBLE_FULL`, `SILENT_POWER` | Lifted by licensed audio with annotated silent spans and fades, so that a silence decision could be scored. |
+| no truth: lift/energy | 7: `CUE_LIFT`, `IMPACT_LEVEL`, `IMPACT_DRIVE`, `IMPACT_GAP`, `LEVEL_BINS`, `ENERGY_SHORT_SECONDS`, `ENERGY_LONG_SECONDS` | Lifted by annotations of energy lifts and section energy, to score what the value decides. |
 | no truth: clock control | 8: `TEMPO_STEP`, `TEMPO_EXACT`, `CLOCK_ARRIVED`, `CLOCK_PULL`, `SEEK_THRESHOLD`, `HIT_MAX_FRAME`, `MAX_WALL_DT`, `MAX_JUMP` | Lifted by recorded play sessions with a known song position, to score the played clock against. The last four were guards at 5b-2 and are retired in R2: the player accepts any seek position, so there is no objective boundary between a normal frame and a seek or a stall. |
 | no truth: drum onsets | 1: `onset event strength` | Lifted by licensed drum onset annotations (kick, snare, hat) scored through the scenes, because `endless_subway/sim.rs:142` decides a snare by `ev.strength < 0.25`. |
 | no truth: live feel | 3: `FEEL_WINDOW`, `FEEL_RATE`, `FEEL_EVERY` | Lifted by a truth for the live modulation feel (a rate annotated per passage). |
@@ -138,7 +138,7 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 |---|---|---|---|---|
 | `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1491` (tick +1) | no |
 | `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1495` (tick) | no |
-| `SILENT_LOUDNESS` | visualizer | `src/chart.rs:48` | loudness under which a span counts as silent: `src/chart.rs:1305` (silent) | no |
+| `SILENT_LOUDNESS` | visualizer | deleted (was `src/chart.rs:48` at `60f0c667d`) | at that commit: loudness under which a span counts as silent: `src/chart.rs:1305` (silent); deleted in Wave A A2a (a dedup): `silent` reads `chart_analyzer::SILENCE`, the default of `Params::silence` | no |
 | `SILENT_SPAN` | visualizer | `src/chart.rs:51` | length of the span before a time that must all be silent: `src/chart.rs:1303` (silent) | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:77` | weight of a section's rank against its energy in the section level: `src/chart.rs:82` (section_level) | no |
 | `MOTION_OCTAVE_MAX` | visualizer | `src/chart.rs:353` | largest motion octave a decoded chart may carry: `src/chart.rs:662` (decode) | no |
@@ -193,7 +193,7 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 | `moments.medium@impacts.strength` | visualizer | `runtime.toml:45` | how strong an impact must be to count as a medium moment: `src/bind/runtime.rs:510` (Trigger::of reads `strength`), `src/bind/runtime.rs:519` (Trigger::fires: an impact at or above it is a medium moment) | no |
 | `director.cadence.below` | visualizer | `runtime.toml:74` | the section level under which a section is quiet (cut cadence tier): `src/bind/runtime.rs:659` (reads `below`), `src/bind/runtime.rs:711` (tier: a section level below it is quiet) | no |
 | `director.cadence.above` | visualizer | `runtime.toml:74` | the section level over which a section is high (cut cadence tier): `src/bind/runtime.rs:659` (reads `above`), `src/bind/runtime.rs:713` (tier: a section level above it is high) | no |
-| `director.burst.lift` | visualizer | `runtime.toml:113` | the energy lift of the next section that starts a burst of cuts: `src/bind/runtime.rs:693` (reads `lift`), `src/bind/runtime.rs:758` (the burst fires when the next section lifts the energy by at least it) | no |
+| `director.burst.lift` | visualizer | deleted (was `runtime.toml:113` at `60f0c667d`) | at that commit: the energy lift of the next section that starts a burst of cuts: `src/bind/runtime.rs:693` (reads `lift`), `src/bind/runtime.rs:758`; deleted in Wave A A2a (a dedup): the file leaves `lift` out and `src/bind/runtime.rs` reads `CUE_LIFT` as its default (the key stays for a file that sets it) | no |
 | `look.change.strength` | visualizer | `runtime.toml:130` | the cue strength that changes the look at a labelled section: `src/bind/runtime.rs:815` (reads `strength`), `src/bind/runtime.rs:848` (a labelled section cue at or above it changes the look) | no |
 | `look.change.strength_unlabelled` | visualizer | `runtime.toml:130` | the cue strength that changes the look at an unlabelled cue: `src/bind/runtime.rs:816` (reads `strength_unlabelled`), `src/bind/runtime.rs:846` (a cue with no section label at or above it changes the look) | no |
 | `HOPS_PER_SECOND` | visualizer | `src/rhythm.rs:48` | hop rate of the live tracker (every output: the hop and `rate` that every time constant divides by): `src/rhythm.rs:112` (new) | no: kick/snare/hat/energy pass through `trusted_rhythm` unchanged |

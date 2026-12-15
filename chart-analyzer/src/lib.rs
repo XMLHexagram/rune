@@ -45,7 +45,7 @@ pub use symphonia::core::io::MediaSource;
 
 pub use bundle::{AnalysisBundle, AnticipationSpan, anticipation_spans};
 pub use chart::Chart;
-pub use params::Params;
+pub use params::{Params, SILENCE};
 pub use prior::{PriorValue, SanitizedPrior, SemanticPrior};
 
 /// The chart of mono samples at 22050 Hz.

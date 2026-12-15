@@ -20,7 +20,7 @@ use super::level::Level;
 use super::sources::{self, Reading, Source};
 use crate::inspect::InspectBinding;
 use crate::moments::{Strength, key};
-use crate::scene::{FallbackDecl, MusicValues};
+use crate::scene::{FallbackDecl, MusicValues, signals::CUE_LIFT};
 use crate::switching::FOLLOWED;
 use toml::Value;
 
@@ -690,7 +690,7 @@ impl DirectorBinds {
             on: Pick::plain(burst.source_in("on", "beats", true)?),
             from: burst.source_in("from", "section_energy", false)?,
             to: burst.source_in("to", "next_energy", false)?,
-            lift: burst.num("lift", 0.1)?,
+            lift: burst.num("lift", CUE_LIFT as f32)?,
             chance,
         })
     }
@@ -1148,6 +1148,23 @@ pub(crate) mod tests {
         let error = RuntimeBindings::parse(&EMBEDDED.replacen(from, to, 1))
             .expect_err("the text should be refused");
         format!("{error:#}")
+    }
+
+    #[test]
+    fn the_burst_lift_is_the_cue_lift_and_runtime_toml_does_not_repeat_it() {
+        // The file leaves `lift` out, so the burst takes the cue's own number: one value, not two.
+        assert!(!EMBEDDED.contains("lift = 0.1"));
+        let embedded = RuntimeBindings::embedded();
+        assert_eq!(
+            embedded.director.lift.to_bits(),
+            (CUE_LIFT as f32).to_bits()
+        );
+        // A file that does say it still wins.
+        let custom = embedded_with(
+            "to = \"next_energy\",",
+            "to = \"next_energy\", lift = 0.25,",
+        );
+        assert_eq!(custom.director.lift, 0.25);
     }
 
     #[test]
