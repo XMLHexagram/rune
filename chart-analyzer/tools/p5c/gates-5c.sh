@@ -69,7 +69,7 @@ for tag in none some oof; do
   [ $tag = oof ] && extra="--priors $OOF" && dm=""
   run p3b-eval-$tag nice -n 10 $BIN/eval --out $O $common --corpus $CORPUS --dataset ballroom --dataset gtzan --dataset asap --dataset smd --workers 6 --front-cache $P/front-cache $dm $extra
 done
-run p3b-gate ${P5_PY:?set P5_PY} $P/p3b-gate.py $G/p3b
+run p3b-gate ${P5_PY:?set P5_PY} $V/chart-analyzer/tools/p5c/p3b-gate.py $G/p3b
 run live-prep true
 /usr/bin/grep "^done " ${P5_LIVE_HEAD_LOG:?set P5_LIVE_HEAD_LOG} | /usr/bin/sed 's/^done //' > $G/live/tracks.txt
 run live-run $BIN/live_eval run $common --tracks $G/live/tracks.txt --out $G/live/head.json
