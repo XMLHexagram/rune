@@ -1,5 +1,5 @@
 //! What a scene hears: `struct Music`, filled from the song's chart when it has one and from the
-//! live beat tracker and spectrum otherwise, with the events since the last frame counted so
+//! live onset tracker and spectrum otherwise, with the events since the last frame counted so
 //! that a slow frame never loses a beat.
 //!
 //! A scene is only told of a beat when there is one to trust ([`crate::chart::trusted_rhythm`],
@@ -14,9 +14,6 @@ use crate::rhythm::Rhythm;
 
 use super::signals::{HitCounter, HitInput, SignalInput, Signals};
 
-/// The live tracker's confidence from which its beats count; the whole-song analysis calls a
-/// song pulsed from the same value, so the two agree on what a steady beat is.
-pub const PULSE_CONFIDENCE: f64 = 0.3;
 /// The longest wall time (seconds) one frame fades `hit` by, so a long pause empties it.
 const MAX_WALL_DT: f64 = 1.0;
 /// A 4-byte field of a uniform.
@@ -317,9 +314,10 @@ impl EventCounter {
 }
 
 /// Whether the beats of `rhythm` (as [`trusted_rhythm`] left it) are to be told to scenes: those
-/// of a chart always are, those of the live tracker only from [`PULSE_CONFIDENCE`].
-pub fn beat_trusted(rhythm: &Rhythm, has_chart: bool) -> bool {
-    rhythm.bpm > 0.0 && (has_chart || rhythm.confidence >= PULSE_CONFIDENCE)
+/// of a chart with beats always are. The live tracker has no tempo (its `bpm` is 0, and
+/// `trusted_rhythm` gives a tempo only from a chart), so without a chart there is no beat to trust.
+pub fn beat_trusted(rhythm: &Rhythm) -> bool {
+    rhythm.bpm > 0.0
 }
 
 /// `struct Music` for this frame. `song` is the song time and whether it plays; `wall_dt` the
@@ -384,7 +382,7 @@ pub fn music(
             (c.bar, c.section)
         }
         None => {
-            // Without a chart: bars of four from the tracker's beats, one long section, and
+            // Without a chart (no tempo, so no beats): bars of four, one long section, and
             // levels from what plays now.
             m.beats_per_bar = 4.0;
             m.bar = (rhythm.beat / 4.0) as f32;
@@ -411,7 +409,7 @@ pub fn music(
     // so that a beat found later does not fire what went by. Nor is an untrusted tempo shown:
     // a scene reads `bpm > 0` as "there is a beat" and takes its speeds from `feel` otherwise.
     // A chart's beats run on through a silent end or gap, but nothing is heard there to follow.
-    let trusted = beat_trusted(rhythm, chart.is_some()) && !chart.is_some_and(|c| c.silent);
+    let trusted = beat_trusted(rhythm) && !chart.is_some_and(|c| c.silent);
     if !trusted {
         (m.beats, m.bars, m.bpm) = (0, 0, 0.0);
     }
@@ -1004,32 +1002,33 @@ mod tests {
     }
 
     #[test]
-    fn the_live_tracker_is_trusted_only_when_sure_and_a_chart_with_beats_always() {
-        let live = |bpm, confidence| Rhythm {
+    fn a_beat_is_trusted_when_there_is_a_tempo_and_the_live_tracker_has_none() {
+        let with = |bpm| Rhythm {
             bpm,
-            confidence,
             ..Default::default()
         };
-        assert!(!beat_trusted(&live(120.0, 0.05), false));
-        assert!(!beat_trusted(&live(120.0, 0.29), false));
-        assert!(beat_trusted(&live(120.0, 0.3), false));
-        assert!(!beat_trusted(&live(0.0, 0.9), false));
-        // The chart's own beats are trusted at any confidence; none, none.
-        assert!(beat_trusted(&live(120.0, 0.1), true));
-        assert!(!beat_trusted(&live(0.0, 0.0), true));
+        assert!(beat_trusted(&with(120.0)));
+        assert!(!beat_trusted(&with(0.0)));
+        // What the player gives without a chart: the live tracker's rhythm through `trusted_rhythm`,
+        // which has no tempo, whatever the tracker found.
+        let heard = Rhythm {
+            kick: 1.0,
+            energy: 1.0,
+            ..Default::default()
+        };
+        assert!(!beat_trusted(&trusted_rhythm(heard, None)));
     }
 
     #[test]
-    fn an_unsure_tracker_tells_no_beats_and_a_sure_one_does() {
-        let rhythm = |confidence, beat| Rhythm {
-            bpm: 120.0,
+    fn a_rhythm_without_a_tempo_tells_no_beats_and_one_with_a_tempo_does() {
+        let rhythm = |bpm, beat| Rhythm {
+            bpm,
             beat,
-            confidence,
             ..Default::default()
         };
         let mut events = EventCounter::default();
         music(
-            &rhythm(0.05, 9.9),
+            &rhythm(0.0, 9.9),
             None,
             Levels::default(),
             (1.0, true),
@@ -1037,7 +1036,7 @@ mod tests {
             0.0,
         );
         let m = music(
-            &rhythm(0.05, 10.1),
+            &rhythm(0.0, 10.1),
             None,
             Levels::default(),
             (1.1, true),
@@ -1045,11 +1044,11 @@ mod tests {
             0.0,
         );
         assert_eq!((m.beats, m.bars), (0, 0));
-        // Its tempo is not shown either: scenes take their speeds from `feel` then.
+        // No tempo is shown either: scenes take their speeds from `feel` then.
         assert_eq!(m.bpm, 0.0);
-        // Sure now: the next beat counts, and no beat is owed for the ones before.
+        // A tempo now: the next beat counts, and no beat is owed for the ones before.
         let m = music(
-            &rhythm(0.9, 10.9),
+            &rhythm(120.0, 10.9),
             None,
             Levels::default(),
             (1.5, true),
@@ -1058,7 +1057,7 @@ mod tests {
         );
         assert_eq!(m.beats, 0);
         let m = music(
-            &rhythm(0.9, 11.1),
+            &rhythm(120.0, 11.1),
             None,
             Levels::default(),
             (1.6, true),

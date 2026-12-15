@@ -835,7 +835,7 @@ mod tests {
         rhythm: &Rhythm,
         t: f64,
     ) -> (u32, f32) {
-        let trusted = beat_trusted(rhythm, chart.is_some());
+        let trusted = beat_trusted(rhythm);
         hits.tick(&HitInput {
             beats: 0,
             trusted,
@@ -1043,7 +1043,7 @@ mod tests {
             time: f64,
         ) -> MusicValues {
             self.time = time;
-            let trusted = beat_trusted(rhythm, chart.is_some());
+            let trusted = beat_trusted(rhythm);
             if !trusted {
                 raw.bpm = 0.0;
             }

@@ -3,7 +3,7 @@
 //! A chart is what the chart analyzer (`chart_analyzer`) finds in one audio file (beats, bars,
 //! sections, onset streams, the leading stream and loudness curves; every level is relative to
 //! the song). The visualizer analyses the file that plays itself, in the background
-//! ([`ChartFollower`]); until the chart is ready the live beat tracker drives the scenes. With a
+//! ([`ChartFollower`]); until the chart is ready the live onset tracker drives the scenes (with no beat). With a
 //! chart the scenes know what is coming: the next section, the next downbeat. A streamed track
 //! has no file here: its player's download of it is analysed once all of it is there
 //! ([`WholeAudio`]).

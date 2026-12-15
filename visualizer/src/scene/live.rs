@@ -9,8 +9,8 @@
 //! 3. [`keep_recent`] cuts it to the last quarter second, and when that is not empty it goes to
 //!    the scene's audio analysis (`lib.rs:1512-1514`, `Engine::push_pcm`): an empty frame skips it;
 //! 4. the tracker's rhythm is masked by [`trusted_rhythm`] (`lib.rs:1531-1534`): with no chart
-//!    there is no tempo, beat or confidence, whatever the tracker found, and with a chart those
-//!    are the chart's;
+//!    there is no tempo, beat or confidence (the tracker has none, `rhythm.rs`), and with a chart
+//!    those are the chart's;
 //! 5. the scene's step reads the levels of the audio analysis for the frame's `dt` and makes the
 //!    music values (`Scene::step`, `inputs::music`), among them the hits and the notes.
 //!
@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn live_eval_reproduces_beat_track() {
+    fn live_eval_reproduces_the_trackers_onsets_and_energy() {
         // The tracker's own sequence, frame by frame, is the replay's raw one, bit for bit, at
         // the rates and cadences of the player.
         for rate in [44_100u32, 48_000] {
@@ -166,7 +166,7 @@ mod tests {
                 let per = (rate / fps) as usize;
                 let mut tracker = BeatTracker::new(rate);
                 let mut replay = LiveReplay::new(rate, 1);
-                let mut seen_beat = false;
+                let mut seen_onset = false;
                 for f in frames(&x, per) {
                     tracker.push(f, 1);
                     let alone = tracker.rhythm();
@@ -176,9 +176,9 @@ mod tests {
                         rhythm_bits(&alone),
                         "{rate} Hz, {fps} fps"
                     );
-                    seen_beat |= got.raw.bpm > 0.0;
+                    seen_onset |= got.raw.kick > 0.5;
                 }
-                assert!(seen_beat, "the click track has a tempo for the tracker");
+                assert!(seen_onset, "the click track has kicks for the tracker");
             }
         }
     }

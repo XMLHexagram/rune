@@ -26,7 +26,7 @@ use std::path::Path;
 mod p5_ledger;
 use p5_ledger::{
     Dest, Disk, Env, Migration, audit_holds, cited_lines, class, covers_every_frozen_id_once,
-    dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for,
+    delete, dest_of, destinations_hold, evidence_and_labels_hold, inline_cell_holds, is_class_for,
     is_inline, keep_none, literals, mirrors_hold, pending, table_rows,
 };
 
@@ -376,12 +376,7 @@ const P5_MIGRATION: [Migration; 102] = [
         "6.0",
         "anchor:P5-PARAMS.md#residual",
     ),
-    keep_none(
-        "PULSE_CONFIDENCE",
-        "masked in production: trusted_rhythm",
-        "0.3",
-        "anchor:P5-PARAMS.md#residual",
-    ),
+    delete("PULSE_CONFIDENCE", "0.3", "anchor:P5-PARAMS.md#o6"),
     keep_none(
         "MAX_WALL_DT",
         "no truth: clock control",
@@ -559,162 +554,36 @@ const P5_MIGRATION: [Migration; 102] = [
         "3.0",
         "anchor:P5-PARAMS.md#residual",
     ),
-    keep_none(
-        "HISTORY_SECONDS",
-        "masked in production: trusted_rhythm",
-        "10.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "TEMPO_WINDOW_SECONDS",
-        "masked in production: trusted_rhythm",
-        "8.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "TEMPO_MIN_SECONDS",
-        "masked in production: trusted_rhythm",
-        "2.5",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "TEMPO_EVERY",
-        "masked in production: trusted_rhythm",
-        "25",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "MIN_BPM",
-        "masked in production: trusted_rhythm",
-        "50.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "MAX_BPM",
-        "masked in production: trusted_rhythm",
-        "220.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "PRIOR_BPM",
-        "masked in production: trusted_rhythm",
-        "150.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    class(
-        "PRIOR_OCTAVES",
-        "B",
-        "1.0",
-        "anchor:P5-SOURCES.md#prior_octaves",
-    ),
-    keep_none(
+    delete("HISTORY_SECONDS", "10.0", "anchor:P5-PARAMS.md#o6"),
+    delete("TEMPO_WINDOW_SECONDS", "8.0", "anchor:P5-PARAMS.md#o6"),
+    delete("TEMPO_MIN_SECONDS", "2.5", "anchor:P5-PARAMS.md#o6"),
+    delete("TEMPO_EVERY", "25", "anchor:P5-PARAMS.md#o6"),
+    delete("MIN_BPM", "50.0", "anchor:P5-PARAMS.md#o6"),
+    delete("MAX_BPM", "220.0", "anchor:P5-PARAMS.md#o6"),
+    delete("PRIOR_BPM", "150.0", "anchor:P5-PARAMS.md#o6"),
+    delete("PRIOR_OCTAVES", "1.0", "anchor:P5-PARAMS.md#o6"),
+    delete(
         "MULTIPLES",
-        "masked in production: trusted_rhythm",
         "[(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)]",
-        "anchor:P5-PARAMS.md#residual",
+        "anchor:P5-PARAMS.md#o6",
     ),
-    keep_none(
-        "SAME_TEMPO",
-        "masked in production: trusted_rhythm",
-        "0.04",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "KEEP_SHARE",
-        "masked in production: trusted_rhythm",
-        "0.8",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "RIVAL_ESTIMATES",
-        "masked in production: trusted_rhythm",
-        "4",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "TEMPO_FOLLOW",
-        "masked in production: trusted_rhythm",
-        "0.3",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "COMB_BEATS",
-        "masked in production: trusted_rhythm",
-        "8",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "COMB_DECAY",
-        "masked in production: trusted_rhythm",
-        "0.85",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "LOCK_GAIN",
-        "masked in production: trusted_rhythm",
-        "0.6",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "RATE_GAIN",
-        "masked in production: trusted_rhythm",
-        "0.05",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "MAX_RATE_CHANGE",
-        "masked in production: trusted_rhythm",
-        "0.3",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "MAX_RATE_DRIFT",
-        "masked in production: trusted_rhythm",
-        "0.05",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "DRIFT_LEAK_SECONDS",
-        "masked in production: trusted_rhythm",
-        "8.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "PHASE_REACH",
-        "masked in production: trusted_rhythm",
-        "0.2",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "RIVAL_PHASE",
-        "masked in production: trusted_rhythm",
-        "1.3",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "RIVAL_PHASE_SECONDS",
-        "masked in production: trusted_rhythm",
-        "1.5",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "CONFIDENCE_SECONDS",
-        "masked in production: trusted_rhythm",
-        "0.7",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "UNSURE",
-        "masked in production: trusted_rhythm",
-        "0.15",
-        "anchor:P5-PARAMS.md#residual",
-    ),
-    keep_none(
-        "UNLOCK_SECONDS",
-        "masked in production: trusted_rhythm",
-        "2.0",
-        "anchor:P5-PARAMS.md#residual",
-    ),
+    delete("SAME_TEMPO", "0.04", "anchor:P5-PARAMS.md#o6"),
+    delete("KEEP_SHARE", "0.8", "anchor:P5-PARAMS.md#o6"),
+    delete("RIVAL_ESTIMATES", "4", "anchor:P5-PARAMS.md#o6"),
+    delete("TEMPO_FOLLOW", "0.3", "anchor:P5-PARAMS.md#o6"),
+    delete("COMB_BEATS", "8", "anchor:P5-PARAMS.md#o6"),
+    delete("COMB_DECAY", "0.85", "anchor:P5-PARAMS.md#o6"),
+    delete("LOCK_GAIN", "0.6", "anchor:P5-PARAMS.md#o6"),
+    delete("RATE_GAIN", "0.05", "anchor:P5-PARAMS.md#o6"),
+    delete("MAX_RATE_CHANGE", "0.3", "anchor:P5-PARAMS.md#o6"),
+    delete("MAX_RATE_DRIFT", "0.05", "anchor:P5-PARAMS.md#o6"),
+    delete("DRIFT_LEAK_SECONDS", "8.0", "anchor:P5-PARAMS.md#o6"),
+    delete("PHASE_REACH", "0.2", "anchor:P5-PARAMS.md#o6"),
+    delete("RIVAL_PHASE", "1.3", "anchor:P5-PARAMS.md#o6"),
+    delete("RIVAL_PHASE_SECONDS", "1.5", "anchor:P5-PARAMS.md#o6"),
+    delete("CONFIDENCE_SECONDS", "0.7", "anchor:P5-PARAMS.md#o6"),
+    delete("UNSURE", "0.15", "anchor:P5-PARAMS.md#o6"),
+    delete("UNLOCK_SECONDS", "2.0", "anchor:P5-PARAMS.md#o6"),
     keep_none(
         "ONSET_DECAY_SECONDS",
         "no truth: live onsets",
@@ -1133,7 +1002,7 @@ fn every_constant_and_toml_number_has_one_right_row_and_every_row_something_to_n
     let from_consts = declared.len();
     declared.extend(toml_rows(&read("runtime.toml")));
     assert!(
-        from_consts > 150,
+        from_consts > 140,
         "the scan found only {from_consts} constants"
     );
     assert!(
