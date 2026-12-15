@@ -17,7 +17,7 @@ The raw files they read and write are in `$P5F_DIR` (not in the repository). No 
 | file | what |
 |---|---|
 | `stageA.sh` | `eval` on the 888 test tracks, prior None and Some, with the `final-test-confirm` build |
-| `stageB2.sh` | `plan_eval` (and its compare), `note_eval live`, `live_eval` for the P5 head and for `f57974b46`; the `note_eval chart` runs came from the first try of `stageB.sh` and were kept |
+| `stageB2.sh` | `plan_eval` (and its compare), `note_eval live`, `live_eval` for the P5 head and for `f57974b46`; the `note_eval chart` runs came from the first try of `stageB.sh` and were kept (command: `note_eval-bin chart --split test --split-file $SF --manifest $M --folds $P/smd_test_folds.json --charts $P/$m/eval/charts --out $P/note/chart_p5_$m.json`, and the same with `base-p3b/$m/eval/charts` for the base, `m` = `none`, `some`) |
 | `stageC.sh` | the old `eval` of `f57974b46` on the same 888 tracks (its charts) |
 | `live_tracks.txt` | the 10 test tracks of `live_eval` |
 | `base-backport-src.patch` | what was added to the `visualizer/src` of `f57974b46` so that the drivers build there (`scene/live.rs` is copied whole) |

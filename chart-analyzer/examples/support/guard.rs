@@ -283,6 +283,33 @@ pub fn check_identity(meta: Option<&Value>, required: bool) -> Result<()> {
     Ok(())
 }
 
+/// [`check_identity`] for a command that reads one split. For `test` the identity is always
+/// required, whatever `required` says: the artifact must exist, carry both frozen hashes and say
+/// `"split": "test"` (a `dev` identity does not pass for a test read). Other splits use
+/// `check_identity` unchanged.
+pub fn check_identity_for_split(
+    meta: Option<&Value>,
+    required: bool,
+    split: Option<&str>,
+) -> Result<()> {
+    if split != Some("test") {
+        return check_identity(meta, required);
+    }
+    let Some(meta) = meta else {
+        bail!(
+            "a test read needs the identity of the artifact (split, split_sha256, manifest_sha256)"
+        );
+    };
+    check_identity(Some(meta), true)?;
+    match meta.get("split").and_then(Value::as_str) {
+        Some("test") => Ok(()),
+        Some(other) => bail!("the artifact was made on split {other}, not test"),
+        None => {
+            bail!("the artifact does not say its split: a test read needs `\"split\": \"test\"`")
+        }
+    }
+}
+
 /// The `run_meta.json` that sits beside a `tracks.jsonl` (or in a run folder), if any.
 pub fn meta_beside(rows_or_folder: &Path) -> Option<Value> {
     let folder = if rows_or_folder.is_dir() {
@@ -420,6 +447,40 @@ mod guard_tests {
         let legacy = json!({"prior_mode": "none"});
         assert!(check_identity(Some(&legacy), false).is_ok());
         assert!(check_identity(Some(&legacy), true).is_err());
+    }
+
+    #[test]
+    fn a_test_read_needs_the_whole_test_identity() {
+        let ok = json!({"split": "test", "split_sha256": SPLIT_SHA256, "manifest_sha256": MANIFEST_SHA256});
+        let t = Some("test");
+        assert_eq!(
+            check_identity_for_split(Some(&ok), false, t).is_ok(),
+            test_allowed()
+        );
+        // Missing identity, a missing field, a wrong hash and a dev identity are all refused.
+        assert!(check_identity_for_split(None, false, t).is_err());
+        for key in ["split", "split_sha256", "manifest_sha256"] {
+            let mut m = ok.clone();
+            m.as_object_mut().unwrap().remove(key);
+            assert!(
+                check_identity_for_split(Some(&m), false, t).is_err(),
+                "{key}"
+            );
+        }
+        for key in ["split_sha256", "manifest_sha256"] {
+            let mut m = ok.clone();
+            m[key] = json!("0");
+            assert!(
+                check_identity_for_split(Some(&m), false, t).is_err(),
+                "{key}"
+            );
+        }
+        let mut dev = ok.clone();
+        dev["split"] = json!("dev");
+        assert!(check_identity_for_split(Some(&dev), false, t).is_err());
+        // Dev reads are as before.
+        assert!(check_identity_for_split(Some(&dev), true, Some("dev")).is_ok());
+        assert!(check_identity_for_split(None, false, Some("dev")).is_ok());
     }
 
     fn test_split_dir(name: &str, tests: &[&str], devs: &[&str]) -> (std::path::PathBuf, Pinned) {

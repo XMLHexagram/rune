@@ -2262,7 +2262,7 @@ fn compare_command(args: impl IntoIterator<Item = String>) -> Result<()> {
     require_dev(split.as_deref())?;
     // The two runs are of the pinned split and manifest (a strict comparison wants it recorded).
     for dir in [base, new] {
-        guard::check_identity(load_identity(dir)?.as_ref(), strict)
+        guard::check_identity_for_split(load_identity(dir)?.as_ref(), strict, split.as_deref())
             .with_context(|| dir.display().to_string())?;
     }
     let (Some(base_charts), Some(new_charts)) = (base_charts, new_charts) else {
@@ -2494,6 +2494,8 @@ fn tolerances_command(args: impl IntoIterator<Item = String>) -> Result<()> {
         bail!("{USAGE}")
     };
     require_dev(split.as_deref())?;
+    guard::check_identity_for_split(load_identity(dir)?.as_ref(), false, split.as_deref())
+        .with_context(|| dir.display().to_string())?;
     let rows: Vec<Value> = load_run(dir)?
         .into_values()
         .filter(|r| {
@@ -3461,6 +3463,55 @@ mod tests {
         assert!(compare_command(args(&["a", "b", "--split", "all"])).is_err());
         assert!(tolerances_command(args(&["a", "--split", "dve"])).is_err());
         assert!(parse_args(args(&["x.json", "--split", "all"])).is_err());
+    }
+
+    #[test]
+    fn a_test_read_of_a_run_without_the_test_identity_is_refused() {
+        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let dir = scratch("test-identity");
+        let good = json!({
+            "split": "test",
+            "split_sha256": guard::SPLIT_SHA256,
+            "manifest_sha256": guard::MANIFEST_SHA256,
+        });
+        let mut dev = good.clone();
+        dev["split"] = json!("dev");
+        let mut wrong = good.clone();
+        wrong["split_sha256"] = json!("0");
+        let mut no_manifest = good.clone();
+        no_manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("manifest_sha256");
+        let cases = [
+            ("none", None),
+            ("dev", Some(dev)),
+            ("wrong", Some(wrong)),
+            ("no-manifest", Some(no_manifest)),
+        ];
+        for (name, meta) in cases {
+            let run = dir.join(name);
+            fs::create_dir_all(&run).unwrap();
+            if let Some(meta) = meta {
+                fs::write(run.join("plan.meta.json"), meta.to_string()).unwrap();
+            }
+            let r = run.to_str().unwrap();
+            assert!(
+                tolerances_command(args(&[r, "--split", "test"])).is_err(),
+                "{name}"
+            );
+            let both = args(&[
+                r,
+                r,
+                "--split",
+                "test",
+                "--base-charts",
+                r,
+                "--new-charts",
+                r,
+            ]);
+            assert!(compare_command(both).is_err(), "{name}");
+        }
     }
 
     #[test]

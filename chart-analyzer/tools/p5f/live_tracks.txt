@@ -1,4 +1,4 @@
-# 10 test tracks: the alphabetically first test track of each of the cells ballroom/Waltz, ballroom/Samba, ballroom/Tango, ballroom/ChaChaCha, gtzan/classical, gtzan/metal, gtzan/jazz, gtzan/pop, asap/piano-classical, smd/piano-classical
+# 10 test tracks: the alphabetically first test track of each of the cells ballroom/Waltz, ballroom/Samba, ballroom/Tango, ballroom/ChaChaCha, gtzan/classical, gtzan/metal, gtzan/jazz, gtzan/pop, asap/piano-classical, smd/piano-onsets
 ballroom/BallroomData/Waltz/Albums-Chrisanne3-01.wav
 ballroom/BallroomData/Samba/Albums-AnaBelen_Veneo-02.wav
 ballroom/BallroomData/Tango/Albums-Chrisanne3-04.wav
