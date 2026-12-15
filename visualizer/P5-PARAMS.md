@@ -259,6 +259,74 @@ clear it means the host is too loaded to gate; the A/B run waits.
 
 **Phase 5c.** The only change of 5c in these files is `#[inline]` on `section_cue_strengths` (`scene/signals.rs`, 5c-0): no change of logic, and `live_eval compare` is equal row for row (80 rows, 0 differ, `p5c-gates/live/compare.txt`). The Lead approved a static-equivalence perf waiver for this one attribute; it does not carry over: 5d must run the `rhythm_bench` A/A calibration and the 5 ABBA rounds described above before it gates any change to live code.
 
+**Phase 5d (the gate for O6 and the note constants).** The only live code that changed since `f57974b46` is `rhythm.rs`: O6 deleted the tempo, the comb filter and the beat clock (27 constants, `#o6`); `scene/signals.rs` and `scene/audio.rs` read their seven note constants through `sweep::knob`, which returns the constant when the cargo feature `sweep-literals` is off (the player's build) and is `#[inline(always)]`; no value changed (`#v3`, `#l4`). `rhythm_bench` is the 5a/5b harness unchanged (`git diff e700c154c..HEAD -- visualizer/examples/rhythm_bench.rs` is empty); the base binary is the one built from `f57974b46` with that harness (`p5a-r2-bins/rhythm_bench-f57974b46`), the head binary is a release build of the head of 5d.
+
+Host: the machine was not quiet (load average 6 to 43 during the runs, other users' processes; none of them mine except these runs). The numbers below are the CPU time of the thread, not the wall time, and the A/A shows the noise they have on this host.
+
+Every run (`order`, exit code, load average at its end), 10 tracks, 8 settings, `--reps 3`. `load before:  6:07 up 2 days, load averages: 13.39 19.52 25.38`, `load after:  6:42, load averages: 30.05 30.03 26.32`.
+
+```text
+load before:  6:07  up 2 days,  5:51, 2 users, load averages: 13.39 19.52 25.38
+aa a r1 rc=0 load averages: 8.43 16.16 23.43
+aa b r1 rc=0 load averages: 9.92 14.52 21.97
+aa b r2 rc=0 load averages: 10.05 13.33 20.69
+aa a r2 rc=0 load averages: 19.22 15.79 20.81
+aa a r3 rc=0 load averages: 36.87 24.18 23.28
+aa b r3 rc=0 load averages: 30.55 26.49 24.36
+aa b r4 rc=0 load averages: 33.29 29.23 25.90
+aa a r4 rc=0 load averages: 27.49 27.92 25.89
+aa a r5 rc=0 load averages: 20.93 26.64 25.82
+aa b r5 rc=0 load averages: 29.18 27.63 26.26
+aa-verdict rc=0
+ab base r1 rc=0 load averages: 14.66 23.12 24.66
+ab head r1 rc=0 load averages: 10.79 20.56 23.60
+ab head r2 rc=0 load averages: 7.94 18.06 22.46
+ab base r2 rc=0 load averages: 6.35 14.83 20.75
+ab base r3 rc=0 load averages: 24.01 18.60 21.52
+ab head r3 rc=0 load averages: 28.87 21.31 22.33
+ab head r4 rc=0 load averages: 22.65 21.11 22.21
+ab base r4 rc=0 load averages: 42.53 27.98 24.70
+ab base r5 rc=0 load averages: 32.82 30.78 26.30
+ab head r5 rc=0 load averages: 30.05 30.03 26.32
+ab-verdict rc=0
+load after:  6:42  up 2 days,  6:27, 2 users, load averages: 30.05 30.03 26.32
+RHYTHM-DONE
+```
+
+**A/A calibration** (`f57974b46` binary against a second copy of itself, 5 paired ABBA rounds, `verdict`):
+
+| setting | mean x | p99 x | max x | p99 ms (base, new) |
+|---|---|---|---|---|
+| 44100hz_20fps_steady | 0.996 | 1.001 | 0.888 | 0.3079, 0.3689 |
+| 44100hz_30fps_steady | 0.992 | 0.963 | 0.745 | 0.5128, 0.3438 |
+| 44100hz_60fps_backlog | 0.968 | 0.994 | 0.926 | 0.7853, 0.7473 |
+| 44100hz_60fps_empty | 0.995 | 0.989 | 0.711 | 0.3645, 0.2383 |
+| 44100hz_60fps_steady | 0.995 | 0.972 | 1.038 | 0.4379, 0.3600 |
+| 48000hz_20fps_steady | 0.989 | 0.993 | 0.999 | 0.4638, 0.3095 |
+| 48000hz_30fps_steady | 1.006 | 0.999 | 0.850 | 0.2973, 0.3650 |
+| 48000hz_60fps_steady | 0.995 | 0.999 | 1.039 | 0.2574, 0.2448 |
+
+RESULT: PASS
+
+It clears the gate at every setting (mean at most 1.02, p99 at most 1.05, worst frame at most 1.10): the host's noise floor is under the gate, so the A/B run counts.
+
+**A/B, 5d head against `f57974b46`** (5 paired ABBA rounds, the median over the pairs of NEW / BASE):
+
+| setting | mean x | p99 x | max x | p99 ms (base, new) |
+|---|---|---|---|---|
+| 44100hz_20fps_steady | 0.525 | 0.223 | 0.355 | 0.2743, 0.0614 |
+| 44100hz_30fps_steady | 0.554 | 0.184 | 0.361 | 0.2546, 0.0475 |
+| 44100hz_60fps_backlog | 0.590 | 0.445 | 0.385 | 0.7487, 0.3335 |
+| 44100hz_60fps_empty | 0.642 | 0.152 | 0.308 | 0.2315, 0.0351 |
+| 44100hz_60fps_steady | 0.638 | 0.146 | 0.302 | 0.2333, 0.0341 |
+| 48000hz_20fps_steady | 0.523 | 0.216 | 0.393 | 0.2751, 0.0595 |
+| 48000hz_30fps_steady | 0.555 | 0.188 | 0.320 | 0.2547, 0.0481 |
+| 48000hz_60fps_steady | 0.638 | 0.149 | 0.239 | 0.2338, 0.0347 |
+
+RESULT: PASS
+
+All 8 settings pass, with a wide margin: the mean is 0.52 to 0.64 of the base, the p99 0.15 to 0.45 and the worst frame 0.24 to 0.39. That is the cost of the tempo estimate and the beat clock that O6 removed. At 60 fps the p99 is 0.034 ms (steady) and 0.035 ms (empty) against the gate of 0.25 ms. The raw `run` files of every round are in `/Volumes/SSD2T2/tmp/viz-arch/p5d/rhythm/` (`aa-*.json`, `ab-*.json`, with their logs and `head-built`).
+
 ### History of the measurement (every run is kept)
 
 1. **R1: the lowest of each statistic over 6 interleaved runs** (`rhythm_bench min`). It took statistics of different runs
