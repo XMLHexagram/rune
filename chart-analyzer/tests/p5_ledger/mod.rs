@@ -1923,6 +1923,451 @@ pub fn waves_left_none(wave_a: &[WaveA], wave_b: &[WaveB], p5: &[Migration]) -> 
     wave_a_left_none(wave_a) + from_b
 }
 
+// ---- Wave C migration (TASK-4.39): the rest of `none`, with new rules W-C1 to W-C5 ----
+
+/// What a Wave C entry says happened to an ID (or, for `NewRow`, to a row born after Phase 5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WaveCKind {
+    /// The row gets a class A, B, C or D because of new evidence (a standard, a source, a
+    /// derivation or a pre-registered fit).
+    NewEvidence,
+    /// The row is deleted because a named mechanism replaces it. `mechanism_test` is the test that
+    /// pins that mechanism; the entry's evidence names it as `test:<mechanism_test>`.
+    StructuralDelete { mechanism_test: &'static str },
+    /// The row becomes `C (mirror: <target>)`: the code defines it as `target`.
+    Mirror { target: &'static str },
+    /// A coefficient born in Wave C, or a row that was missed before, with a class A to D from the
+    /// start. Checked by [`check_wave_c_new_rows`], not by [`wave_c_table_holds`]; it is never in
+    /// the effective table and never reduces `none`.
+    NewRow,
+}
+
+/// One declared move of Wave C, next to [`WaveA`] and [`WaveB`], whose signatures do not change.
+#[derive(Debug, Clone, Copy)]
+pub struct WaveC {
+    pub id: &'static str,
+    pub kind: WaveCKind,
+    /// `Class(label)` for `NewEvidence`, `Mirror` and `NewRow`; `Delete` for `StructuralDelete`.
+    pub dest: Dest,
+    /// The value after the move (`""` for a delete).
+    pub value: &'static str,
+    /// The row that takes over, for a `StructuralDelete` (`""` if there is none). It is never a
+    /// row that is still `none` (W-C2).
+    pub parent: &'static str,
+    /// `;`-separated evidence: the kinds of [`Migration::evidence`], and the Wave C kinds
+    /// `standard:<standard and clause>`, `aux:AUX_<MANIFEST|SPLIT|ANNOT>_SHA256` and
+    /// `proxy:constructed`. It must name a `test:`.
+    pub evidence: &'static str,
+    /// The commit that makes the move (hex hash, 7 to 40 digits).
+    pub commit: &'static str,
+}
+
+/// The D label of a row whose truth is a constructed proxy (design R5): a D row on such a truth
+/// carries it, and no other D row does. [`is_class_for`] takes it, since a D note that is none of
+/// `fit`, `plateau` and `normalisation` is free.
+pub const WAVE_C_PROXY_LABEL: &str = "D (constructed proxy)";
+
+/// The pinned hashes of the aux corpus a D row names (`examples/support/guard.rs`).
+pub const AUX_HASH_NAMES: [&str; 3] = [
+    "AUX_MANIFEST_SHA256",
+    "AUX_SPLIT_SHA256",
+    "AUX_ANNOT_SHA256",
+];
+
+/// The file that declares the aux hashes.
+pub const AUX_GUARD_FILE: &str = "examples/support/guard.rs";
+
+fn commit_ok(hash: &str) -> bool {
+    (7..=40).contains(&hash.len()) && hash.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The label of a Wave C class, held to W-C1 (never `E`, never `none`) and to the labels of the
+/// classes: the fixed ones, `C (...)` with its argument and [`WAVE_C_PROXY_LABEL`].
+fn wave_c_label_ok(label: &str) -> Result<(), String> {
+    match class_word_of(label) {
+        "E" => Err(format!("W-C1: {label:?}: a Wave C row never goes to E")),
+        "none" => Err(format!("{label:?}: a class A to D, not none")),
+        "A" | "B" | "C" => new_label_ok(label),
+        "D" if label == WAVE_C_PROXY_LABEL => Ok(()),
+        "D" => new_label_ok(label),
+        _ => Err(format!("{label:?} is not a class")),
+    }
+}
+
+/// The evidence checks of a Wave C class (W-C4 for D, W-C5 for A), then the checks every new
+/// label gets: the evidence resolves and what the bracket names exists.
+fn wave_c_class_holds(
+    w: &WaveC,
+    label: &'static str,
+    base_place: &'static str,
+    env: &Env,
+) -> Result<(), String> {
+    let id = w.id;
+    wave_c_label_ok(label).map_err(|e| format!("{id}: {e}"))?;
+    let ev = parts(w.evidence);
+    let word = class_word_of(label);
+    let standards: Vec<&str> = ev
+        .iter()
+        .filter_map(|p| p.strip_prefix("standard:"))
+        .collect();
+    let aux: Vec<&str> = ev.iter().filter_map(|p| p.strip_prefix("aux:")).collect();
+    let proxy = ev.contains(&"proxy:constructed");
+    if word == "A" {
+        // W-C5: the standard and its clause, and a test that checks the conformance.
+        if !standards
+            .iter()
+            .any(|s| s.trim().chars().any(|c| c.is_ascii_digit()) && s.trim().contains(' '))
+        {
+            return Err(format!(
+                "W-C5: {id}: a class A row names the standard and its clause (`standard:<name> <clause>`)"
+            ));
+        }
+        if !ev.iter().any(|p| {
+            p.strip_prefix("test:")
+                .is_some_and(|t| t.starts_with("conformance_"))
+        }) {
+            return Err(format!(
+                "W-C5: {id}: a class A row names a `test:conformance_...` test"
+            ));
+        }
+    } else if !standards.is_empty() {
+        return Err(format!("{id}: only a class A row cites a standard clause"));
+    }
+    if word == "D" {
+        // W-C4: the pre-registration, the data inventory hash and the proxy declaration.
+        let anchored = ev.iter().any(|p| {
+            p.strip_prefix("anchor:P5-PARAMS.md#wc-")
+                .is_some_and(|g| !g.is_empty())
+        });
+        if !anchored {
+            return Err(format!(
+                "W-C4: {id}: a class D row names `anchor:P5-PARAMS.md#wc-<group>`"
+            ));
+        }
+        // Declared in code, as a `const`: a comment that names the hash does not count.
+        let guard = scan(&env.files.read(AUX_GUARD_FILE).unwrap_or_default()).0;
+        if !aux
+            .iter()
+            .any(|h| AUX_HASH_NAMES.contains(h) && guard.contains(&format!("const {h}")))
+        {
+            return Err(format!(
+                "W-C4: {id}: a class D row names an `aux:AUX_*_SHA256` that {AUX_GUARD_FILE} declares"
+            ));
+        }
+        if proxy != (label == WAVE_C_PROXY_LABEL) {
+            return Err(format!(
+                "W-C4: {id}: a constructed proxy is declared as `proxy:constructed` and the label {WAVE_C_PROXY_LABEL:?}, both or neither"
+            ));
+        }
+    } else if !aux.is_empty() || proxy {
+        return Err(format!(
+            "{id}: only a class D row names aux data or a proxy"
+        ));
+    }
+    // The checks of the labels and evidence that exist already, on what is left of the evidence.
+    let rest: Vec<&str> = ev
+        .iter()
+        .copied()
+        .filter(|p| {
+            !["standard:", "aux:", "proxy:"]
+                .iter()
+                .any(|k| p.starts_with(k))
+        })
+        .collect();
+    let dest_label: &'static str = if label == WAVE_C_PROXY_LABEL {
+        "D (fit)"
+    } else {
+        label
+    };
+    let m = Migration {
+        id,
+        dest: Dest::Class(dest_label),
+        value: w.value,
+        evidence: Box::leak(rest.join(";").into_boxed_str()),
+        place: base_place,
+    };
+    evidence_and_labels_hold(&[m], env)
+}
+
+fn wave_c_label_of(w: &WaveC) -> Result<&'static str, String> {
+    match w.dest {
+        Dest::Class(l) => Ok(l),
+        d => Err(format!("{}: the destination {d:?} is no class", w.id)),
+    }
+}
+
+/// Rules W-C1 to W-C5 for the entries that move an existing ID (`NewEvidence`,
+/// `StructuralDelete`, `Mirror`). `effective` is the table before Wave C (P5, Wave A, Wave B).
+/// `final_stage` is the C3 check (W-C3): a mirror's target must then not be `none`.
+pub fn wave_c_table_holds(
+    wave: &[WaveC],
+    effective: &[Migration],
+    env: &Env,
+    final_stage: bool,
+) -> Result<(), String> {
+    let after = effective_migrations_wave_c(effective, wave);
+    let mut seen: Vec<&str> = vec![];
+    for w in wave {
+        let id = w.id;
+        if seen.contains(&id) {
+            return Err(format!("{id}: is declared twice in the Wave C table"));
+        }
+        seen.push(id);
+        if w.kind == WaveCKind::NewRow {
+            continue;
+        }
+        let base = effective
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| format!("{id}: is not an ID of the effective table"))?;
+        if !matches!(base.dest, Dest::KeepNone(_)) {
+            return Err(format!("{id}: is not `none` before Wave C"));
+        }
+        if !commit_ok(w.commit) {
+            return Err(format!("{id}: {:?} is not a commit hash", w.commit));
+        }
+        let ev = parts(w.evidence);
+        if ev.contains(&PENDING) {
+            return Err(format!("{id}: a Wave C move needs evidence, not `pending`"));
+        }
+        if !ev.iter().any(|p| p.starts_with("test:")) {
+            return Err(format!("{id}: a Wave C move names the test that pins it"));
+        }
+        match (w.kind, w.dest) {
+            (WaveCKind::NewEvidence, Dest::Class(label)) => {
+                if w.value.is_empty() || !w.parent.is_empty() {
+                    return Err(format!("{id}: new evidence has a value and no parent"));
+                }
+                wave_c_class_holds(w, label, base.place, env)?;
+            }
+            (WaveCKind::Mirror { target }, Dest::Class(label)) => {
+                if target.trim().is_empty() {
+                    return Err(format!("{id}: a mirror names its target"));
+                }
+                let arg = split_label(label)
+                    .1
+                    .and_then(|n| n.strip_prefix("mirror:"))
+                    .map_or("", str::trim);
+                if class_word_of(label) != "C" || arg != target {
+                    return Err(format!(
+                        "{id}: a mirror of {target:?} is `C (mirror: {target})`, not {label:?}"
+                    ));
+                }
+                if w.value.is_empty() || !w.parent.is_empty() {
+                    return Err(format!("{id}: a mirror has a value and no parent"));
+                }
+                // W-C3: at C3 the target is not `none`. The target is a row of the table when it
+                // names one (by its ID, or by its symbol).
+                if final_stage
+                    && after.iter().any(|m| {
+                        matches!(m.dest, Dest::KeepNone(_))
+                            && m.id != id
+                            && (m.id == target || symbol(m.id) == symbol(target))
+                    })
+                {
+                    return Err(format!(
+                        "W-C3: {id}: the target {target} is still `none` at C3"
+                    ));
+                }
+                wave_c_class_holds(w, label, base.place, env)?;
+            }
+            (WaveCKind::StructuralDelete { mechanism_test }, Dest::Delete) => {
+                if mechanism_test.trim().is_empty() {
+                    return Err(format!(
+                        "{id}: a structural delete names its mechanism test"
+                    ));
+                }
+                if !ev.contains(&format!("test:{mechanism_test}").as_str()) {
+                    return Err(format!(
+                        "{id}: the evidence names `test:{mechanism_test}`, the mechanism that replaces the row"
+                    ));
+                }
+                if !w.value.is_empty() {
+                    return Err(format!("{id}: a delete has no value"));
+                }
+                if !w.parent.is_empty() {
+                    // W-C2: the parent is a live row that is not `none`.
+                    if w.parent == id {
+                        return Err(format!("{id}: is its own parent"));
+                    }
+                    match after.iter().find(|m| m.id == w.parent).map(|m| m.dest) {
+                        None => {
+                            return Err(format!(
+                                "{id}: the parent {} is not an ID of the table",
+                                w.parent
+                            ));
+                        }
+                        Some(Dest::KeepNone(_)) => {
+                            return Err(format!(
+                                "W-C2: {id}: the parent {} is still `none`",
+                                w.parent
+                            ));
+                        }
+                        Some(Dest::Delete | Dest::Relocate(_)) => {
+                            return Err(format!("W-C2: {id}: the parent {} is gone", w.parent));
+                        }
+                        Some(Dest::Class(_)) => {}
+                    }
+                }
+                // The evidence resolves: a test names the parent that takes over; a row with no
+                // parent has a mechanism test that exists.
+                let probe = Migration {
+                    id: if w.parent.is_empty() { id } else { w.parent },
+                    dest: Dest::KeepNone(PENDING),
+                    value: "",
+                    evidence: w.evidence,
+                    place: "",
+                };
+                for part in &ev {
+                    match part.strip_prefix("test:") {
+                        Some(t) if w.parent.is_empty() => {
+                            find_test(env.files, t).map_err(|e| format!("{id}: {e}"))?;
+                        }
+                        _ => evidence_part_ok(part, &probe, env)?,
+                    }
+                }
+            }
+            (kind, dest) => {
+                if let Dest::Class(label) = dest
+                    && let Err(e) = wave_c_label_ok(label)
+                {
+                    return Err(format!("{id}: {e}"));
+                }
+                return Err(format!(
+                    "{id}: the kind {kind:?} does not go with the destination {dest:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The rows born in Wave C (or missed before it), each with a class A to D from the start: the
+/// row is in `PARAMS.md`, its class is not `E` or `none`, and it is no old row under a new name
+/// (`frozen` is the frozen `none` list: neither its name nor an inline row's value and function
+/// may be reused). `effective` is the table before Wave C.
+pub fn check_wave_c_new_rows(
+    wave: &[WaveC],
+    effective: &[Migration],
+    frozen: &[(&str, &str)],
+    env: &Env,
+) -> Result<(), String> {
+    fn norm(s: &str) -> String {
+        symbol(s)
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    }
+    for w in wave.iter().filter(|w| w.kind == WaveCKind::NewRow) {
+        let id = w.id;
+        if frozen.iter().any(|(n, _)| *n == id || norm(n) == norm(id)) {
+            return Err(format!(
+                "{id}: is a frozen `none` row (or its name renamed)"
+            ));
+        }
+        if effective
+            .iter()
+            .any(|m| m.id == id || norm(m.id) == norm(id))
+        {
+            return Err(format!("{id}: is an ID of the table, not a new row"));
+        }
+        let label = wave_c_label_of(w)?;
+        if let Err(e) = wave_c_label_ok(label) {
+            return Err(format!("{id}: {e}"));
+        }
+        if w.value.is_empty() || !w.parent.is_empty() {
+            return Err(format!("{id}: a new row has a value and no parent"));
+        }
+        if !commit_ok(w.commit) {
+            return Err(format!("{id}: {:?} is not a commit hash", w.commit));
+        }
+        let ev = parts(w.evidence);
+        if ev.contains(&PENDING) || !ev.iter().any(|p| p.starts_with("test:")) {
+            return Err(format!("{id}: a new row names the test that pins it"));
+        }
+        let row =
+            row_of(&env.rows, id)?.ok_or_else(|| format!("{id}: is not a row of PARAMS.md"))?;
+        if !is_class_for(&row.class, Some(w.dest))
+            || class_word_of(&row.class) != class_word_of(label)
+        {
+            return Err(format!(
+                "{id}: the class cell {:?} is not {label:?}",
+                row.class
+            ));
+        }
+        // An old inline row under a new name keeps its value and its function's file.
+        for m in effective
+            .iter()
+            .filter(|m| !m.value.is_empty() && !m.place.is_empty())
+        {
+            let old = m.place.split(':').next().unwrap_or("");
+            if m.value == row.value && row.place.starts_with(old) {
+                return Err(format!("{id}: is the old row {} under a new name", m.id));
+            }
+        }
+        wave_c_class_holds(w, label, "", env)?;
+    }
+    Ok(())
+}
+
+/// The table with the Wave C moves laid over it. A `NewRow` is no ID of the table and is left
+/// out. A `StructuralDelete` keeps the base value, which is the literal that must be gone.
+pub fn effective_migrations_wave_c(effective: &[Migration], wave: &[WaveC]) -> Vec<Migration> {
+    effective
+        .iter()
+        .map(|m| {
+            match wave
+                .iter()
+                .find(|w| w.id == m.id && w.kind != WaveCKind::NewRow)
+            {
+                None => *m,
+                Some(w) => match w.kind {
+                    WaveCKind::StructuralDelete { .. } => Migration {
+                        dest: Dest::Delete,
+                        evidence: w.evidence,
+                        ..*m
+                    },
+                    _ => Migration {
+                        dest: w.dest,
+                        value: w.value,
+                        evidence: w.evidence,
+                        ..*m
+                    },
+                },
+            }
+        })
+        .collect()
+}
+
+/// How many IDs Wave C moves out of `none`: every entry but a `NewRow`.
+pub fn wave_c_left_none(wave: &[WaveC]) -> usize {
+    wave.iter().filter(|w| w.kind != WaveCKind::NewRow).count()
+}
+
+/// The ratchet of the `none` rows (design 7.3), an equation on both sides so that no one of its
+/// three parts moves alone: the `none` rows `PARAMS.md` has are the ceiling, and the ceiling is
+/// the start of Wave C less the rows the Wave C table resolves.
+pub fn none_ratchet_holds(
+    name: &str,
+    actual: usize,
+    ceiling: usize,
+    start: usize,
+    resolved: usize,
+) -> Result<(), String> {
+    if actual != ceiling {
+        return Err(format!(
+            "{name}: PARAMS.md has {actual} rows of class none, the ceiling says {ceiling}"
+        ));
+    }
+    if start.checked_sub(resolved) != Some(ceiling) {
+        return Err(format!(
+            "{name}: the ceiling {ceiling} is not the start {start} less the {resolved} rows of the Wave C table"
+        ));
+    }
+    Ok(())
+}
+
 // ---- Synthetic tables: each rule refuses what it must ----
 
 #[cfg(test)]
@@ -3242,5 +3687,541 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
         let mut bad_hash = good;
         bad_hash.commit = "xyz";
         assert!(wave_b_table_holds(&[bad_hash], &p5, &env).is_err());
+    }
+
+    // ---- Wave C: rules W-C1 to W-C5, the new-row check and the ratchet ----
+
+    const WC_PARAMS_MD: &str = "# P5\n\n## wc-grp\n\nthe pre-registration\n\n## wc-other\n\nmore\n";
+
+    const WC_ROWS: &str = "\
+## Constants
+
+| name | file:line | value | unit | class | source | note |
+|---|---|---|---|---|---|---|
+| `NEWC` | `a.rs:1` | `1` |  | C (structural: pins_newc) | t | n |
+| `NEWE` | `a.rs:2` | `2` |  | E (pending hand test) | t | n |
+| `NEWN` | `a.rs:3` | `3` |  | none | none | n |
+| `NEWD` | `a.rs:4` | `4` |  | D (fit) | t | n |
+| `MIR` | `a.rs:5` | `crate::K` |  | C (mirror: crate::K) | t | n |
+| `OLDNAME` | `a.rs:6` | `5` |  | C (structural: pins_newc) | t | n |
+| `CLS` | `a.rs:7` | `6` |  | none | none | n |
+
+## Inline literals
+
+| name | where | value | unit | class | source | note |
+|---|---|---|---|---|---|---|
+| renamed lag | a.rs:`pick` | 2 frames back |  | C (structural: pins_newc) | t | n |
+";
+
+    const WC_TESTS_RS: &str = "\
+#[test]
+fn pins_cls() { assert_eq!(CLS, 6); }
+#[test]
+fn conformance_cls() { assert_eq!(CLS, 6); }
+#[test]
+fn mechanism() { replacement(); let _ = PARENT; }
+#[test]
+fn pins_newc() { assert_eq!(NEWC, 1); let _ = NEWD; let _ = NEWN; let _ = NEWE; let _ = OLDNAME; }
+#[test]
+fn pins_mir() { assert_eq!(MIR, 0.5); }
+#[test]
+fn pins_target() { assert_eq!(TARGET, 7); }
+";
+
+    fn wc_files(guard: &str) -> Mem {
+        Mem::new(&[
+            ("P5-PARAMS.md", WC_PARAMS_MD),
+            (
+                "P5-SOURCES.md",
+                "# S\n\n## Rows\n\n### `CLS`\n\nthe source\n",
+            ),
+            ("examples/support/guard.rs", guard),
+            ("tests/t.rs", WC_TESTS_RS),
+            (
+                "src/a.rs",
+                "pub const CLS: u32 = 6;\nfn pick() { let lag = 2; }\n",
+            ),
+        ])
+    }
+
+    const WC_GUARD: &str = "pub const AUX_MANIFEST_SHA256: &str = \"00\";\n";
+
+    fn wc_env<'a>(files: &'a Mem) -> Env<'a> {
+        Env {
+            files,
+            rows: table_rows(WC_ROWS),
+            declared: [("MIR".to_string(), "crate::K".to_string())].into(),
+            contract_compat: &[],
+            policy_frozen: &[],
+            compat_files: &[],
+        }
+    }
+
+    fn wc_table() -> [Migration; 4] {
+        [
+            pending("CLS", "6"),
+            pending("TARGET", "7"),
+            pending("MIR", "crate::K"),
+            class("PARENT", "C (structural: pins_newc)", "8", "test:pins_newc"),
+        ]
+    }
+
+    fn wc(id: &'static str, kind: WaveCKind, dest: Dest, evidence: &'static str) -> WaveC {
+        WaveC {
+            id,
+            kind,
+            dest,
+            value: if dest == Dest::Delete { "" } else { "6" },
+            parent: "",
+            evidence,
+            commit: "abcdef0",
+        }
+    }
+
+    fn wc_ok(w: WaveC, final_stage: bool) -> Result<(), String> {
+        let files = wc_files(WC_GUARD);
+        wave_c_table_holds(&[w], &wc_table(), &wc_env(&files), final_stage)
+    }
+
+    fn wc_err(w: WaveC, final_stage: bool) -> String {
+        wc_ok(w, final_stage).unwrap_err()
+    }
+
+    #[test]
+    fn rule_wc_legal_moves_of_each_kind_hold() {
+        let ev = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("C (structural: pins_cls)"),
+            "test:pins_cls",
+        );
+        assert_eq!(wc_ok(ev, false), Ok(()));
+        // B: the source section of P5-SOURCES.md.
+        let b = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("B"),
+            "anchor:P5-SOURCES.md#cls;test:pins_cls",
+        );
+        assert_eq!(wc_ok(b, false), Ok(()));
+        // A: the standard, its clause and a conformance test.
+        let a = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("A"),
+            "anchor:P5-SOURCES.md#cls;standard:BS.1770-5 Annex 1 eq. 2;test:conformance_cls",
+        );
+        assert_eq!(wc_ok(a, false), Ok(()));
+        // D: the pre-registration, the data hash and the test.
+        let d = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("D (fit)"),
+            "anchor:P5-PARAMS.md#wc-grp;aux:AUX_MANIFEST_SHA256;test:pins_cls",
+        );
+        assert_eq!(wc_ok(d, false), Ok(()));
+        // D on a constructed proxy carries the label and the declaration.
+        let proxy = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class(WAVE_C_PROXY_LABEL),
+            "anchor:P5-PARAMS.md#wc-grp;aux:AUX_MANIFEST_SHA256;proxy:constructed;test:pins_cls",
+        );
+        assert_eq!(wc_ok(proxy, false), Ok(()));
+        // A structural delete names its mechanism test and a parent that is not `none`.
+        let mut del = wc(
+            "CLS",
+            WaveCKind::StructuralDelete {
+                mechanism_test: "mechanism",
+            },
+            Dest::Delete,
+            "test:mechanism",
+        );
+        assert_eq!(wc_ok(del, false), Ok(()), "no parent");
+        del.parent = "PARENT";
+        assert_eq!(wc_ok(del, false), Ok(()), "a parent of a class");
+        // A mirror: the row is the path, the code defines it so, and the target is not `none`.
+        let mut mir = wc(
+            "MIR",
+            WaveCKind::Mirror { target: "crate::K" },
+            Dest::Class("C (mirror: crate::K)"),
+            "test:pins_mir",
+        );
+        mir.value = "crate::K";
+        assert_eq!(wc_ok(mir, true), Ok(()), "crate::K is no row of the table");
+    }
+
+    #[test]
+    fn rule_wc1_no_wave_c_id_goes_to_e() {
+        for label in ["E (pending hand test)", "E (inert)", "E"] {
+            let w = wc(
+                "CLS",
+                WaveCKind::NewEvidence,
+                Dest::Class(label),
+                "test:pins_cls",
+            );
+            assert!(wc_err(w, false).contains("W-C1"), "{label}");
+        }
+        let none = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("none"),
+            "test:pins_cls",
+        );
+        assert!(wc_err(none, false).contains("not none"));
+        // A new row is held to W-C1 too.
+        let files = wc_files(WC_GUARD);
+        let mut e = wc(
+            "NEWE",
+            WaveCKind::NewRow,
+            Dest::Class("E (pending hand test)"),
+            "test:pins_newc",
+        );
+        e.value = "2";
+        let err = check_wave_c_new_rows(&[e], &wc_table(), &[], &wc_env(&files)).unwrap_err();
+        assert!(err.contains("W-C1"), "{err}");
+    }
+
+    #[test]
+    fn rule_wc2_a_structural_delete_has_no_parent_that_is_none() {
+        let mut del = wc(
+            "CLS",
+            WaveCKind::StructuralDelete {
+                mechanism_test: "mechanism",
+            },
+            Dest::Delete,
+            "test:mechanism",
+        );
+        del.parent = "TARGET";
+        assert!(wc_err(del, false).contains("W-C2"), "the parent is `none`");
+        del.parent = "NOPE";
+        assert!(wc_err(del, false).contains("not an ID"));
+        del.parent = "CLS";
+        assert!(wc_err(del, false).contains("own parent"));
+        // A parent that the same table deletes is gone, not a parent.
+        let files = wc_files(WC_GUARD);
+        let parent_gone = wc(
+            "TARGET",
+            WaveCKind::StructuralDelete {
+                mechanism_test: "mechanism",
+            },
+            Dest::Delete,
+            "test:mechanism",
+        );
+        let mut child = del;
+        child.parent = "TARGET";
+        let e = wave_c_table_holds(&[parent_gone, child], &wc_table(), &wc_env(&files), false)
+            .unwrap_err();
+        assert!(e.contains("W-C2"), "{e}");
+        // The mechanism test is named in the evidence and exists; a dedup kind is no kind at all.
+        let mut no_mech = del;
+        no_mech.parent = "";
+        no_mech.evidence = "test:pins_cls";
+        assert!(wc_err(no_mech, false).contains("mechanism"));
+        no_mech.evidence = "test:mechanism";
+        no_mech.kind = WaveCKind::StructuralDelete { mechanism_test: "" };
+        assert!(wc_err(no_mech, false).contains("names its mechanism test"));
+        no_mech.kind = WaveCKind::StructuralDelete {
+            mechanism_test: "no_such_test",
+        };
+        no_mech.evidence = "test:no_such_test";
+        assert!(wc_err(no_mech, false).contains("no_such_test"));
+        // A delete with a class destination does not go with its kind.
+        let mut bad = del;
+        bad.dest = Dest::Class("C (structural: pins_cls)");
+        assert!(wc_err(bad, false).contains("does not go with"));
+    }
+
+    #[test]
+    fn rule_wc3_a_mirror_target_is_not_none_at_c3() {
+        let mut mir = wc(
+            "MIR",
+            WaveCKind::Mirror { target: "TARGET" },
+            Dest::Class("C (mirror: TARGET)"),
+            "test:pins_mir",
+        );
+        mir.value = "TARGET";
+        // The target is a row that is still `none`: fine before C3 (the row's value cell and the
+        // code are other checks), refused at C3.
+        let files = wc_files(WC_GUARD);
+        let mut env = wc_env(&files);
+        env.declared = [("MIR".to_string(), "TARGET".to_string())].into();
+        let mut rows = table_rows(WC_ROWS);
+        rows.iter_mut().find(|r| r.name == "MIR").unwrap().value = "TARGET".into();
+        rows.iter_mut().find(|r| r.name == "MIR").unwrap().class = "C (mirror: TARGET)".into();
+        env.rows = rows;
+        assert_eq!(wave_c_table_holds(&[mir], &wc_table(), &env, false), Ok(()));
+        let e = wave_c_table_holds(&[mir], &wc_table(), &env, true).unwrap_err();
+        assert!(e.contains("W-C3"), "{e}");
+        // The target resolved in the same table is no longer `none`.
+        let target_moved = wc(
+            "TARGET",
+            WaveCKind::NewEvidence,
+            Dest::Class("C (structural: pins_target)"),
+            "test:pins_target",
+        );
+        assert_eq!(
+            wave_c_table_holds(&[target_moved, mir], &wc_table(), &env, true),
+            Ok(())
+        );
+        // The label must be the target's.
+        let mut wrong = mir;
+        wrong.dest = Dest::Class("C (mirror: OTHER)");
+        assert!(
+            wave_c_table_holds(&[wrong], &wc_table(), &env, false)
+                .unwrap_err()
+                .contains("mirror of")
+        );
+        let mut no_target = mir;
+        no_target.kind = WaveCKind::Mirror { target: "" };
+        assert!(
+            wave_c_table_holds(&[no_target], &wc_table(), &env, false)
+                .unwrap_err()
+                .contains("names its target")
+        );
+    }
+
+    #[test]
+    fn rule_wc4_a_d_row_names_its_preregistration_hash_and_proxy() {
+        let good = "anchor:P5-PARAMS.md#wc-grp;aux:AUX_MANIFEST_SHA256;test:pins_cls";
+        let d = |ev: &'static str| wc("CLS", WaveCKind::NewEvidence, Dest::Class("D (fit)"), ev);
+        assert_eq!(wc_ok(d(good), false), Ok(()));
+        // The anchor is another file's, another section's, a section that is not there, or none.
+        for ev in [
+            "aux:AUX_MANIFEST_SHA256;test:pins_cls",
+            "anchor:P5-PARAMS.md#g1;aux:AUX_MANIFEST_SHA256;test:pins_cls",
+            "anchor:P5-PARAMS.md#wc-;aux:AUX_MANIFEST_SHA256;test:pins_cls",
+            "anchor:P5-PARAMS.md#wc-missing;aux:AUX_MANIFEST_SHA256;test:pins_cls",
+        ] {
+            let e = wc_err(d(ev), false);
+            assert!(e.contains("W-C4") || e.contains("heading"), "{ev}: {e}");
+        }
+        // The hash is missing, is not an aux hash, or the guard does not declare it.
+        for ev in [
+            "anchor:P5-PARAMS.md#wc-grp;test:pins_cls",
+            "anchor:P5-PARAMS.md#wc-grp;aux:MANIFEST_SHA256;test:pins_cls",
+            "anchor:P5-PARAMS.md#wc-grp;aux:AUX_SPLIT_SHA256;test:pins_cls",
+        ] {
+            assert!(wc_err(d(ev), false).contains("AUX_"), "{ev}");
+        }
+        let none_declared = wc_files("pub const OTHER: u8 = 0;\n");
+        let e = wave_c_table_holds(&[d(good)], &wc_table(), &wc_env(&none_declared), false)
+            .unwrap_err();
+        assert!(e.contains("W-C4"), "{e}");
+        // A hash in a comment of the guard is no declaration.
+        let commented = wc_files("// AUX_MANIFEST_SHA256 is coming\n");
+        assert!(wave_c_table_holds(&[d(good)], &wc_table(), &wc_env(&commented), false).is_err());
+        // The proxy is declared with both the label and the evidence part, or with neither.
+        let proxy_ev =
+            "anchor:P5-PARAMS.md#wc-grp;aux:AUX_MANIFEST_SHA256;proxy:constructed;test:pins_cls";
+        assert!(wc_err(d(proxy_ev), false).contains("constructed proxy"));
+        let labelled = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class(WAVE_C_PROXY_LABEL),
+            good,
+        );
+        assert!(wc_err(labelled, false).contains("constructed proxy"));
+        // Only a D row names data or a proxy.
+        let c_with_aux = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("C (structural: pins_cls)"),
+            "aux:AUX_MANIFEST_SHA256;test:pins_cls",
+        );
+        assert!(wc_err(c_with_aux, false).contains("only a class D"));
+        // The proxy label stays acceptable to the unchanged row-class check.
+        assert!(is_class_for(
+            WAVE_C_PROXY_LABEL,
+            Some(Dest::Class(WAVE_C_PROXY_LABEL))
+        ));
+    }
+
+    #[test]
+    fn rule_wc5_an_a_row_names_the_standard_clause_and_a_conformance_test() {
+        let a = |ev: &'static str| wc("CLS", WaveCKind::NewEvidence, Dest::Class("A"), ev);
+        let good =
+            "anchor:P5-SOURCES.md#cls;standard:EBU Tech 3341 section 2.9;test:conformance_cls";
+        assert_eq!(wc_ok(a(good), false), Ok(()));
+        for ev in [
+            "anchor:P5-SOURCES.md#cls;test:conformance_cls",
+            "anchor:P5-SOURCES.md#cls;standard:EBU;test:conformance_cls",
+            "anchor:P5-SOURCES.md#cls;standard:;test:conformance_cls",
+            "anchor:P5-SOURCES.md#cls;standard:EBU Tech 3341 section 2.9;test:pins_cls",
+        ] {
+            assert!(wc_err(a(ev), false).contains("W-C5"), "{ev}");
+        }
+        // A standard on a row that is not class A is refused too.
+        let b = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("B"),
+            "anchor:P5-SOURCES.md#cls;standard:EBU Tech 3341 section 2.9;test:pins_cls",
+        );
+        assert!(wc_err(b, false).contains("only a class A"));
+    }
+
+    #[test]
+    fn rule_wc_general_a_move_starts_from_none_once_with_a_commit_and_a_test() {
+        let w = wc(
+            "CLS",
+            WaveCKind::NewEvidence,
+            Dest::Class("C (structural: pins_cls)"),
+            "test:pins_cls",
+        );
+        let files = wc_files(WC_GUARD);
+        let env = wc_env(&files);
+        let e = wave_c_table_holds(&[w, w], &wc_table(), &env, false).unwrap_err();
+        assert!(e.contains("twice"), "{e}");
+        let mut unknown = w;
+        unknown.id = "NOPE";
+        assert!(wc_err(unknown, false).contains("not an ID"));
+        let mut live = w;
+        live.id = "PARENT";
+        assert!(wc_err(live, false).contains("not `none`"));
+        let mut bad_hash = w;
+        bad_hash.commit = "xyz";
+        assert!(wc_err(bad_hash, false).contains("commit hash"));
+        let mut no_test = w;
+        no_test.evidence = "commit:abcdef0";
+        assert!(wc_err(no_test, false).contains("names the test"));
+        let mut pending_ev = w;
+        pending_ev.evidence = "pending";
+        assert!(wc_err(pending_ev, false).contains("not `pending`"));
+        let mut no_value = w;
+        no_value.value = "";
+        assert!(wc_err(no_value, false).contains("has a value"));
+        let mut parent = w;
+        parent.parent = "PARENT";
+        assert!(wc_err(parent, false).contains("no parent"));
+        let mut bad_test = w;
+        bad_test.evidence = "test:no_such_test";
+        assert!(wc_err(bad_test, false).contains("no_such_test"));
+        // The effective table: the entry takes its destination, a new row is no ID of it, and only
+        // a move of an ID reduces `none`.
+        let mut new_row = w;
+        new_row.id = "NEWC";
+        new_row.kind = WaveCKind::NewRow;
+        let eff = effective_migrations_wave_c(&wc_table(), &[w, new_row]);
+        assert_eq!(eff.len(), wc_table().len());
+        assert_eq!(
+            dest_of(&eff, "CLS"),
+            Some(Dest::Class("C (structural: pins_cls)"))
+        );
+        assert_eq!(dest_of(&eff, "NEWC"), None);
+        assert_eq!(wave_c_left_none(&[w, new_row]), 1);
+        assert_eq!(wave_c_left_none(&[new_row]), 0);
+        let del = wc(
+            "CLS",
+            WaveCKind::StructuralDelete {
+                mechanism_test: "mechanism",
+            },
+            Dest::Delete,
+            "test:mechanism",
+        );
+        let eff = effective_migrations_wave_c(&wc_table(), &[del]);
+        assert_eq!(dest_of(&eff, "CLS"), Some(Dest::Delete));
+        assert_eq!(eff[0].value, "6", "the literal that must be gone");
+    }
+
+    #[test]
+    fn rule_wc_new_rows_are_born_with_a_class_and_are_no_renamed_frozen_row() {
+        let files = wc_files(WC_GUARD);
+        let env = wc_env(&files);
+        let mut row = wc(
+            "NEWC",
+            WaveCKind::NewRow,
+            Dest::Class("C (structural: pins_newc)"),
+            "test:pins_newc",
+        );
+        row.value = "1";
+        let frozen = [("OLD", "5")];
+        assert_eq!(
+            check_wave_c_new_rows(&[row], &wc_table(), &frozen, &env),
+            Ok(())
+        );
+        let new_d = WaveC {
+            id: "NEWD",
+            value: "4",
+            dest: Dest::Class("D (fit)"),
+            evidence: "anchor:P5-PARAMS.md#wc-grp;aux:AUX_MANIFEST_SHA256;test:pins_newc",
+            ..row
+        };
+        assert_eq!(
+            check_wave_c_new_rows(&[new_d], &wc_table(), &frozen, &env),
+            Ok(())
+        );
+        let bad = |w: WaveC| check_wave_c_new_rows(&[w], &wc_table(), &frozen, &env).unwrap_err();
+        // `none` is no class of a new row, in the table or in the row; E is refused (W-C1).
+        let mut n = row;
+        n.id = "NEWN";
+        n.dest = Dest::Class("none");
+        assert!(bad(n).contains("not none"));
+        let mut e = row;
+        e.id = "NEWE";
+        e.dest = Dest::Class("E (pending hand test)");
+        assert!(bad(e).contains("W-C1"));
+        // The row says another class than the table.
+        let mut other = row;
+        other.id = "NEWD";
+        other.value = "4";
+        assert!(bad(other).contains("class cell"));
+        // A frozen name, its normalised spelling, a name of the table, or a renamed inline row.
+        for id in ["OLD", "Old", "O_L_D", "CLS", "Cls"] {
+            let mut w = row;
+            w.id = id;
+            let e = bad(w);
+            assert!(
+                e.contains("frozen") || e.contains("not a new row"),
+                "{id}: {e}"
+            );
+        }
+        let old_inline = [class(
+            "old lag",
+            "C (structural: pins_newc)",
+            "2 frames back",
+            "test:pins_newc",
+        )
+        .at("a.rs:`pick`")];
+        let renamed = WaveC {
+            id: "renamed lag",
+            value: "2 frames back",
+            ..row
+        };
+        let e = check_wave_c_new_rows(&[renamed], &old_inline, &[], &env).unwrap_err();
+        assert!(e.contains("under a new name"), "{e}");
+        // No row in PARAMS.md, a missing test, a bad hash, a parent.
+        let mut absent = row;
+        absent.id = "ABSENT";
+        assert!(bad(absent).contains("not a row"));
+        let mut no_test = row;
+        no_test.evidence = "commit:abcdef0";
+        assert!(bad(no_test).contains("names the test"));
+        let mut bad_hash = row;
+        bad_hash.commit = "zz";
+        assert!(bad(bad_hash).contains("commit hash"));
+        let mut parent = row;
+        parent.parent = "CLS";
+        assert!(bad(parent).contains("no parent"));
+        let mut delete = row;
+        delete.dest = Dest::Delete;
+        assert!(bad(delete).contains("no class"));
+    }
+
+    #[test]
+    fn rule_wc_the_none_ratchet_is_an_equation_and_no_one_part_moves_alone() {
+        assert_eq!(none_ratchet_holds("CA", 71, 71, 71, 0), Ok(()));
+        assert_eq!(none_ratchet_holds("CA", 70, 70, 71, 1), Ok(()));
+        // The ceiling alone is lowered, or PARAMS.md alone loses a row.
+        assert!(none_ratchet_holds("CA", 71, 70, 71, 0).is_err());
+        assert!(none_ratchet_holds("CA", 70, 71, 71, 0).is_err());
+        // A Wave C row alone is added, or the ceiling and PARAMS.md move without a row.
+        assert!(none_ratchet_holds("CA", 71, 71, 71, 1).is_err());
+        assert!(none_ratchet_holds("CA", 70, 70, 71, 0).is_err());
+        // `<=` would have passed these: a ceiling above the rows left, and rows added back.
+        assert!(none_ratchet_holds("CA", 70, 71, 71, 0).is_err());
+        assert!(none_ratchet_holds("CA", 72, 71, 71, 0).is_err());
+        // More rows resolved than the start has is no number.
+        assert!(none_ratchet_holds("CA", 0, 0, 1, 2).is_err());
     }
 }

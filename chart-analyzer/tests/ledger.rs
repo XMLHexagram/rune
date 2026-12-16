@@ -21,11 +21,13 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, WaveB, WaveKind, audit_holds, class, compat_v1_file_rows,
-    covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold, effective_migrations,
+    Dest, Disk, Env, Migration, WaveA, WaveB, WaveC, WaveKind, audit_holds, check_wave_c_new_rows,
+    class, compat_v1_file_rows, covers_every_frozen_id_once, delete, deletes, dest_of,
+    destinations_hold, effective_migrations, effective_migrations_wave_c,
     effective_migrations_waves, evidence_and_labels_hold, inline_cell_holds, inline_rows,
-    is_class_for, is_inline, keep_none, mirrors_hold, relocate, table_rows, wave_a_left_none,
-    wave_a_none_values, wave_a_table_holds, wave_b_table_holds, waves_left_none,
+    is_class_for, is_inline, keep_none, mirrors_hold, none_ratchet_holds, relocate, table_rows,
+    wave_a_left_none, wave_a_none_values, wave_a_table_holds, wave_b_table_holds, wave_c_left_none,
+    wave_c_table_holds, waves_left_none,
 };
 
 /// The files whose constants the ledger covers.
@@ -1360,10 +1362,33 @@ const WAVE_B: [WaveB; 1] = [WaveB {
     commit: "05b108e31",
 }];
 
-/// The P5 table with the Wave A and Wave B moves laid over it: what the code and `PARAMS.md` are
-/// held to.
-fn effective() -> Vec<Migration> {
+/// The moves of Wave C (TASK-4.39), the rest of `none`: new evidence, structural deletes, mirrors
+/// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
+/// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
+/// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
+const WAVE_C: [WaveC; 0] = [];
+
+/// Rows of class `none` in `PARAMS.md` when Wave C starts (C0), 122 less the Phase 5 moves and
+/// the Wave A moves.
+const NONE_START_CA: usize = 71;
+
+/// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
+/// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
+/// together or the test fails. It only goes down.
+const NONE_CEILING_CA: usize = 71;
+
+/// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
+const WAVE_C_FINAL: bool = false;
+
+/// The P5 table with the Wave A and Wave B moves laid over it: where the Wave C moves start from.
+fn effective_before_wave_c() -> Vec<Migration> {
     effective_migrations_waves(&P5_MIGRATION, &WAVE_A, &WAVE_B)
+}
+
+/// The P5 table with the Wave A, Wave B and Wave C moves laid over it: what the code and
+/// `PARAMS.md` are held to.
+fn effective() -> Vec<Migration> {
+    effective_migrations_wave_c(&effective_before_wave_c(), &WAVE_C)
 }
 
 /// The P5 table with the Wave A moves only: where the Wave B moves start from.
@@ -1426,6 +1451,14 @@ fn wave_a_moves_are_declared_and_evidenced() {
 fn wave_b_moves_are_declared_and_evidenced() {
     let disk = Disk::here();
     wave_b_table_holds(&WAVE_B, &effective_after_wave_a(), &env(&disk)).unwrap();
+}
+
+#[test]
+fn wave_c_moves_are_declared_and_evidenced() {
+    let disk = Disk::here();
+    let before = effective_before_wave_c();
+    wave_c_table_holds(&WAVE_C, &before, &env(&disk), WAVE_C_FINAL).unwrap();
+    check_wave_c_new_rows(&WAVE_C, &before, &FROZEN_NONE, &env(&disk)).unwrap();
 }
 
 #[test]
@@ -1623,10 +1656,11 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         .filter(|m| !matches!(m.dest, Dest::KeepNone(_)))
         .count();
     assert!(moved >= deletes(&P5_MIGRATION));
-    let left = wave_a_left_none(&WAVE_A);
+    let left_a = wave_a_left_none(&WAVE_A);
     // Wave B moves `C` rows to `D`: it adds nothing to the rows that leave `none`.
     assert_eq!(waves_left_none(&[], &WAVE_B, &P5_MIGRATION), 0);
-    assert_eq!(waves_left_none(&WAVE_A, &WAVE_B, &P5_MIGRATION), left);
+    assert_eq!(waves_left_none(&WAVE_A, &WAVE_B, &P5_MIGRATION), left_a);
+    let left = left_a + wave_c_left_none(&WAVE_C);
     assert_eq!(candidate.len(), 122 - moved - left);
     assert!(
         !candidate.iter().any(|(n, _)| n == "MIN_SECONDS"),
@@ -1641,6 +1675,25 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         md.contains(&format!("none {}**", 122 - moved - left)),
         "the counts line of PARAMS.md says none {}",
         122 - moved - left
+    );
+}
+
+#[test]
+fn the_none_rows_are_the_ceiling_and_the_ceiling_is_the_start_less_wave_c() {
+    // An equation, not `<=`: the number here, the rows of `PARAMS.md` and the Wave C table move in
+    // one commit or the test fails (`none_ratchet_holds` has the synthetic cases).
+    let md = read("PARAMS.md");
+    none_ratchet_holds(
+        "chart-analyzer",
+        none_rows(&md).len(),
+        NONE_CEILING_CA,
+        NONE_START_CA,
+        wave_c_left_none(&WAVE_C),
+    )
+    .unwrap();
+    assert!(
+        md.contains(&format!("none {NONE_CEILING_CA}**")),
+        "the counts line of PARAMS.md says none {NONE_CEILING_CA}"
     );
 }
 

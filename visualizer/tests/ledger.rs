@@ -25,10 +25,11 @@ use std::path::Path;
 #[path = "../../chart-analyzer/tests/p5_ledger/mod.rs"]
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, WaveKind, audit_holds, cited_lines, class,
-    covers_every_frozen_id_once, delete, dest_of, destinations_hold, effective_migrations,
-    evidence_and_labels_hold, inline_cell_holds, is_class_for, is_inline, keep_none, literals,
-    mirrors_hold, table_rows, wave_a_none_values, wave_a_table_holds,
+    Dest, Disk, Env, Migration, WaveA, WaveC, WaveCKind, WaveKind, audit_holds,
+    check_wave_c_new_rows, cited_lines, class, covers_every_frozen_id_once, delete, dest_of,
+    destinations_hold, effective_migrations, effective_migrations_wave_c, evidence_and_labels_hold,
+    inline_cell_holds, is_class_for, is_inline, keep_none, literals, mirrors_hold,
+    none_ratchet_holds, table_rows, wave_a_none_values, wave_a_table_holds, wave_c_table_holds,
 };
 
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
@@ -1205,9 +1206,131 @@ const WAVE_A: [WaveA; 2] = [
     },
 ];
 
-/// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
-fn effective() -> Vec<Migration> {
+/// The moves of Wave C (TASK-4.39), the rest of `none`: new evidence, structural deletes, mirrors
+/// and new rows, each with its test and commit (rules W-C1 to W-C5 of
+/// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
+/// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
+const WAVE_C: [WaveC; 0] = [];
+
+/// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
+/// starts (C0).
+const NONE_START_VZ: usize = 35;
+const NONE_START_VZ_OUT: usize = 13;
+
+/// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
+/// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
+/// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
+const NONE_CEILING_VZ: usize = 35;
+const NONE_CEILING_VZ_OUT: usize = 13;
+
+/// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
+const WAVE_C_FINAL: bool = false;
+
+/// The P5 table with the Wave A moves laid over it: where the Wave C moves start from.
+fn effective_before_wave_c() -> Vec<Migration> {
     effective_migrations(&P5_MIGRATION, &WAVE_A)
+}
+
+/// The P5 table with the Wave A and Wave C moves laid over it: what the code and `PARAMS.md` are
+/// held to.
+fn effective() -> Vec<Migration> {
+    effective_migrations_wave_c(&effective_before_wave_c(), &WAVE_C)
+}
+
+/// The 13 rows of the "Out of scope" table of `PARAMS.md` (the live tracker, `rhythm.rs`) when
+/// Wave C starts. A row that Wave C deletes is no longer in the table, so the scope of a Wave C
+/// entry is read from this list.
+const OUT_OF_SCOPE_IDS: [&str; 13] = [
+    "HOPS_PER_SECOND",
+    "WINDOW_SECONDS",
+    "FLUX_LAG",
+    "rhythm.rs::BANDS",
+    "COMPRESSION",
+    "FLUX_FLOOR",
+    "FLUX_AVERAGE_SECONDS",
+    "ONSET_DECAY_SECONDS",
+    "PEAK_DECAY_SECONDS",
+    "MIN_PEAK",
+    "ENERGY_SHORT_SECONDS",
+    "ENERGY_LONG_SECONDS",
+    "SILENT_POWER",
+];
+
+/// How many Wave C rows leave `none` in scope and out of scope (a new row leaves none).
+fn wave_c_left_by_scope() -> (usize, usize) {
+    let movers: Vec<&WaveC> = WAVE_C
+        .iter()
+        .filter(|w| w.kind != WaveCKind::NewRow)
+        .collect();
+    let outside = movers
+        .iter()
+        .filter(|w| OUT_OF_SCOPE_IDS.contains(&w.id))
+        .count();
+    (movers.len() - outside, outside)
+}
+
+#[test]
+fn wave_c_moves_are_declared_and_evidenced() {
+    let disk = Disk::here();
+    let before = effective_before_wave_c();
+    wave_c_table_holds(&WAVE_C, &before, &env(&disk), WAVE_C_FINAL).unwrap();
+    let frozen: Vec<(&str, &str)> = FROZEN_NONE
+        .iter()
+        .copied()
+        .chain(
+            FROZEN_NONE_INLINE
+                .iter()
+                .copied()
+                .zip(FROZEN_NONE_INLINE_VALUES.iter().copied()),
+        )
+        .collect();
+    check_wave_c_new_rows(&WAVE_C, &before, &frozen, &env(&disk)).unwrap();
+}
+
+#[test]
+fn the_none_rows_are_the_ceilings_and_each_ceiling_is_its_start_less_wave_c() {
+    // Two equations, not `<=`: the numbers here, the rows of `PARAMS.md` and the Wave C table move
+    // in one commit or the test fails (`none_ratchet_holds` has the synthetic cases).
+    let md = read("PARAMS.md");
+    let (inside, outside) = class_counts(&md);
+    let (left_in, left_out) = wave_c_left_by_scope();
+    none_ratchet_holds(
+        "visualizer",
+        inside[5],
+        NONE_CEILING_VZ,
+        NONE_START_VZ,
+        left_in,
+    )
+    .unwrap();
+    none_ratchet_holds(
+        "visualizer (out of scope)",
+        outside[5],
+        NONE_CEILING_VZ_OUT,
+        NONE_START_VZ_OUT,
+        left_out,
+    )
+    .unwrap();
+    // The 13 rows of the live tracker are the ones that are out of scope now.
+    let out_rows: Vec<String> = md
+        .lines()
+        .skip_while(|l| !l.starts_with("## Out of scope"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("## "))
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            l.split('|')
+                .nth(1)
+                .unwrap_or("")
+                .trim()
+                .trim_matches('`')
+                .to_string()
+        })
+        .collect();
+    assert!(
+        out_rows
+            .iter()
+            .all(|r| OUT_OF_SCOPE_IDS.contains(&r.as_str()))
+    );
 }
 
 #[test]
