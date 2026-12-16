@@ -1217,7 +1217,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 10] = [
+const WAVE_C: [WaveC; 11] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1328,6 +1328,18 @@ const WAVE_C: [WaveC; 10] = [
         commit: "960119f3c",
     },
     WaveC {
+        // C1b-2 (pre-registered, `P5-PARAMS.md#wc-c1b-2`): the frame's wall time has two readers.
+        id: "MAX_WALL_DT",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the slowest fade of the signals times ln 510, a fall under half a step of an 8-bit display)",
+        ),
+        value: "9.35",
+        parent: "",
+        evidence: "test:max_wall_dt_is_the_slowest_fade_to_half_a_display_step;anchor:P5-PARAMS.md#wc-c1b-2",
+        commit: "ab47715e8",
+    },
+    WaveC {
         // The live `feel` band, a row that was missed before Wave C: the literal at
         // `scene/audio.rs:150` is the analyzer's `Params::feel_band`. It becomes a defined mirror at
         // C1e; until then the test holds the two literals equal, and W-C3 holds the analyzer's row not
@@ -1350,7 +1362,7 @@ const NONE_START_VZ_OUT: usize = 13;
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 29;
+const NONE_CEILING_VZ: usize = 28;
 const NONE_CEILING_VZ_OUT: usize = 13;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.

@@ -14,8 +14,6 @@ use crate::rhythm::Rhythm;
 
 use super::signals::{HitCounter, HitInput, SignalInput, Signals};
 
-/// The longest wall time (seconds) one frame fades `hit` by, so a long pause empties it.
-const MAX_WALL_DT: f64 = 1.0;
 /// A 4-byte field of a uniform.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Word {
@@ -263,7 +261,8 @@ pub struct EventCounter {
 }
 
 /// The wall seconds between frames, which `hit` and the music's signals move on by (see
-/// [`music`]): a paused song still fades them.
+/// [`music`]): a paused song still fades them. Not cut: the signals take at most [`MAX_WALL_DT`]
+/// of a frame for their fades and all of it for what counts time.
 #[derive(Debug, Default)]
 pub struct WallClock {
     /// When the last frame was.
@@ -271,7 +270,7 @@ pub struct WallClock {
 }
 
 impl WallClock {
-    /// Wall seconds from the last call to `now` (0 on the first), at most [`MAX_WALL_DT`]. `now`
+    /// Wall seconds from the last call to `now` (0 on the first). `now`
     /// is the frame's wall time (see `FrameInput::wall`), once per frame: asking again would give
     /// the time since this very call.
     pub fn tick(&mut self, now: Instant) -> f64 {
@@ -279,7 +278,7 @@ impl WallClock {
             now.saturating_duration_since(before).as_secs_f64()
         });
         self.last = Some(now);
-        dt.min(MAX_WALL_DT)
+        dt
     }
 }
 
@@ -438,6 +437,7 @@ pub fn music(
 mod tests {
     use std::time::Duration;
 
+    use super::super::signals::{MAX_WALL_DT, decays};
     use super::*;
     use crate::chart::trusted_rhythm;
 
@@ -832,8 +832,9 @@ mod tests {
         assert!((dt - 0.016).abs() < 1e-9, "{dt}");
         let after_pause = clock.tick(start + Duration::from_secs(3600));
         assert_eq!(
-            after_pause, MAX_WALL_DT,
-            "a long pause counts as at most the cap"
+            after_pause.round(),
+            3600.0,
+            "a long pause is not cut: the signals cap it"
         );
         assert_eq!(
             clock.tick(start),
@@ -1206,24 +1207,82 @@ mod tests {
         assert_eq!((m.beats, m.hits), (1, 1));
     }
 
-    /// `MAX_WALL_DT` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: a frame takes at most a
-    /// few hundredths of a second, and a stalled one (a window dragged, a laptop waking) under a
-    /// second; a pause of a minute is not a frame time. 1 s lies strictly between. Both ends,
-    /// through `WallClock::tick`: a frame 0.999 s after the last counts as it was and one 1.001 s
-    /// after counts 1 s.
+    /// `MAX_WALL_DT` is the wall time after which every fade of the signals is over: the slowest
+    /// time constant of `decays` times `ln 510` (a fall under half a step of an 8-bit display).
+    /// `WallClock::tick` does not cut a frame; `Signals::tick` takes `MAX_WALL_DT` of it for the
+    /// fades and all of it for the timers; and there are only these two readers of a frame's wall
+    /// time in `signals.rs` (the enumeration of the users of `dt`).
     #[test]
-    fn max_wall_dt_guard_bounds() {
-        assert_eq!(MAX_WALL_DT, 1.0);
+    fn max_wall_dt_is_the_slowest_fade_to_half_a_display_step() {
+        let slowest = decays().iter().copied().fold(0.0, f64::max);
+        assert!(
+            (MAX_WALL_DT - slowest * 510f64.ln()).abs() < 0.01,
+            "{MAX_WALL_DT}"
+        );
+        assert!((-MAX_WALL_DT / slowest).exp() <= 1.0 / 510.0 * 1.002);
+        // Every time constant of the file is in the list.
+        let source = include_str!("signals.rs");
+        let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let mut constants = 0;
+        for line in source.lines() {
+            let Some(rest) = line
+                .strip_prefix("const ")
+                .or_else(|| line.strip_prefix("pub const "))
+            else {
+                continue;
+            };
+            let name = rest.split(':').next().unwrap();
+            let fade = [
+                "_DECAY",
+                "_SMOOTH",
+                "GLIDE",
+                "ATTACK",
+                "RELEASE",
+                "NOTE_SLOW",
+                "CLOCK_STEP",
+            ]
+            .iter()
+            .any(|part| name.contains(part));
+            if fade && !name.contains("TIME") {
+                constants += 1;
+                assert!(
+                    source.contains(&format!("    {name},")),
+                    "{name} is a time constant and is not in decays()"
+                );
+            }
+        }
+        assert_eq!(constants, decays().len());
+        // The two classes of user of the frame's wall time.
+        assert_eq!(
+            source.matches("input.wall_dt").count(),
+            2,
+            "HitCounter and Signals read it"
+        );
+        assert!(source.contains("let dt = elapsed.min(MAX_WALL_DT);"));
+        // The clock does not cut a frame.
         let start = Instant::now();
-        let step = |wait: f64| {
-            let mut clock = WallClock::default();
-            clock.tick(start);
-            clock.tick(start + Duration::from_secs_f64(wait))
+        let mut clock = WallClock::default();
+        clock.tick(start);
+        assert_eq!(clock.tick(start + Duration::from_secs(3600)), 3600.0);
+        // A frame of half a minute: the timers count all of it, a fade is over.
+        let mut signals = Signals::default();
+        let rhythm = Rhythm::default();
+        let input = |wall_dt| SignalInput {
+            trusted: false,
+            chart: None,
+            rhythm: &rhythm,
+            song_time: 0.0,
+            wall_dt,
         };
-        assert!((step(0.016) - 0.016).abs() < 1e-9);
-        assert!((step(0.999) - 0.999).abs() < 1e-9, "MAX_WALL_DT 0.999");
-        assert_eq!(step(1.001), MAX_WALL_DT, "MAX_WALL_DT 1.001");
-        assert_eq!(step(3600.0), MAX_WALL_DT);
+        let loud = MusicValues {
+            loudness: 1.0,
+            ..Default::default()
+        };
+        let mut m = loud;
+        signals.tick(&input(0.0), &mut m);
+        let mut m = loud;
+        signals.tick(&input(30.0), &mut m);
+        assert!(m.drive > 0.99, "{}", m.drive);
     }
 
     /// What an `EventCounter` at 220 bpm does with a shown-time series: the frames on which it
@@ -1298,7 +1357,7 @@ mod tests {
     }
 
     /// `MAX_JUMP` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: a counter moves on by at most
-    /// one or two crossings a frame at 4x speed, and a slow frame of `MAX_WALL_DT` at 220 bpm
+    /// one or two crossings a frame at 4x speed, and a slow frame of 1 s at 220 bpm
     /// moves a beat counter by under 4; a seek moves it by tens. 8 lies strictly between. Both
     /// ends, through `EventCounter::tick`: a jump of 8 counts 8 and a jump of 9 counts nothing; a
     /// jump back counts nothing.

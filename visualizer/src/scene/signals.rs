@@ -30,6 +30,32 @@ pub const LIVE_HIT_MIN: f64 = 0.5;
 /// A song time that moves by more than this between frames (seconds) is a seek or a stall, not
 /// a frame: no hit comes of it.
 pub const HIT_MAX_FRAME: f64 = 2.0;
+/// The time constants (seconds) the music's signals fade or follow by with the wall clock: the
+/// slowest of them says how long a frame can be before more of it shows nothing more (see
+/// [`MAX_WALL_DT`]). A test holds this list to every such constant of the file.
+#[allow(dead_code)]
+pub fn decays() -> [f64; 13] {
+    [
+        HIT_DECAY,
+        TEMPO_GLIDE,
+        LOCK_SMOOTH,
+        DRIVE_SMOOTH_CHART,
+        DRIVE_SMOOTH_LIVE,
+        INTENSITY_SMOOTH,
+        CUE_DECAY,
+        NOTE_SLOW,
+        NOTE_DECAY,
+        BAND_ATTACK,
+        BAND_RELEASE,
+        IMPACT_DECAY,
+        CLOCK_STEP,
+    ]
+}
+/// The wall time (seconds) after which every fade of the music's signals is over: the slowest
+/// time constant of [`decays`] times `ln 510`, at which it has fallen under half a step of an
+/// 8-bit display (1/510), so more time shows nothing. A frame longer than this is the app away:
+/// the fades take this much of it, the timers and phases all of it.
+pub const MAX_WALL_DT: f64 = 9.35;
 /// The streams of the chart, as indices into [`ChartState::latest`], that make hits when there
 /// is no beat: the lead (or this one when nothing leads) and the phrase starts.
 const FALLBACK_STREAM: usize = 3;
@@ -104,7 +130,7 @@ impl HitCounter {
             self.last_beat_hit = f64::NEG_INFINITY;
             self.last_hit_drumless = false;
         }
-        self.envelope *= (-input.wall_dt / HIT_DECAY).exp();
+        self.envelope *= (-input.wall_dt.min(MAX_WALL_DT) / HIT_DECAY).exp();
 
         // The beats of this frame are hits where the beat is trusted and the song has drums here.
         let beat_hits = input.trusted
@@ -446,7 +472,15 @@ impl Default for TempoGlide {
 impl TempoGlide {
     /// Moves on by a frame of `dt` seconds towards `target`: told as it comes while `trusted`,
     /// unless a glide is on; followed with a time constant of [`TEMPO_GLIDE`] otherwise.
-    fn follow(&mut self, target: f64, source: (bool, bool), trusted: bool, first: bool, dt: f64) {
+    fn follow(
+        &mut self,
+        target: f64,
+        source: (bool, bool),
+        trusted: bool,
+        first: bool,
+        dt: f64,
+        elapsed: f64,
+    ) {
         if first {
             (self.value, self.glide) = (target, 0.0);
         } else {
@@ -456,7 +490,7 @@ impl TempoGlide {
             }
             if self.glide > 0.0 {
                 self.value = approach(self.value, target, dt, TEMPO_GLIDE);
-                self.glide -= dt;
+                self.glide -= elapsed;
                 if self.glide <= 0.0 || (target - self.value).abs() <= TEMPO_JND * target.abs() {
                     (self.value, self.glide) = (target, 0.0);
                 }
@@ -578,8 +612,12 @@ impl Signals {
         };
         self.time = Some(input.song_time);
         self.chart = has_chart;
-        let dt = input.wall_dt.max(0.0);
-        self.now += dt;
+        // Two clocks of the wall time: the fades take at most [`MAX_WALL_DT`] of a frame (past it
+        // they are over), and what counts time (the cooldowns, the glide, the beats since the last
+        // beat, the phases of `clock` and `flow`) takes all of it.
+        let elapsed = input.wall_dt.max(0.0);
+        let dt = elapsed.min(MAX_WALL_DT);
+        self.now += elapsed;
         if !steady {
             self.last_chart_note = f64::NEG_INFINITY;
         }
@@ -598,16 +636,16 @@ impl Signals {
             }
             _ => METER_DEFAULT,
         };
-        self.follow_tempo(input, m, first, dt);
+        self.follow_tempo(input, m, first, dt, elapsed);
         // A seek or the chart arriving or leaving changes what the beat counts from.
-        self.run_clock(input, meter, m.hits, !steady, dt);
-        self.follow_lock(input, m, dt);
+        self.run_clock(input, meter, m.hits, !steady, elapsed);
+        self.follow_lock(input, m, dt, elapsed);
         self.follow_energy(input, m, meter, first, dt);
         let cues = self.cues(input, m, steady, dt);
         let notes = self.notes(input, m, steady, dt);
         self.follow_bands(m, dt);
         let impacts = self.impacts(input, m, steady, dt);
-        self.follow_flow(dt);
+        self.follow_flow(elapsed);
         self.follow_dynamics(input, first, dt);
         self.section_energy = f64::from(m.section_energy);
 
@@ -658,7 +696,14 @@ impl Signals {
     /// and glides to a new target when its source switches or the target steps (see
     /// [`TempoGlide`]), so neither jumps when the beat is lost; with no octave the two have the
     /// same input and are one.
-    fn follow_tempo(&mut self, input: &SignalInput, m: &MusicValues, first: bool, dt: f64) {
+    fn follow_tempo(
+        &mut self,
+        input: &SignalInput,
+        m: &MusicValues,
+        first: bool,
+        dt: f64,
+        elapsed: f64,
+    ) {
         let source = (input.trusted, input.chart.is_some());
         let (beat, speed) = if input.trusted {
             let octave = input.chart.map_or(0, |chart| chart.motion_octave);
@@ -669,8 +714,9 @@ impl Signals {
             (feel, feel)
         };
         self.beat_tempo
-            .follow(beat, source, input.trusted, first, dt);
-        self.tempo.follow(speed, source, input.trusted, first, dt);
+            .follow(beat, source, input.trusted, first, dt, elapsed);
+        self.tempo
+            .follow(speed, source, input.trusted, first, dt, elapsed);
     }
 
     /// `clock`: with a beat to trust it runs at the beat's tempo with the beat's phase, and when it
@@ -727,11 +773,11 @@ impl Signals {
     }
 
     /// `locked`: the beat is trusted and was heard within the last [`LOCK_BEATS`] beats.
-    fn follow_lock(&mut self, input: &SignalInput, m: &MusicValues, dt: f64) {
+    fn follow_lock(&mut self, input: &SignalInput, m: &MusicValues, dt: f64, elapsed: f64) {
         if m.beats > 0 {
             self.since_beat = 0.0;
         } else {
-            self.since_beat += dt;
+            self.since_beat += elapsed;
         }
         let raw =
             input.trusted && m.bpm > 0.0 && self.since_beat < LOCK_BEATS * 60.0 / f64::from(m.bpm);
@@ -2584,18 +2630,18 @@ mod tests {
         assert_eq!(TEMPO_JND, 0.04);
         for base in [60.0, 120.0, 240.0] {
             let mut glide = TempoGlide::default();
-            glide.follow(base, (true, true), true, true, 0.05);
-            glide.follow(base * 1.03, (true, true), true, false, 0.05);
+            glide.follow(base, (true, true), true, true, 0.05, 0.05);
+            glide.follow(base * 1.03, (true, true), true, false, 0.05, 0.05);
             assert_eq!(glide.glide, 0.0, "{base}");
             assert_eq!(glide.value, base * 1.03, "{base}");
-            glide.follow(base * 1.03 * 1.05, (true, true), true, false, 0.05);
+            glide.follow(base * 1.03 * 1.05, (true, true), true, false, 0.05, 0.05);
             assert!(
                 glide.glide > 0.0 && glide.value < base * 1.03 * 1.05,
                 "{base}"
             );
             // Within a share of the target it is over.
             for _ in 0..200 {
-                glide.follow(base * 1.03 * 1.05, (true, true), true, false, 0.05);
+                glide.follow(base * 1.03 * 1.05, (true, true), true, false, 0.05, 0.05);
             }
             assert_eq!(
                 (glide.glide, glide.value),
