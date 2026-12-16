@@ -1219,7 +1219,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 21] = [
+const WAVE_C: [WaveC; 27] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1472,6 +1472,73 @@ const WAVE_C: [WaveC; 21] = [
         evidence: "anchor:P5-SOURCES.md#bin_lu;test:the_live_loudness_reads_a_tone_in_the_blocks_and_bins_of_ebur128;anchor:P5-PARAMS.md#wc-c1c",
         commit: "c0ae77750",
     },
+    // C1e (live path of the same source as the chart, `P5-PARAMS.md#wc-c1e`).
+    WaveC {
+        id: "FFT_SIZE",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "the_window_is_the_power_of_two_nearest_the_frame_at_every_rate",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:the_window_is_the_power_of_two_nearest_the_frame_at_every_rate;anchor:P5-PARAMS.md#wc-c1e",
+        commit: "692a43a1b",
+    },
+    WaveC {
+        id: "WINDOW_SECONDS",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the power of two nearest to 2048 samples at 44.1 kHz; 2229 and 2250 samples at 48 kHz cost 2 to 5 times the p99 of a frame)",
+        ),
+        value: "2048.0 / 44_100.0",
+        parent: "",
+        evidence: "test:the_window_is_the_power_of_two_nearest_the_frame_at_every_rate;anchor:P5-PARAMS.md#wc-c1e",
+        commit: "692a43a1b",
+    },
+    WaveC {
+        id: "HOPS_PER_SECOND",
+        kind: WaveCKind::Mirror {
+            target: "chart_analyzer::front::FPS",
+        },
+        dest: Dest::Class("C (mirror: chart_analyzer::front::FPS)"),
+        value: "chart_analyzer::front::FPS",
+        parent: "",
+        evidence: "test:the_live_constants_mirror_the_analyzer_s;anchor:P5-PARAMS.md#wc-c1e",
+        commit: "692a43a1b",
+    },
+    WaveC {
+        id: "FEEL_RATE",
+        kind: WaveCKind::Mirror {
+            target: "chart_analyzer::front::FPS",
+        },
+        dest: Dest::Class("C (mirror: chart_analyzer::front::FPS)"),
+        value: "chart_analyzer::front::FPS as f32",
+        parent: "",
+        evidence: "test:the_feel_rate_mirrors_the_analyzer_and_the_fft_follows_the_rate;anchor:P5-PARAMS.md#wc-c1e",
+        commit: "692a43a1b",
+    },
+    WaveC {
+        id: "FLUX_LAG",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the analyzer's raw_low lag, the same number of hops now that the hops are at the analyzer's frame rate)",
+        ),
+        value: "2",
+        parent: "",
+        evidence: "test:the_live_constants_mirror_the_analyzer_s;anchor:P5-PARAMS.md#wc-c1e",
+        commit: "692a43a1b",
+    },
+    WaveC {
+        id: "COMPRESSION",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the analyzer's Params::compression, pinned equal by a test)",
+        ),
+        value: "1_000.0",
+        parent: "",
+        evidence: "test:the_live_constants_mirror_the_analyzer_s;anchor:P5-PARAMS.md#wc-c1e",
+        commit: "692a43a1b",
+    },
 ];
 
 /// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
@@ -1482,8 +1549,8 @@ const NONE_START_VZ_OUT: usize = 13;
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 26;
-const NONE_CEILING_VZ_OUT: usize = 10;
+const NONE_CEILING_VZ: usize = 24;
+const NONE_CEILING_VZ_OUT: usize = 6;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

@@ -54,15 +54,17 @@ pub struct Rhythm {
     pub audible: f64,
 }
 
-/// Onset strengths per second.
-const HOPS_PER_SECOND: f64 = 100.0;
-/// The window of the spectrum, in seconds (rounded up to a power of two in samples).
-const WINDOW_SECONDS: f64 = 0.02;
-/// SuperFlux compares with the spectrum this many hops before.
+/// Onset strengths per second: the chart analyzer's frame rate (`chart_analyzer::front::FPS`), so that
+/// a lag, a time constant or a window counted in hops is the same length of time here and there.
+const HOPS_PER_SECOND: f64 = chart_analyzer::front::FPS;
+/// The window of the spectrum, in seconds: 2048 samples at 44.1 kHz, the 46.44 ms frame (`frame_len`
+/// gives the samples at any rate).
+const WINDOW_SECONDS: f64 = 2048.0 / 44_100.0;
+/// SuperFlux compares with the spectrum this many hops before: the analyzer's `raw_low` lag.
 const FLUX_LAG: usize = 2;
 /// Band edges in Hz.
 const BANDS: [(f64, f64); 3] = [(30.0, 160.0), (160.0, 4_000.0), (5_000.0, 16_000.0)];
-/// `ln(1 + COMPRESSION * amplitude)`.
+/// `ln(1 + COMPRESSION * amplitude)`: the analyzer's `compression`.
 const COMPRESSION: f32 = 1_000.0;
 /// Time constant of a band's running average flux, in seconds.
 const FLUX_AVERAGE_SECONDS: f64 = 3.0;
@@ -208,10 +210,26 @@ impl LiveLoudness {
     }
 }
 
+/// The samples of the spectrum's window at `sample_rate`: the power of two nearest (in the log) to
+/// `WINDOW_SECONDS` of them. 2048 at 44.1 kHz (the exact frame) and at 48 kHz, where the exact 2229
+/// and the 2250 above it cost 2 to 5 times the p99 of a frame in `rhythm_bench` (`P5-PARAMS.md#wc-c1e`)
+/// and 4096 is twice the frame.
+pub fn frame_len(sample_rate: u32) -> usize {
+    let exact = f64::from(sample_rate.max(8_000)) * WINDOW_SECONDS;
+    1usize << (exact.log2().round() as u32)
+}
+
 pub struct BeatTracker {
     sample_rate: u32,
+    /// Samples per hop, as a fraction (`sample_rate / HOPS_PER_SECOND`): the hops are cut where the
+    /// running sum of it crosses a sample.
+    hop_exact: f64,
+    /// The running sum of `hop_exact` up to the end of the hop being filled, and its rounding.
+    edge_exact: f64,
+    edge_samples: usize,
+    /// The samples of the hop being filled.
     hop: usize,
-    /// Hops per second (`sample_rate / hop`).
+    /// Hops per second (`HOPS_PER_SECOND`).
     rate: f64,
 
     // Spectrum
@@ -249,8 +267,10 @@ pub struct BeatTracker {
 impl BeatTracker {
     pub fn new(sample_rate: u32) -> Self {
         let sample_rate = sample_rate.max(8_000);
-        let hop = (f64::from(sample_rate) / HOPS_PER_SECOND).round() as usize;
-        let size = ((f64::from(sample_rate) * WINDOW_SECONDS) as usize).next_power_of_two();
+        let hop_exact = f64::from(sample_rate) / HOPS_PER_SECOND;
+        let edge_exact = hop_exact;
+        let edge_samples = edge_exact.round() as usize;
+        let size = frame_len(sample_rate);
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(size);
         let window = (0..size)
             .map(|i| {
@@ -265,10 +285,13 @@ impl BeatTracker {
             let hi = ((hi / bin_hz).round() as usize).clamp(lo + 1, nyquist_bin + 1);
             (lo, hi)
         });
-        let rate = f64::from(sample_rate) / hop as f64;
+        let rate = HOPS_PER_SECOND;
         Self {
             sample_rate,
-            hop,
+            hop_exact,
+            edge_exact,
+            edge_samples,
+            hop: edge_samples,
             rate,
             spectrum: fft.make_output_vec(),
             scratch: fft.make_scratch_vec(),
@@ -334,6 +357,10 @@ impl BeatTracker {
     fn step(&mut self) {
         let power = self.loud.hop(self.pending);
         self.pending = 0;
+        self.edge_exact += self.hop_exact;
+        let edge = self.edge_exact.round() as usize;
+        self.hop = (edge - self.edge_samples).max(1);
+        self.edge_samples = edge;
         self.hops += 1;
         // The exact discrete step of an exponential average of time constant tau over a hop of
         // `1 / rate` seconds: `1 - exp(-dt / tau)`.
@@ -492,7 +519,10 @@ mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::tests_support::*;
-    use super::{BIN_LU, BINS, BeatTracker, ENERGY_SHORT_SECONDS, LiveLoudness};
+    use super::{
+        BIN_LU, BINS, BeatTracker, COMPRESSION, ENERGY_SHORT_SECONDS, FLUX_LAG, HOPS_PER_SECOND,
+        LiveLoudness, WINDOW_SECONDS, frame_len,
+    };
     use chart_analyzer::loudness::{FLOOR_LUFS, lufs};
     use std::f64::consts::TAU;
 
@@ -738,5 +768,53 @@ mod tests {
             sudden > 0.05,
             "SILENT_POWER: the energy steps by {sudden} at once"
         );
+    }
+
+    /// `HOPS_PER_SECOND`, `FLUX_LAG` and `COMPRESSION` are the analyzer's (`C (mirror: ...)`): a lag, a
+    /// time constant or a window counted in hops is the same length of time on both paths.
+    #[test]
+    fn the_live_constants_mirror_the_analyzer_s() {
+        let p = chart_analyzer::Params::default();
+        assert_eq!(HOPS_PER_SECOND, chart_analyzer::front::FPS);
+        assert_eq!(FLUX_LAG, p.raw_low.lag);
+        assert_eq!(COMPRESSION, p.compression);
+    }
+
+    /// The window is a power of two and the nearest to `WINDOW_SECONDS`: exact at 44.1 kHz, 2048 at
+    /// 48 kHz (never the 4096 the old round-up gives for 46.44 ms), twice it at 96 kHz.
+    #[test]
+    fn the_window_is_the_power_of_two_nearest_the_frame_at_every_rate() {
+        assert_eq!(frame_len(44_100), 2048);
+        assert_eq!(frame_len(48_000), 2048);
+        assert_eq!(frame_len(96_000), 4096);
+        for rate in [
+            8_000, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000,
+        ] {
+            let n = frame_len(rate);
+            assert!(n.is_power_of_two(), "FFT_SIZE is gone: {rate} Hz gives {n}");
+            let ratio = n as f64 / (f64::from(rate) * WINDOW_SECONDS);
+            assert!((0.7..=1.42).contains(&ratio), "{rate} Hz: {ratio}");
+        }
+    }
+
+    /// The hops come at `HOPS_PER_SECOND`, whole samples apart: at 48 kHz a hop is 478.9 samples, so
+    /// the hops are cut where the running sum of the fraction crosses a sample.
+    #[test]
+    fn the_hops_come_at_the_frame_rate_of_the_analyzer_at_any_sample_rate() {
+        for rate in [44_100u32, 48_000, 96_000] {
+            let mut tracker = BeatTracker::new(rate);
+            let seconds = 60;
+            let block = vec![0.0f32; rate as usize];
+            for _ in 0..seconds {
+                tracker.push(&block, 1);
+            }
+            let expected = (f64::from(seconds) * HOPS_PER_SECOND).floor() as u64;
+            assert!(
+                tracker.hops.abs_diff(expected) <= 1,
+                "{rate} Hz: {} hops in {seconds} s, expected {expected}",
+                tracker.hops
+            );
+            assert_eq!(tracker.rate, HOPS_PER_SECOND);
+        }
     }
 }

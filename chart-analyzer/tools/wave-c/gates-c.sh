@@ -16,6 +16,10 @@
 #              Its environment: WC_BASE_RUN (the dev results of WC_BASE), WC_BASE_BIN (its release
 #              binaries and a file COMMIT), WC_EVAL_DATA, WC_CORPUS, WC_PRIORS_FINAL, WC_TONE_MODEL,
 #              WC_LIVE_TRACKS, WC_BENCH_TRACKS.
+#              c1cde (CP3: C1c loudness, C1d annotation normalisation, C1e live same-source): as c1ab, but the
+#              dev compare is the R1 one (`eval compare` without `--strict`: stratified reports, no failing
+#              rule; the 285-D stays byte-equal), and the aux-dev run is compared with WC_AUX_BASE's
+#              (`aux_compare.py`, no score falls by more than the margin 0.01).
 #   WC_BASE    the Wave B freeze commit W_B (default 6c22f7570)
 #   WC_REPO    the worktree     WC_TARGET   CARGO_TARGET_DIR     WC_TMP   TMPDIR
 #   WC_GATES   output directory (head, status, summary, logs)
@@ -23,7 +27,7 @@
 #              their counts only): pins are checked and the annotation exclusion asserted
 set -u
 STAGE=${WC_STAGE:-c0}
-case $STAGE in c0|c1ab) ;; *) echo "WC_STAGE is c0 or c1ab, not $STAGE" >&2; exit 2 ;; esac
+case $STAGE in c0|c1ab|c1cde) ;; *) echo "WC_STAGE is c0, c1ab or c1cde, not $STAGE" >&2; exit 2 ;; esac
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=${WC_TARGET:?set WC_TARGET} TMPDIR=${WC_TMP:?set WC_TMP} PYTHONDONTWRITEBYTECODE=1 CARGO_INCREMENTAL=0 GIT_LFS_SKIP_SMUDGE=1
 V=${WC_REPO:?set WC_REPO}; G=${WC_GATES:?set WC_GATES}
 R_BASE=${WC_BASE:-6c22f7570}
@@ -43,7 +47,7 @@ run base-is-an-ancestor $GIT merge-base --is-ancestor "$R_BASE" HEAD
 run fmt $C fmt --all -- --check
 run clippy-chart_analyzer $C clippy -p chart_analyzer --all-targets -- -D warnings
 run clippy-visualizer $C clippy -p visualizer --all-targets -- -D warnings
-[ "$STAGE" = c1ab ] && run clippy-playback $C clippy -p playback --all-targets -- -D warnings
+[ "$STAGE" != c0 ] && run clippy-playback $C clippy -p playback --all-targets -- -D warnings
 
 # ---- The analysis is untouched: no source file, no frozen front end, no weights.
 # The pathspec sees a `src/` file at any depth (`'*/src/'` matched none), and a known change proves it.
@@ -72,7 +76,7 @@ run test-guard-aux-eval-example $C test -p chart_analyzer --example aux_eval
 run test-visualizer-clock-record $C test -p visualizer --example clock_record
 
 # ---- The tools: each has a selftest, run isolated (-I).
-for t in wc_common plan_structure bench_noise_floor extract_guitarset extract_groove extract_slakh build_aux_annot build_aux_manifest pin_aux_hashes; do
+for t in wc_common plan_structure aux_compare annot_stats bench_noise_floor extract_guitarset extract_groove extract_slakh build_aux_annot build_aux_manifest pin_aux_hashes; do
   run selftest-$t python3 -I -B "$T/$t.py" --selftest
 done
 
@@ -95,7 +99,7 @@ run aux-split-opens-as-aux-dev "$AE" run --aux-root "$WC_AUX_ROOT" --aux-split "
 
 
 # ---- c1ab: the targeted tests, the dev runs against the base run, the live path and its cost.
-if [ "$STAGE" = c1ab ]; then
+if [ "$STAGE" != c0 ]; then
   BR=${WC_BASE_RUN:?set WC_BASE_RUN}; BB=${WC_BASE_BIN:?set WC_BASE_BIN}
   D=${WC_EVAL_DATA:?set WC_EVAL_DATA}; CORPUS=${WC_CORPUS:?set WC_CORPUS}
   PRI=${WC_PRIORS_FINAL:?set WC_PRIORS_FINAL}; TRACKS=${WC_LIVE_TRACKS:?set WC_LIVE_TRACKS}
@@ -105,14 +109,15 @@ if [ "$STAGE" = c1ab ]; then
   run test-chart-analyzer-lib $C test --release -p chart_analyzer --lib
   run test-visualizer-lib $C test --release -p visualizer --lib
   run test-visualizer-mechanism $C test --release -p visualizer --test wave_c_c1b
+  run test-chart-analyzer-mechanism $C test --release -p chart_analyzer --test wave_c_c1c --test wave_c_c1d
   run test-chart-analyzer-synthetic $C test --release -p chart_analyzer --test synthetic --test synthetic_genres
   run test-chart-analyzer-compat $C test --release -p chart_analyzer --test compat_v1_parity
   run test-database-compat-285 $C test --release -p database --test compat_v1_285_parity
   mkdir -p "$G/bin" "$G/head-run"
-  run build-eval $C build --release -p chart_analyzer --example eval
+  run build-eval $C build --release -p chart_analyzer --example eval --example aux_eval
   run build-viz $C build --release -p visualizer --example plan_eval --example live_eval --example rhythm_bench
   run build-db $C build --release -p database --example dump_semantic_tone
-  for b in eval plan_eval live_eval rhythm_bench dump_semantic_tone; do cp "$CARGO_TARGET_DIR/release/examples/$b" "$G/bin/$b"; done
+  for b in eval plan_eval live_eval rhythm_bench aux_eval dump_semantic_tone; do cp "$CARGO_TARGET_DIR/release/examples/$b" "$G/bin/$b"; done
   BIN=$G/bin; H=$G/head-run
   common=(--split dev --split-file "$D/split.json" --manifest "$D/manifest.json")
   for mode in none some; do
@@ -120,7 +125,10 @@ if [ "$STAGE" = c1ab ]; then
     [ $mode = some ] && extra=(--priors "$PRI")
     run head-eval-$mode nice -n 10 "$BIN/eval" --out "$O/eval" "${common[@]}" --corpus "$CORPUS" --workers 6 --dump-charts "$O/eval/charts" --dump-bundles "$O/eval/bundles" ${extra[@]+"${extra[@]}"}
     run head-plan-$mode nice -n 10 "$BIN/plan_eval" --tracks "$O/eval/tracks.jsonl" --charts "$O/eval/charts" "${common[@]}" --effects always --seeds 5 --workers 4 --out "$O/plan"
-    run strict-eval-$mode "$BIN/eval" compare "$BR/$mode/eval/tracks.jsonl" "$O/eval/tracks.jsonl" --strict "${common[@]}" --base-charts "$BR/$mode/eval/charts" --new-charts "$O/eval/charts" --base-bundles "$BR/$mode/eval/bundles" --new-bundles "$O/eval/bundles" --out "$H/strict-eval-$mode.md"
+    # c1ab: byte-equal (`--strict`). c1cde: C1c and C1d change the chart's loudness fields and three defaults on purpose,
+    # so the compare is the R1 one (stratified reports, no failing rule), not byte equality.
+    strict=(--strict); [ "$STAGE" = c1cde ] && strict=()
+    run strict-eval-$mode "$BIN/eval" compare "$BR/$mode/eval/tracks.jsonl" "$O/eval/tracks.jsonl" ${strict[@]+"${strict[@]}"} "${common[@]}" --base-charts "$BR/$mode/eval/charts" --new-charts "$O/eval/charts" --base-bundles "$BR/$mode/eval/bundles" --new-bundles "$O/eval/bundles" --out "$H/strict-eval-$mode.md"
     # The report of the plan (its own gate is a tempo gate for analyzer changes: C1b moves `tempo` by design).
     run plan-report-$mode sh -c "'$BIN/plan_eval' compare '$BR/$mode/plan' '$O/plan' --base-charts '$BR/$mode/eval/charts' --new-charts '$O/eval/charts' --split dev --md '$H/plan-$mode.md'; echo \"compare rc=\$?\"; true"
     run plan-structure-$mode python3 -I -B "$T/plan_structure.py" "$H/plan-$mode.md"
@@ -129,6 +137,12 @@ if [ "$STAGE" = c1ab ]; then
   run head-features nice -n 10 "$BIN/dump_semantic_tone" --mode features "${common[@]}" --out "$H/features.jsonl" --threads 4
   run features-diff "$BIN/dump_semantic_tone" --mode features-diff --a "$BR/features.jsonl" --b "$H/features.jsonl"
   cmp "$BR/features.jsonl" "$H/features.jsonl" > "$H/features.cmp" 2>&1; echo "features-bytes-equal rc=$?" >> "$S"
+  if [ "$STAGE" = c1cde ]; then
+    # The aux-dev run against the base's (the aux corpus is read through `aux_eval`, aux-dev only).
+    AB=${WC_AUX_BASE:?set WC_AUX_BASE (the aux-dev base run)}
+    run aux-eval-head nice -n 10 "$BIN/aux_eval" run --aux-root "$WC_AUX_ROOT" --aux-split "$WC_AUX_ROOT/aux-split.json" --aux-manifest "$WC_AUX_ROOT/aux-manifest.json" --manifest "$WC_MANIFEST" --out "$G/aux-head" --split aux-dev --workers 6
+    run aux-compare python3 -I -B "$T/aux_compare.py" "$AB/tracks.jsonl" "$G/aux-head/tracks.jsonl" --md "$G/aux-compare.md"
+  fi
   # The live path: C1b changes the signals on purpose, so the compare and the series-diff are reports
   # (their output is the evidence; the rc of `compare` is kept in a file, not gated).
   L=$G/live; mkdir -p "$L"
