@@ -185,7 +185,7 @@ fn odf_stream(raw: &[f64], nf: usize) -> Vec<f64> {
 
 /// The onset strength for the beat: the whole-spectrum bands, each against its local level,
 /// then the square root of their sum, in units of its standard deviation.
-fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
+pub(crate) fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
     if nf == 0 {
         return vec![];
     }

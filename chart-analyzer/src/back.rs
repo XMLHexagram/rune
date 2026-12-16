@@ -103,10 +103,10 @@ pub fn onset_strength_with(f: &Front, nf: usize, params: &Params) -> Vec<f64> {
     odf.iter().map(|v| v / s).collect()
 }
 
-/// [`onset_strength_with`] at [`Params::v1_frozen`]: the onset strength as `2527a29d3` made it,
-/// a compatibility wrapper that does not follow the tuning of [`Params::default`].
+/// The onset strength as `2527a29d3` made it: a forward to the frozen [`crate::compat_v1`] one,
+/// so [`onset_strength_with`] may follow [`Params::default`] without moving this wrapper.
 pub fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
-    onset_strength_with(f, nf, &Params::v1_frozen())
+    crate::compat_v1::onset_strength(f, nf)
 }
 
 /// What the rhythm half of `back()` finds, and 1b's sections, lead and curves need.
