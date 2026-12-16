@@ -34,7 +34,10 @@ run clippy-chart_analyzer $C clippy -p chart_analyzer --all-targets -- -D warnin
 run clippy-visualizer $C clippy -p visualizer --all-targets -- -D warnings
 
 # ---- The analysis is untouched: no source file, no frozen front end, no weights.
-run src-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- '*/src/')"
+# The pathspec sees a `src/` file at any depth (`'*/src/'` matched none), and a known change proves it.
+SRC=':(glob)**/src/**'
+run src-pathspec-sees-a-known-change test -n "$($GIT diff "${WC_SRC_PROBE:-1edd92fd865d77af83f265512d82abc0fc04c85d}".."$R_BASE" --stat -- "$SRC")"
+run src-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- "$SRC")"
 run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
 run weights-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- semantic-tone/weights)"
 run params-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/params.rs)"
@@ -59,10 +62,14 @@ for split in aux-holdout test dev all; do
   rc=$?
   if [ $rc -ne 0 ] && /usr/bin/grep -q "refused" "$G/refuse-$split.log"; then echo "refuses-split-$split rc=0" >> "$S"; else echo "refuses-split-$split rc=1" >> "$S"; fi
 done
-if [ -n "${WC_AUX_ROOT:-}" ]; then
-  run pins-are-current python3 -I -B -B "$T/pin_aux_hashes.py" --root "$WC_AUX_ROOT" --check
-  run annot-excludes-the-frozen-test "$AE" check-annot --aux-annot "$WC_AUX_ROOT/aux-annot.json" --split-file "${WC_FROZEN_SPLIT:?set WC_FROZEN_SPLIT}" --manifest "${WC_MANIFEST:?set WC_MANIFEST}"
-fi
+# The aux corpus: the pins are the files', the annotation file keeps the 888-test out and agrees
+# with the manifest's split, and no row or annotation is of another tier than L1. A missing
+# WC_AUX_ROOT is an error, not a skipped gate.
+: "${WC_AUX_ROOT:?set WC_AUX_ROOT (the aux corpus)}" "${WC_MANIFEST:?set WC_MANIFEST}" "${WC_FROZEN_SPLIT:?set WC_FROZEN_SPLIT}"
+run pins-are-current python3 -I -B "$T/pin_aux_hashes.py" --root "$WC_AUX_ROOT" --check
+run annot-excludes-the-frozen-test "$AE" check-annot --aux-annot "$WC_AUX_ROOT/aux-annot.json" --split-file "$WC_FROZEN_SPLIT" --manifest "$WC_MANIFEST" --split aux-dev
+run annot-agrees-with-the-aux-split python3 -I -B "$T/build_aux_annot.py" --check-consistency --annot "$WC_AUX_ROOT/aux-annot.json" --aux-manifest "$WC_AUX_ROOT/aux-manifest.json" --aux-split "$WC_AUX_ROOT/aux-split.json"
+run aux-split-opens-as-aux-dev "$AE" run --aux-root "$WC_AUX_ROOT" --aux-split "$WC_AUX_ROOT/aux-split.json" --aux-manifest "$WC_AUX_ROOT/aux-manifest.json" --manifest "$WC_MANIFEST" --out "$G/open-check" --split aux-dev --limit 0
 
 # ---- Source hygiene.
 $GIT log --format='%H%n%B%n----' "$R_BASE"..HEAD > "$G/messages.txt"
