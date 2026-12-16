@@ -329,7 +329,8 @@ fn thawed_modern_defaults_do_not_reach_compat_v1() {
         let (again, again_rows) = extract_rows(&clip.pcm, None);
         check(clip.name, &again, &again_rows, &g);
         assert_eq!(again.onset_strength, x.onset_strength);
-        chart_moved |= analyze_with(&clip.pcm, &thawed).unwrap() != analyze(&clip.pcm);
+        chart_moved |= analyze_with(&clip.pcm, &thawed).unwrap()
+            != analyze_with(&clip.pcm, &Params::v1_frozen()).unwrap();
     }
     assert!(chart_moved, "the thawed values change some modern chart");
 }

@@ -103,7 +103,8 @@ if [ "$SKIP" != 1 ]; then
     done
     run base-features nice -n 10 "$BB/dump_semantic_tone" --mode features "${common[@]}" --out "$BR/features.jsonl" --threads 4
     run base-live-fields "$BB/live_eval" run "${common[@]}" --tracks "$TRACKS" --fields --out "$BR/live-fields.json"
-    echo "$R_BASE" > "$BR/DONE"
+    # DONE only when every base step passed: a failed base run is made again.
+    if /usr/bin/grep "^base-" "$S" | /usr/bin/grep -qv " rc=0$"; then echo "base run failed: no DONE" >&2; else echo "$R_BASE" > "$BR/DONE"; fi
   fi
   H=$G/head-run
   for mode in none some; do
