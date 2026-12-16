@@ -331,12 +331,15 @@ pub fn meta_beside(rows_or_folder: &Path) -> Option<Value> {
 // that is not `"corpus": "aux"` and a read of `aux-holdout` in a build without `final-test-confirm`.
 // No function here prints or returns the name of a test track: [`frozen_test_count`] is an integer.
 
-/// SHA-256 of `aux-manifest.json` (`/Volumes/SSD2T2/rune-eval-aux/`), pinned at Wave C C0.
-pub const AUX_MANIFEST_SHA256: &str = "AUX_MANIFEST_SHA256_PLACEHOLDER";
+/// SHA-256 of `aux-manifest.json` (in the aux root), pinned at Wave C C0.
+pub const AUX_MANIFEST_SHA256: &str =
+    "ac5bebfdb42335aa27791d14bbed2fa2c59252f5fd63a37a86fb818d2b76bf17";
 /// SHA-256 of `aux-split.json`, pinned with the aux manifest.
-pub const AUX_SPLIT_SHA256: &str = "AUX_SPLIT_SHA256_PLACEHOLDER";
+pub const AUX_SPLIT_SHA256: &str =
+    "d26b5c9aaac41317cd9ff895ce6ee94bc914dffd4e20a7d15cea80dfe671a3a1";
 /// SHA-256 of `aux-annot.json` (the annotation-only corpus of S5 and S7), pinned with the others.
-pub const AUX_ANNOT_SHA256: &str = "AUX_ANNOT_SHA256_PLACEHOLDER";
+pub const AUX_ANNOT_SHA256: &str =
+    "6fd1c00258a963bb9a8a0319b6b8095b8ab5345904c766013a237d0e82b5fa83";
 /// The datasets of licence tier L2 (non-commercial, or no clear licence) that the owner has
 /// approved (design R4). Empty: R4 is "L1 only", and a row of any other tier is refused.
 pub const AUX_L2_WHITELIST: [&str; 0] = [];
