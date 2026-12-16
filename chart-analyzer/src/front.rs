@@ -1297,12 +1297,61 @@ mod tests {
     fn blocks_give_the_whole_array_front_end_exactly() {
         let x = signal(3.0);
         let whole = front_whole(&x);
-        // Blocks shorter than the margins, around them, and longer than the song.
+        // Blocks shorter than the margins, around them, and longer than the song. The Python's
+        // numbers are the `v1_frozen` ones, not the defaults, which Wave B may move.
+        let v1 = Params::v1_frozen();
         for block in [1, 3, 7, 8, 9, 16, 17, 100, 256, 5000] {
-            let mut b = FrontBuilder::with_block(block);
+            let mut b = FrontBuilder::with_params(block, &v1);
             // Odd slices, so the STFT's buffer is cut everywhere.
             x.chunks(4099).for_each(|part| b.push(part));
             assert_same(&b.finish(), &whole);
+        }
+    }
+
+    /// The four Wave B knobs, on values other than the Python's: the stream is the whole-array
+    /// front end bit for bit for every block size (the candidates of `P5-PARAMS.md#wave-b`).
+    #[test]
+    fn blocks_give_the_whole_array_front_end_exactly_on_the_wave_b_candidates() {
+        use crate::front_whole::{FrontKnobs, front_whole_with};
+        let x = signal(3.0);
+        type Set = fn(&mut Params);
+        let candidates: [(&str, Set); 5] = [
+            ("compression", |p| p.compression = 500.0),
+            ("raw_mid", |p| p.raw_mid.lag = 3),
+            ("raw_harmonic", |p| p.raw_harmonic.lag = 3),
+            ("chroma_compression", |p| p.chroma_compression = 200.0),
+            ("all four", |p| {
+                p.compression = 707.0;
+                p.raw_mid.lag = 1;
+                p.raw_harmonic.lag = 5;
+                p.chroma_compression = 50.0;
+            }),
+        ];
+        let base = Params::v1_frozen();
+        for (name, set) in &candidates {
+            let mut params = base.clone();
+            set(&mut params);
+            assert_ne!(
+                FrontKnobs::of(&params),
+                FrontKnobs::of(&base),
+                "{name} moves a knob"
+            );
+            let whole = front_whole_with(&x, &FrontKnobs::of(&params));
+            for block in [7, 17, 5000] {
+                let mut b = FrontBuilder::with_params(block, &params);
+                x.chunks(4099).for_each(|part| b.push(part));
+                assert_same(&b.finish(), &whole);
+            }
+            // The candidate really changes the front end: a knob that moved nothing would pass.
+            let moved = front_whole_with(&x, &FrontKnobs::of(&base));
+            let same = |a: &Front, b: &Front| {
+                a.raw_mid == b.raw_mid
+                    && a.raw_harmonic == b.raw_harmonic
+                    && a.raw_low == b.raw_low
+                    && a.flux == b.flux
+                    && a.chroma == b.chroma
+            };
+            assert!(!same(&whole, &moved), "{name} changes the front end");
         }
     }
 
@@ -1431,7 +1480,7 @@ mod tests {
             let x = signal(1.0)[..len].to_vec();
             let whole = front_whole(&x);
             for block in [1, 4, 256] {
-                let mut b = FrontBuilder::with_block(block);
+                let mut b = FrontBuilder::with_params(block, &Params::v1_frozen());
                 b.push(&x);
                 assert_same(&b.finish(), &whole);
             }

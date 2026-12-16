@@ -14,7 +14,7 @@ use std::array;
 use std::f64::consts::PI;
 
 // The Python's numbers, written out here so that the streaming front end, which takes its from
-// `Params::default()`, is held to them.
+// `Params::v1_frozen()`, is held to them.
 const MEDIAN_SIZE: usize = 17;
 const COMPRESSION: f32 = 1000.0;
 const CHROMA_RANGE: (f64, f64) = (80.0, 5000.0);
@@ -159,7 +159,7 @@ fn median_over_bins(s: &Spectrogram) -> Spectrogram {
 /// Harmonic/percussive separation (Fitzgerald 2010) and the log spectra, in place: `s` becomes
 /// `L = log1p(1000 S)`, the returned two `LP` and `LH` of the percussive and harmonic parts
 /// (the Python's `L, LP, LH`), with the energies of the parts.
-fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies) {
+fn hpss(mut s: Spectrogram, compression: f32) -> (Spectrogram, Spectrogram, Spectrogram, Energies) {
     let mut hm = median_over_time(&s);
     let mut pm = median_over_bins(&s);
     let bins = s.bins;
@@ -181,9 +181,9 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
             let mask = h2 / (h2 + p2 + EPS32);
             let (h, p) = (v * mask, v * (1.0 - mask));
             (energy_p[b], energy_h[b]) = (p * p, h * h);
-            s.data[i] = (COMPRESSION * v).ln_1p();
-            hm.data[i] = (COMPRESSION * h).ln_1p();
-            pm.data[i] = (COMPRESSION * p).ln_1p();
+            s.data[i] = (compression * v).ln_1p();
+            hm.data[i] = (compression * h).ln_1p();
+            pm.data[i] = (compression * p).ln_1p();
         }
         [
             e.p[t],
@@ -204,7 +204,7 @@ fn hpss(mut s: Spectrogram) -> (Spectrogram, Spectrogram, Spectrogram, Energies)
 }
 
 /// the loudness (dB) and the centroid (Hz).
-pub fn chroma_timbre(c: &Spectrogram, flat: &[bool]) -> ChromaTimbre {
+pub fn chroma_timbre(c: &Spectrogram, flat: &[bool], chroma_compression: f32) -> ChromaTimbre {
     let f: Vec<f64> = (0..c.bins).map(|i| (i * SR) as f64 / CN as f64).collect();
     // The pitch class of the bins that vote, MIDI number mod 12.
     let pitch_class: Vec<Option<usize>> = f
@@ -238,12 +238,12 @@ pub fn chroma_timbre(c: &Spectrogram, flat: &[bool]) -> ChromaTimbre {
         band6: Vec::with_capacity(c.frames),
         band12: Vec::with_capacity(c.frames),
     };
-    let pitch_stage = PitchStage::new(&pitch_class, &f, &Params::default());
+    let pitch_stage = PitchStage::new(&pitch_class, &f, &Params::v1_frozen());
     for (t, &flat_t) in flat.iter().enumerate().take(c.frames) {
         let mut chroma = [0.0f64; 12];
         for (b, &v) in c.row(t).iter().enumerate() {
             if let Some(pc) = pitch_class[b] {
-                chroma[pc] += f64::from((CHROMA_COMPRESSION * (v * v)).ln_1p());
+                chroma[pc] += f64::from((chroma_compression * (v * v)).ln_1p());
             }
         }
         let (total, weighted, bands_t) = power_sums(c.row(t), &f, &bands);
@@ -311,19 +311,58 @@ pub fn flat_frames(x: &[f32], n: usize, hop: usize) -> Vec<bool> {
         .collect()
 }
 
+/// The four front-end knobs of Wave B, so that a test can run the whole-array front end on
+/// values other than the Python's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrontKnobs {
+    pub compression: f32,
+    pub chroma_compression: f32,
+    pub raw_mid_lag: usize,
+    pub raw_harmonic_lag: usize,
+}
+
+impl FrontKnobs {
+    /// The knobs `params` sets.
+    pub fn of(params: &Params) -> FrontKnobs {
+        FrontKnobs {
+            compression: params.compression,
+            chroma_compression: params.chroma_compression,
+            raw_mid_lag: params.raw_mid.lag,
+            raw_harmonic_lag: params.raw_harmonic.lag,
+        }
+    }
+}
+
 /// `front(x)` of the Python.
 pub fn front_whole(x: &[f32]) -> Front {
+    front_whole_with(
+        x,
+        &FrontKnobs {
+            compression: COMPRESSION,
+            chroma_compression: CHROMA_COMPRESSION,
+            raw_mid_lag: 2,
+            raw_harmonic_lag: 4,
+        },
+    )
+}
+
+/// `front(x)` with `knobs` in place of the Python's four numbers.
+pub fn front_whole_with(x: &[f32], knobs: &FrontKnobs) -> Front {
     let s = stft(x, N, HOP);
-    let (l, lp, lh, e) = hpss(s);
-    let coarse = chroma_timbre(&stft(x, CN, CHOP), &flat_frames(x, CN, CHOP));
+    let (l, lp, lh, e) = hpss(s, knobs.compression);
+    let coarse = chroma_timbre(
+        &stft(x, CN, CHOP),
+        &flat_frames(x, CN, CHOP),
+        knobs.chroma_compression,
+    );
     // The K-weighted power, whole: one pass over the song, the frames' sums taken per sample.
     let k_power = k_power(x, coarse.loud.len());
     Front {
         samples: x.len(),
         raw_low: superflux(&lp, 30.0, 160.0, 2),
-        raw_mid: superflux(&lp, 160.0, 4000.0, 2),
+        raw_mid: superflux(&lp, 160.0, 4000.0, knobs.raw_mid_lag),
         raw_high: superflux(&lp, 5000.0, 11000.0, 2),
-        raw_harmonic: superflux(&lh, 250.0, 5000.0, 4),
+        raw_harmonic: superflux(&lh, 250.0, 5000.0, knobs.raw_harmonic_lag),
         band_low: superflux(&l, 30.0, 160.0, 2),
         band_mid: superflux(&l, 160.0, 4000.0, 2),
         band_high: superflux(&l, 5000.0, 11000.0, 2),
