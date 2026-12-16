@@ -143,8 +143,8 @@ pub struct Params {
     /// below `fast_below` bpm: 105 bpm hardcore sounds like 210.
     pub feel_fast: f64,
     pub fast_below: f64,
-    /// What changing the tempo costs from one window to the next (a second apart), per octave
-    /// squared.
+    /// What changing the tempo costs from one window to the next, per octave squared: counted for
+    /// the default step between windows (1 s), then divided by the step `dt` (in seconds).
     pub tempo_change: f64,
     /// The width (octaves) of the window around the song's tempo the path may wander in.
     pub anchor_width: f64,

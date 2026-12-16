@@ -1316,6 +1316,8 @@ const WAVE_A: [WaveA; 3] = [
         kind: WaveKind::Dedup,
         dest: Dest::Delete,
         value: "",
+        // The octave lag is tied to both `min_bpm` and `max_bpm`; the schema takes one parent
+        // field, and `min_bpm` is the one recorded.
         parent: "Params::min_bpm",
         evidence: "test:an_octave_is_a_lag_the_search_has_within_half_a_frame_of_min_bpm_and_max_bpm",
         // The commit at which the deleted row was last alive.

@@ -11,6 +11,8 @@ path = "src/lib.rs"
 [features]
 sync-crash-probe = []
 count-construction = ["chart_analyzer/count-construction"]
+# Off by default: only a build with it may read the 888 test tracks (`chart-analyzer/examples/support/guard.rs`).
+final-test-confirm = []
 test-fixtures = ["dep:reqwest"]
 
 [dependencies]
