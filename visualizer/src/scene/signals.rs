@@ -198,13 +198,13 @@ pub const LRA_HALF: f64 = 5.57;
 /// What `dynamics` says where no range was measured (no chart, a chart of version 1, silence): the
 /// mapping's value at the dev median, `x / (x + m)` at `x = m`.
 pub const DYNAMICS_UNKNOWN: f64 = 0.5;
-/// A glide starts when the source of the tempo switches (the beat becoming trusted or lost,
-/// the chart arriving or leaving) or its target steps by more than this many bpm in one frame,
-/// as when the tracker finds twice the tempo; small changes are told as they come.
-const TEMPO_STEP: f64 = 2.0;
-/// A glide ends once `tempo` is within this many bpm of its target, or after
-/// [`TEMPO_GLIDE_TIME`] seconds (less than 1% of the step is left then).
-const TEMPO_EXACT: f64 = 0.5;
+/// The just noticeable difference of tempo as a share of the tempo (a Weber fraction: listeners
+/// tell tempi apart from 2% to 6% apart, so the middle). A glide starts when the source of the
+/// tempo switches (the beat becoming trusted or lost, the chart arriving or leaving) or its
+/// target steps by more than this share in one frame, as when the tracker finds twice the tempo;
+/// smaller changes are told as they come. A glide ends once `tempo` is within the same share of
+/// its target, which no listener hears, or after [`TEMPO_GLIDE_TIME`] seconds.
+pub const TEMPO_JND: f64 = 0.04;
 pub const TEMPO_GLIDE_TIME: f64 = 5.0;
 /// The tempo (bpm) told when nothing is known of how fast the music is.
 const TEMPO_DEFAULT: f64 = 90.0;
@@ -212,10 +212,10 @@ const TEMPO_DEFAULT: f64 = 90.0;
 /// slow music is told as slow and fast music as fast, in between linearly.
 const TEMPO_FEEL_SLOW: f64 = 70.0;
 const TEMPO_FEEL_FAST: f64 = 110.0;
-/// Without a beat to trust each hit moves `clock` on to the next whole beat, easing there with
-/// this time constant (seconds), and it is put on the beat once it is this close.
+/// Without a beat to trust each hit moves `clock` on to the next whole beat, easing there in
+/// twice this time (seconds): a cubic Hermite curve that ends on the beat at rest, from where the
+/// clock is and as fast as it moves (see [`Signals::run_clock`]).
 const CLOCK_STEP: f64 = 0.08;
-const CLOCK_ARRIVED: f64 = 0.002;
 /// The most `flow` moves on in a beat's time: the bands are about 1 on average and up to 4 on a
 /// burst.
 const FLOW_MAX: f64 = 3.0;
@@ -223,8 +223,9 @@ const FLOW_MAX: f64 = 3.0;
 const METER_MIN: f64 = chart_analyzer::MIN_LAG_BEATS;
 const METER_MAX: f64 = chart_analyzer::MAX_LAG_BEATS;
 const METER_DEFAULT: f64 = 4.0;
-/// How long without a beat (in beats of the tempo) `locked` holds before it falls.
-pub const LOCK_BEATS: f64 = 2.5;
+/// How long without a beat (in beats of the tempo) `locked` holds before it falls: one and a half
+/// periods, the edge at which a beat that would have come on time is half a period late.
+pub const LOCK_BEATS: f64 = 1.5;
 /// The time constant (seconds) of `locked` following its raw value.
 const LOCK_SMOOTH: f64 = 0.3;
 /// How many bars before the end of a section `drive` starts to ramp towards the next section's
@@ -238,10 +239,9 @@ const DRIVE_SMOOTH_LIVE: f64 = 1.5;
 /// The time constant (seconds) of `intensity`, and the live energy (about 1 on average) that
 /// stands for 0 and the span up to 1 when there is no chart.
 const INTENSITY_SMOOTH: f64 = 0.8;
-/// Without a chart, the rank of the slow energy among what the song has had: a histogram of the
-/// time spent at each level, forgetting with this time constant (seconds), so a new song takes
-/// over within minutes.
-const LEVEL_BINS: usize = 16;
+/// Without a chart, the rank of the slow energy among what the song has had: the time-weighted
+/// empirical distribution of it, forgetting with this time constant (seconds), so a new song takes
+/// over within minutes (see [`LevelHistory`]).
 const LEVEL_MEMORY: f64 = 180.0;
 const INTENSITY_ENERGY_FLOOR: f64 = 0.6;
 const INTENSITY_ENERGY_SPAN: f64 = 1.0;
@@ -306,9 +306,110 @@ pub struct SignalInput<'a> {
     pub wall_dt: f64,
 }
 
+/// The time the music spent at each slow energy, a 1024-level empirical distribution with a
+/// Fenwick tree over it, so that the share of the time below a level is one prefix sum. It
+/// forgets with the time constant [`LEVEL_MEMORY`] by weighting a sample of `d` seconds heard `age`
+/// seconds into the history by `d e^(age / LEVEL_MEMORY)`, which ranks the same as multiplying
+/// all that went before by `e^(-d / LEVEL_MEMORY)`; when the exponent passes 500 (the weights
+/// reach 1e217, f64 has 1e308) all are scaled back down and `age` starts again.
+#[derive(Clone, Debug)]
+struct LevelHistory {
+    weight: Vec<f64>,
+    tree: Vec<f64>,
+    total: f64,
+    age: f64,
+}
+
+/// How many levels the energy, 0 to 1, is told apart in: ten bits, a step of under a thousandth.
+const LEVELS: usize = 1024;
+/// The exponent of the weight of a new sample at which the history is scaled back down.
+const LEVEL_RESCALE: f64 = 500.0;
+
+impl Default for LevelHistory {
+    fn default() -> Self {
+        Self {
+            weight: vec![0.0; LEVELS],
+            tree: vec![0.0; LEVELS + 1],
+            total: 0.0,
+            age: 0.0,
+        }
+    }
+}
+
+impl LevelHistory {
+    fn level(energy: f64) -> usize {
+        ((energy * LEVELS as f64) as usize).min(LEVELS - 1)
+    }
+
+    fn add_at(&mut self, level: usize, weight: f64) {
+        self.weight[level] += weight;
+        self.total += weight;
+        let mut i = level + 1;
+        while i <= LEVELS {
+            self.tree[i] += weight;
+            i += i.isolate_lowest_one();
+        }
+    }
+
+    /// The weight of the levels below `level`.
+    fn below(&self, level: usize) -> f64 {
+        let mut sum = 0.0;
+        let mut i = level;
+        while i > 0 {
+            sum += self.tree[i];
+            i -= i.isolate_lowest_one();
+        }
+        sum
+    }
+
+    /// Hears `seconds` of the music at `energy`, and says its rank: the share of the time spent
+    /// below it plus half of that at it (0.5 before anything was heard).
+    fn hear(&mut self, energy: f64, seconds: f64) -> f64 {
+        let level = Self::level(energy);
+        if seconds > 0.0 {
+            self.age += seconds;
+            self.add_at(level, seconds * (self.age / LEVEL_MEMORY).exp());
+            if self.age / LEVEL_MEMORY > LEVEL_RESCALE {
+                let scale = (-self.age / LEVEL_MEMORY).exp();
+                self.weight.iter_mut().for_each(|w| *w *= scale);
+                self.tree.iter_mut().for_each(|w| *w *= scale);
+                self.total *= scale;
+                self.age = 0.0;
+            }
+        }
+        if self.total > 0.0 {
+            (self.below(level) + 0.5 * self.weight[level]) / self.total
+        } else {
+            0.5
+        }
+    }
+}
+
 /// `x` moving towards `target` over `dt` seconds with time constant `tau`.
 fn approach(x: f64, target: f64, dt: f64, tau: f64) -> f64 {
     x + (target - x) * (1.0 - (-dt / tau).exp())
+}
+
+/// The cubic Hermite ease from `from` (moving at `speed`) to `to` (at rest) over twice
+/// [`CLOCK_STEP`], `age` seconds in: the position and the speed. The start speed is held to
+/// `3 (to - from) / T`, the most a curve that ends at rest can have without overshooting
+/// (Fritsch and Carlson), and not below 0 so that it never goes back. It is at `to`, exactly, from `T` on.
+fn hermite_ease(from: f64, speed: f64, to: f64, age: f64) -> (f64, f64) {
+    let span = 2.0 * CLOCK_STEP;
+    if age >= span {
+        return (to, 0.0);
+    }
+    let s = (age / span).max(0.0);
+    let v0 = speed.clamp(0.0, (3.0 * (to - from) / span).max(0.0));
+    let (s2, s3) = (s * s, s * s * s);
+    let x = (2.0 * s3 - 3.0 * s2 + 1.0) * from
+        + (s3 - 2.0 * s2 + s) * span * v0
+        + (-2.0 * s3 + 3.0 * s2) * to;
+    let v = ((6.0 * s2 - 6.0 * s) * from
+        + (3.0 * s2 - 4.0 * s + 1.0) * span * v0
+        + (-6.0 * s2 + 6.0 * s) * to)
+        / span;
+    (x, v)
 }
 
 /// The tempo (bpm) that a `feel` (Hz) stands for when no beat is to be trusted.
@@ -349,13 +450,14 @@ impl TempoGlide {
         if first {
             (self.value, self.glide) = (target, 0.0);
         } else {
-            if source != self.source || (target - self.target).abs() > TEMPO_STEP {
+            if source != self.source || (target - self.target).abs() > TEMPO_JND * self.target.abs()
+            {
                 self.glide = TEMPO_GLIDE_TIME;
             }
             if self.glide > 0.0 {
                 self.value = approach(self.value, target, dt, TEMPO_GLIDE);
                 self.glide -= dt;
-                if self.glide <= 0.0 || (target - self.value).abs() <= TEMPO_EXACT {
+                if self.glide <= 0.0 || (target - self.value).abs() <= TEMPO_JND * target.abs() {
                     (self.value, self.glide) = (target, 0.0);
                 }
             } else if trusted {
@@ -385,6 +487,11 @@ pub struct Signals {
     clock: f64,
     clock_target: f64,
     clock_trusted: bool,
+    /// The ease to `clock_target`: where it started, how fast the clock moved then (beats per
+    /// second) and how long ago.
+    clock_from: f64,
+    clock_speed: f64,
+    clock_age: f64,
     flow: f64,
     /// `dynamics`, gliding to the range of the song (see [`Signals::follow_dynamics`]).
     dynamics: f64,
@@ -393,9 +500,9 @@ pub struct Signals {
     locked: f64,
     drive: f64,
     intensity: f64,
-    /// Seconds spent at each slow energy, in [`LEVEL_BINS`] steps, forgetting slowly: what the
-    /// level ranks the energy by without a chart.
-    heard: [f64; LEVEL_BINS],
+    /// The time spent at each slow energy, forgetting slowly: what the level ranks the energy by
+    /// without a chart.
+    heard: LevelHistory,
     /// The energy of the section as of the last frame, to compare the next one against.
     section_energy: f64,
     last_cue: f64,
@@ -427,13 +534,16 @@ impl Default for Signals {
             clock: 0.0,
             clock_target: 0.0,
             clock_trusted: false,
+            clock_from: 0.0,
+            clock_speed: 0.0,
+            clock_age: 2.0 * CLOCK_STEP,
             flow: 0.0,
             dynamics: DYNAMICS_UNKNOWN,
             since_beat: f64::INFINITY,
             locked: 0.0,
             drive: 0.0,
             intensity: 0.0,
-            heard: [0.0; LEVEL_BINS],
+            heard: LevelHistory::default(),
             section_energy: 0.0,
             last_cue: f64::NEG_INFINITY,
             bars_since_cue: 0,
@@ -460,6 +570,12 @@ impl Signals {
         let steady = self.time.is_some_and(|before| {
             (0.0..=HIT_MAX_FRAME).contains(&(input.song_time - before)) && self.chart == has_chart
         });
+        // The music heard since the last frame: none in a pause (the song time stands still), a
+        // seek or a new song.
+        let song_dt = match self.time {
+            Some(before) if steady => input.song_time - before,
+            _ => 0.0,
+        };
         self.time = Some(input.song_time);
         self.chart = has_chart;
         let dt = input.wall_dt.max(0.0);
@@ -502,7 +618,7 @@ impl Signals {
         m.locked = self.locked as f32;
         m.drive = self.drive as f32;
         m.intensity = self.intensity as f32;
-        m.level = self.level(input, m, dt) as f32;
+        m.level = self.level(input, m, song_dt) as f32;
         m.cues = cues;
         m.cue = self.cue as f32;
         m.cue_in = if has_chart { m.section_left } else { -1.0 };
@@ -583,14 +699,22 @@ impl Signals {
             clock = whole + phase;
             self.clock = clock.max(self.clock);
             self.clock_target = self.clock;
+            (self.clock_from, self.clock_speed, self.clock_age) =
+                (self.clock, 0.0, 2.0 * CLOCK_STEP);
         } else {
             if hits > 0 {
+                // A hit in the middle of an ease starts the next from where the clock is, as fast
+                // as it moves.
                 self.clock_target = self.clock_target.floor() + f64::from(hits);
+                (self.clock_from, self.clock_age) = (self.clock, 0.0);
             }
-            self.clock = approach(self.clock, self.clock_target, dt, CLOCK_STEP);
-            if self.clock_target - self.clock < CLOCK_ARRIVED {
-                self.clock = self.clock_target;
-            }
+            self.clock_age += dt;
+            (self.clock, self.clock_speed) = hermite_ease(
+                self.clock_from,
+                self.clock_speed,
+                self.clock_target,
+                self.clock_age,
+            );
         }
         self.clock_trusted = input.trusted;
     }
@@ -652,25 +776,10 @@ impl Signals {
     /// `level`: how high the section is in the song, half its loudness and half its rank. With a
     /// chart, the section's energy and its rank among the song's sections (both known ahead);
     /// without, the slow energy and its rank among what the song has had so far.
-    fn level(&mut self, input: &SignalInput, m: &MusicValues, dt: f64) -> f64 {
+    fn level(&mut self, input: &SignalInput, m: &MusicValues, heard: f64) -> f64 {
         let (energy, rank) = match input.chart {
             Some(chart) => (f64::from(m.section_energy), chart.section_rank),
-            None => {
-                let forget = (-dt / LEVEL_MEMORY).exp();
-                for seconds in &mut self.heard {
-                    *seconds *= forget;
-                }
-                let bin = ((self.drive * LEVEL_BINS as f64) as usize).min(LEVEL_BINS - 1);
-                self.heard[bin] += dt;
-                let total: f64 = self.heard.iter().sum();
-                let rank = if total > 0.0 {
-                    let below: f64 = self.heard[..bin].iter().sum();
-                    (below + 0.5 * self.heard[bin]) / total
-                } else {
-                    0.5
-                };
-                (self.drive, rank)
-            }
+            None => (self.drive, self.heard.hear(self.drive, heard)),
         };
         section_level(energy, rank)
     }
@@ -1213,8 +1322,10 @@ mod tests {
         let mut last = m.beat_tempo;
         for _ in 0..200 {
             m = rig.step(felt, Some(&chart), &Rhythm::default());
+            // A frame moves it by less than one just noticeable difference of tempo (the last
+            // step of a glide, onto its target, included: [`TEMPO_JND`]).
             assert!(
-                (m.beat_tempo - last).abs() < 2.0,
+                f64::from(m.beat_tempo - last).abs() <= TEMPO_JND * f64::from(last),
                 "{last} to {}",
                 m.beat_tempo
             );
@@ -1508,7 +1619,8 @@ mod tests {
     }
 
     #[test]
-    fn locked_falls_to_zero_after_two_and_a_half_beats_without_one() {
+    fn locked_falls_to_zero_after_one_and_a_half_beats_without_one() {
+        assert_eq!(LOCK_BEATS, 1.5);
         let mut rig = Rig::default();
         let rhythm = beating(120.0, 4.0);
         // A beat every 0.5 s for four seconds.
@@ -1521,8 +1633,9 @@ mod tests {
             m = rig.step(raw, None, &rhythm);
         }
         assert!(m.locked > 0.95, "{}", m.locked);
-        // 2.5 beats at 120 bpm are 1.25 s: still locked 1 s after the last beat, gone well after.
-        let m = rig.hold(raw_bpm(120.0), None, &rhythm, 0.5);
+        // 1.5 beats at 120 bpm are 0.75 s (`LOCK_BEATS`): still locked a quarter of a second after
+        // the last beat, gone well after.
+        let m = rig.hold(raw_bpm(120.0), None, &rhythm, 0.1);
         assert!(m.locked > 0.9, "{}", m.locked);
         let m = rig.hold(raw_bpm(120.0), None, &rhythm, 3.0);
         assert!(m.locked < 0.02, "{}", m.locked);
@@ -2383,5 +2496,112 @@ mod tests {
         assert_eq!(hits_after(HIT_MAX_FRAME), 1, "HIT_MAX_FRAME 2.0");
         assert_eq!(hits_after(HIT_MAX_FRAME + 0.001), 0, "HIT_MAX_FRAME 2.001");
         assert_eq!(hits_after(-0.5), 0, "a seek back");
+    }
+
+    /// The ease of `clock` between two beats (`hermite_ease`) replaces the exponential approach and
+    /// its snap at a distance of 0.002 beats: it ends on the beat, exactly, at rest, `2 CLOCK_STEP` after the
+    /// hit, never goes back (whatever speed it had) and never passes the beat.
+    #[test]
+    fn the_clock_eases_to_the_beat_and_stops_there_without_an_arrival_distance() {
+        let span = 2.0 * CLOCK_STEP;
+        for speed in [0.0, 1.0, 5.0, 40.0, -3.0] {
+            let mut last = 0.0;
+            for i in 0..=100 {
+                let (x, v) = hermite_ease(0.0, speed, 1.0, span * f64::from(i) / 100.0);
+                assert!(
+                    x >= last - 1e-12 && x <= 1.0 + 1e-12,
+                    "{speed}: {x} after {last}"
+                );
+                assert!(v >= -1e-9, "{speed}: speed {v}");
+                last = x;
+            }
+            assert_eq!(hermite_ease(0.0, speed, 1.0, span), (1.0, 0.0), "{speed}");
+            assert_eq!(hermite_ease(0.0, speed, 1.0, 10.0), (1.0, 0.0), "{speed}");
+        }
+        // Through the signals: a hit puts the clock on the next whole beat within the ease, and a
+        // hit in the middle of one carries on from where the clock is, as fast as it moves.
+        let hit = MusicValues {
+            hits: 1,
+            ..Default::default()
+        };
+        let mut rig = Rig::default();
+        let m = rig.step(MusicValues::default(), None, &Rhythm::default());
+        assert_eq!(m.clock, 0.0);
+        let mut last = 0.0;
+        let m = rig.step(hit, None, &Rhythm::default());
+        assert!(f64::from(m.clock) > last && m.clock < 1.0, "{}", m.clock);
+        last = f64::from(m.clock);
+        let m = rig.step(hit, None, &Rhythm::default());
+        assert!(f64::from(m.clock) >= last, "{} after {last}", m.clock);
+        let m = rig.hold(MusicValues::default(), None, &Rhythm::default(), 1.0);
+        assert_eq!(m.clock, 2.0);
+    }
+
+    /// The live level is the share of the time heard below the energy, with the time heard recently
+    /// counting more (`LEVEL_MEMORY`): the Fenwick history ranks as a sum over all levels does, a
+    /// pause (no time heard) adds nothing, and the rescale at 500 e-folds leaves the rank as it was.
+    #[test]
+    fn the_level_history_is_a_time_weighted_empirical_distribution() {
+        let mut history = LevelHistory::default();
+        assert_eq!(history.hear(0.3, 0.0), 0.5);
+        // Heard: 10 s at 0.2, then 10 s at 0.8 (the second counts more by e^(10/180)).
+        history.hear(0.2, 10.0);
+        history.hear(0.8, 10.0);
+        let (old, new) = (
+            10.0 * (10.0f64 / LEVEL_MEMORY).exp(),
+            10.0 * (20.0f64 / LEVEL_MEMORY).exp(),
+        );
+        let total = old + new;
+        let rank = history.hear(0.5, 0.0);
+        assert!((rank - old / total).abs() < 1e-12, "{rank}");
+        let rank = history.hear(0.8, 0.0);
+        assert!((rank - (old + 0.5 * new) / total).abs() < 1e-12, "{rank}");
+        // The same through all the levels: the prefix sums are the sums.
+        let by_hand: f64 = history.weight[..LevelHistory::level(0.8)].iter().sum();
+        assert!((history.below(LevelHistory::level(0.8)) - by_hand).abs() < 1e-9 * total);
+        // The top of the range has a level of its own.
+        assert_eq!(LevelHistory::level(1.0), LEVELS - 1);
+        // Hours of music: the weights never overflow and the rank is what it was.
+        let mut long = LevelHistory::default();
+        let mut ranks = Vec::new();
+        for i in 0..40_000 {
+            let energy = if i % 2 == 0 { 0.25 } else { 0.75 };
+            ranks.push(long.hear(energy, 5.0));
+        }
+        assert!(long.age / LEVEL_MEMORY <= LEVEL_RESCALE, "{}", long.age);
+        assert!(long.total.is_finite() && long.total > 0.0);
+        let (low, high) = (ranks[39_998], ranks[39_999]);
+        assert!(low > 0.2 && low < 0.3, "{low}");
+        assert!(high > 0.7 && high < 0.8, "{high}");
+    }
+
+    /// `TEMPO_JND` is one share of the tempo for both the step that starts a glide (once 2 bpm) and
+    /// the distance that ends it (once 0.5 bpm): a step of the target of 3 % does not start a glide at 120 bpm,
+    /// and one of 5 % does, a glide ends within 4 % of its target, and the share is the
+    /// same at 60 and 240 bpm.
+    #[test]
+    fn the_tempo_glide_starts_and_ends_at_one_share_of_the_tempo() {
+        assert_eq!(TEMPO_JND, 0.04);
+        for base in [60.0, 120.0, 240.0] {
+            let mut glide = TempoGlide::default();
+            glide.follow(base, (true, true), true, true, 0.05);
+            glide.follow(base * 1.03, (true, true), true, false, 0.05);
+            assert_eq!(glide.glide, 0.0, "{base}");
+            assert_eq!(glide.value, base * 1.03, "{base}");
+            glide.follow(base * 1.03 * 1.05, (true, true), true, false, 0.05);
+            assert!(
+                glide.glide > 0.0 && glide.value < base * 1.03 * 1.05,
+                "{base}"
+            );
+            // Within a share of the target it is over.
+            for _ in 0..200 {
+                glide.follow(base * 1.03 * 1.05, (true, true), true, false, 0.05);
+            }
+            assert_eq!(
+                (glide.glide, glide.value),
+                (0.0, base * 1.03 * 1.05),
+                "{base}"
+            );
+        }
     }
 }

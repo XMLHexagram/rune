@@ -1217,7 +1217,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 2] = [
+const WAVE_C: [WaveC; 10] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1230,6 +1230,102 @@ const WAVE_C: [WaveC; 2] = [
         parent: "",
         evidence: "test:onset_event_strengths_are_the_streams_own_and_at_least_the_pick_floor;anchor:P5-PARAMS.md#wc-c1a",
         commit: "b35c79c93",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
+        id: "TEMPO_STEP",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
+        id: "TEMPO_EXACT",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
+        id: "CLOCK_ARRIVED",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "the_clock_arrival_distance_is_gone_and_the_ease_ends_on_the_beat",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:the_clock_arrival_distance_is_gone_and_the_ease_ends_on_the_beat;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
+        id: "LEVEL_BINS",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "the_sixteen_level_bins_are_gone_and_the_history_is_a_fenwick_distribution",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:the_sixteen_level_bins_are_gone_and_the_history_is_a_fenwick_distribution;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
+        id: "LOCK_BEATS",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: one and a half periods, the edge between a beat on time and a beat missed)",
+        ),
+        value: "1.5",
+        parent: "",
+        evidence: "test:locked_falls_to_zero_after_one_and_a_half_beats_without_one;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
+        id: "TEMPO_JND",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: a Weber fraction of tempo, the middle of the 2 % to 6 % that listeners tell apart)",
+        ),
+        value: "0.04",
+        parent: "",
+        evidence: "test:the_tempo_glide_starts_and_ends_at_one_share_of_the_tempo;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`): a new constant of the level history.
+        id: "LEVELS",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: two to the tenth levels, a step of under a thousandth of the energy range)",
+        ),
+        value: "1024",
+        parent: "",
+        evidence: "test:the_level_history_is_a_time_weighted_empirical_distribution;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
+    },
+    WaveC {
+        // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`): a new constant of the level history.
+        id: "LEVEL_RESCALE",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: the exponent at which the weights, e^500 or 1.4e217, are far from the 1.8e308 an f64 holds)",
+        ),
+        value: "500.0",
+        parent: "",
+        evidence: "test:the_level_history_is_a_time_weighted_empirical_distribution;anchor:P5-PARAMS.md#wc-c1b",
+        commit: "960119f3c",
     },
     WaveC {
         // The live `feel` band, a row that was missed before Wave C: the literal at
@@ -1254,7 +1350,7 @@ const NONE_START_VZ_OUT: usize = 13;
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 34;
+const NONE_CEILING_VZ: usize = 29;
 const NONE_CEILING_VZ_OUT: usize = 13;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.

@@ -145,31 +145,31 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 | `CHART_HIT_MIN` | visualizer | `src/scene/signals.rs:26` | chart lead-stream onset strength that makes a hit: `src/scene/signals.rs:166` (chart_onsets) | no |
 | `LIVE_HIT_MIN` | visualizer | `src/scene/signals.rs:29` | live onset level that makes a hit: `src/scene/signals.rs:179` (live_onset +1) | no |
 | `HIT_MAX_FRAME` | visualizer | `src/scene/signals.rs:32` | largest song-time step in one frame in which hits are still counted: `src/scene/signals.rs:98` (tick +1) | no |
-| `TEMPO_STEP` | visualizer | `src/scene/signals.rs:204` | tempo change that restarts the tempo glide: `src/scene/signals.rs:352` (follow) | no |
-| `TEMPO_EXACT` | visualizer | `src/scene/signals.rs:207` | distance under which the tempo counts as reached: `src/scene/signals.rs:358` (follow) | no |
-| `TEMPO_FEEL_SLOW` | visualizer | `src/scene/signals.rs:213` | tempo (bpm) that the slowest feel stands for: `src/scene/signals.rs:320` (tempo_from_feel) | no |
-| `TEMPO_FEEL_FAST` | visualizer | `src/scene/signals.rs:214` | tempo (bpm) that the fastest feel stands for: `src/scene/signals.rs:320` (tempo_from_feel) | no |
-| `CLOCK_ARRIVED` | visualizer | `src/scene/signals.rs:218` | distance under which the clock counts as arrived at its target: `src/scene/signals.rs:591` (run_clock) | no |
-| `METER_MIN` | visualizer | `src/scene/signals.rs:223` | lowest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:476` (tick +1) | no |
-| `METER_MAX` | visualizer | `src/scene/signals.rs:224` | highest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:476` (tick +1) | no |
-| `LOCK_BEATS` | visualizer | `src/scene/signals.rs:227` | beats without a beat event after which the lock is lost: `src/scene/signals.rs:613` (follow_lock) | no |
-| `LOCK_SMOOTH` | visualizer | `src/scene/signals.rs:229` | time constant of the smoothed `locked` value: `src/scene/signals.rs:614` (follow_lock) | no |
-| `LEVEL_BINS` | visualizer | `src/scene/signals.rs:244` | bins of the heard-level history that the level rank reads: `src/scene/signals.rs:398` (follow), `src/scene/signals.rs:436` (default), `src/scene/signals.rs:663` (level) | no |
-| `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:245` | time constant of the level history's forgetting: `src/scene/signals.rs:659` (level) | no |
-| `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:246` | section energy that reads 0 intensity: `src/scene/signals.rs:642` (follow_energy) | no |
-| `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:247` | section energy span that reads full intensity: `src/scene/signals.rs:642` (follow_energy) | no |
-| `CUE_LIFT` | visualizer | `src/scene/signals.rs:250` | rise of the section energy that makes a cue a lift: `src/scene/signals.rs:686` (cues) | no |
-| `CUE_LOCKED` | visualizer | `src/scene/signals.rs:265` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:699` (cues) | no |
-| `NOTE_RISE` | visualizer | `src/scene/signals.rs:272` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:742` (notes +4) | no |
-| `NOTE_SLOW` | visualizer | `src/scene/signals.rs:274` | time constant of the slow average of the mids: `src/scene/signals.rs:754` (notes) | no |
-| `NOTE_GAP` | visualizer | `src/scene/signals.rs:276` | least time between two notes (chart and live): `src/scene/signals.rs:731` (notes +15) | no |
-| `NOTE_MIN_STRENGTH` | visualizer | `src/scene/signals.rs:279` | weakest strength a live note gets: `src/scene/signals.rs:750` (notes) | no |
-| `CHART_NOTE_MIN` | visualizer | `src/scene/signals.rs:280` | chart harmonic onset strength that makes a chart note: `src/scene/signals.rs:730` (notes) | no |
-| `BAND_ATTACK` | visualizer | `src/scene/signals.rs:288` | attack time of the smoothed band levels: `src/scene/signals.rs:772` (follow_bands) | no |
-| `BAND_RELEASE` | visualizer | `src/scene/signals.rs:289` | release time of the smoothed band levels: `src/scene/signals.rs:774` (follow_bands) | no |
-| `IMPACT_LEVEL` | visualizer | `src/scene/signals.rs:292` | onset level above which an impact can fire: `src/scene/signals.rs:788` (impacts +1) | no |
-| `IMPACT_DRIVE` | visualizer | `src/scene/signals.rs:293` | drive above which an impact can fire: `src/scene/signals.rs:792` (impacts) | no |
-| `IMPACT_GAP` | visualizer | `src/scene/signals.rs:294` | least time between two impacts: `src/scene/signals.rs:793` (impacts) | no |
+| `TEMPO_STEP` | visualizer | deleted (was `src/scene/signals.rs:204` at `960119f3c`) | at that commit: tempo change that restarts the tempo glide; deleted in Wave C C1b (pre-registered, `P5-PARAMS.md#wc-c1b`): replaced by a share of the tempo, `TEMPO_JND` | no |
+| `TEMPO_EXACT` | visualizer | deleted (was `src/scene/signals.rs:207` at `960119f3c`) | at that commit: distance under which the tempo counts as reached; deleted in Wave C C1b (pre-registered, `P5-PARAMS.md#wc-c1b`): replaced by a share of the tempo, `TEMPO_JND` | no |
+| `TEMPO_FEEL_SLOW` | visualizer | `src/scene/signals.rs:213` | tempo (bpm) that the slowest feel stands for: `src/scene/signals.rs:421` (tempo_from_feel) | no |
+| `TEMPO_FEEL_FAST` | visualizer | `src/scene/signals.rs:214` | tempo (bpm) that the fastest feel stands for: `src/scene/signals.rs:421` (tempo_from_feel) | no |
+| `CLOCK_ARRIVED` | visualizer | deleted (was `src/scene/signals.rs:218` at `960119f3c`) | at that commit: distance under which the clock counts as arrived at its target; deleted in Wave C C1b (pre-registered, `P5-PARAMS.md#wc-c1b`): replaced by a Hermite ease that ends on the beat exactly | no |
+| `METER_MIN` | visualizer | `src/scene/signals.rs:223` | lowest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:592` (tick +1) | no |
+| `METER_MAX` | visualizer | `src/scene/signals.rs:224` | highest beats per bar a chart's bar may be clamped to (a mirror of the analyzer's meter range): `src/scene/signals.rs:592` (tick +1) | no |
+| `LOCK_BEATS` | visualizer | `src/scene/signals.rs:228` | beats without a beat event after which the lock is lost: `src/scene/signals.rs:737` (follow_lock) | no |
+| `LOCK_SMOOTH` | visualizer | `src/scene/signals.rs:230` | time constant of the smoothed `locked` value: `src/scene/signals.rs:738` (follow_lock) | no |
+| `LEVEL_BINS` | visualizer | deleted (was `src/scene/signals.rs:244` at `960119f3c`) | at that commit: bins of the heard-level history that the level rank reads; deleted in Wave C C1b (pre-registered, `P5-PARAMS.md#wc-c1b`): replaced by a 1024-level time-weighted empirical distribution | no |
+| `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:245` | time constant of the level history's forgetting: `src/scene/signals.rs:371` (LevelHistory::hear) | no |
+| `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:246` | section energy that reads 0 intensity: `src/scene/signals.rs:766` (follow_energy) | no |
+| `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:247` | section energy span that reads full intensity: `src/scene/signals.rs:766` (follow_energy) | no |
+| `CUE_LIFT` | visualizer | `src/scene/signals.rs:250` | rise of the section energy that makes a cue a lift: `src/scene/signals.rs:795` (cues) | no |
+| `CUE_LOCKED` | visualizer | `src/scene/signals.rs:265` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:808` (cues) | no |
+| `NOTE_RISE` | visualizer | `src/scene/signals.rs:272` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:851` (notes +4) | no |
+| `NOTE_SLOW` | visualizer | `src/scene/signals.rs:274` | time constant of the slow average of the mids: `src/scene/signals.rs:863` (notes) | no |
+| `NOTE_GAP` | visualizer | `src/scene/signals.rs:276` | least time between two notes (chart and live): `src/scene/signals.rs:840` (notes +15) | no |
+| `NOTE_MIN_STRENGTH` | visualizer | `src/scene/signals.rs:279` | weakest strength a live note gets: `src/scene/signals.rs:859` (notes) | no |
+| `CHART_NOTE_MIN` | visualizer | `src/scene/signals.rs:280` | chart harmonic onset strength that makes a chart note: `src/scene/signals.rs:839` (notes) | no |
+| `BAND_ATTACK` | visualizer | `src/scene/signals.rs:288` | attack time of the smoothed band levels: `src/scene/signals.rs:881` (follow_bands) | no |
+| `BAND_RELEASE` | visualizer | `src/scene/signals.rs:289` | release time of the smoothed band levels: `src/scene/signals.rs:883` (follow_bands) | no |
+| `IMPACT_LEVEL` | visualizer | `src/scene/signals.rs:292` | onset level above which an impact can fire: `src/scene/signals.rs:897` (impacts +1) | no |
+| `IMPACT_DRIVE` | visualizer | `src/scene/signals.rs:293` | drive above which an impact can fire: `src/scene/signals.rs:901` (impacts) | no |
+| `IMPACT_GAP` | visualizer | `src/scene/signals.rs:294` | least time between two impacts: `src/scene/signals.rs:902` (impacts) | no |
 | `PULSE_CONFIDENCE` | visualizer | deleted (was `src/scene/inputs.rs:19` at `5f85f39e8`) | at that commit: live confidence from which the live beat counts as trusted: `src/scene/inputs.rs:322` (beat_trusted); deleted in Phase 5d-0 (Owner decision O6, `#o6`) | yes: `rhythm.confidence` is 0 without a chart after `trusted_rhythm`, so the `>=` never decides there; with a chart `has_chart` short-circuits it |
 | `MAX_WALL_DT` | visualizer | `src/scene/inputs.rs:18` | longest wall-clock step one frame advances: `src/scene/inputs.rs:282` (tick) | no |
 | `MAX_JUMP` | visualizer | `src/scene/inputs.rs:287` | most beats, bars or sections one frame may cross before the jump is counted as a seek: `src/scene/inputs.rs:293` (tick) | no |
@@ -237,7 +237,7 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 | `SILENT_POWER` | visualizer | `src/rhythm.rs:71` | power under which the live energy is 0 (energy): `src/rhythm.rs:177` (rhythm) | no: kick/snare/hat/energy pass through `trusted_rhythm` unchanged |
 | `onset event strength` | visualizer | deleted (was `src/chart.rs:1019` at `b35c79c93`) | at that commit: the strength a scene gets for a low, mid or high chart onset event, clamped to 0.05..1: `src/chart.rs:1019` (events_in); deleted in Wave C C1a (bytes-identical): the chart's own event strength is at least `pick_floor` (0.2), so the 0.05 never bound; `events_in` clamps to 0..1 as it does a beat's (`P5-PARAMS.md#wc-c1a`) | no |
 | `section accent strength` | visualizer | `src/chart.rs:1032` | the strength a scene gets for a section-start accent event: `src/chart.rs:1032` (events_in: a section start's accent strength is the section energy clamped to 0.5..1), read as `ev.strength` by the same three scenes for the `Accent` kind (EV_ACCENT) | no |
-| `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:319` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:319` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
+| `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:420` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:420` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
 
 ## Live CPU
 
@@ -692,3 +692,13 @@ The exact cells are in `PARAMS.md` and `tests/ledger.rs`, in the same words. *Re
 ## wc-c1a
 
 Wave C C1a (TASK-4.39), **bytes-identical**: the inline row `onset event strength` (`chart.rs:1019`, `clamp(0.05, 1.0)`) is deleted. The analyzer gives a low, mid or high stream event the strength `round(odf, 2)` of a peak that `pick` accepted only at `pick_floor` (0.2) or above, and `drum.rs` keeps a `mid` event only while its strength times the weight stays at `pick_floor` or above, so the floor of 0.05 never bound on a chart the analyzer made, and `pick_floor` has been 0.2 since the port (`40f8e9ad0`). `events_in` clamps to 0..1 as it does a beat's strength (`chart.rs:1000`). The test `onset_event_strengths_are_the_streams_own_and_at_least_the_pick_floor` checks a chart made from audio and the pinned V1 to V4 charts: every stream event is at or above `pick_floor`, and the event told to a scene is the stream's own. The 864 dev charts are held to the base run byte for byte (`chart-analyzer/P5-PARAMS.md#wc-c1a`).
+
+## wc-c1b
+
+Wave C C1b (TASK-4.39), **pre-registered behaviour changes** of the visualizer's clock and level signals, in the sub-phase's own commit (never with a bytes-identical change): what moves and why. The eval tools of the analyzer do not read these values; the live evaluation (`live_eval --fields`) shows the size of each change against the W_B base.
+
+- `TEMPO_STEP` (2 bpm) and `TEMPO_EXACT` (0.5 bpm) are deleted and replaced by one share of the tempo, `TEMPO_JND` (0.04): a glide of `tempo` or `beat_tempo` starts when the target steps by more than 4 % and ends within 4 % of the target. The class is `C (derivation)`: the 2 % to 6 % range of tempo discrimination is quoted from the literature (Drake and Botte 1993 as quoted; the paper was not read), so there is no standard to conform to and the row is not class A. Test `the_tempo_glide_starts_and_ends_at_one_share_of_the_tempo`.
+- `CLOCK_ARRIVED` (0.002 beats) is deleted. The ease of `clock` between two beats, without a beat to trust, is a cubic Hermite curve of twice `CLOCK_STEP` that ends on the beat exactly and at rest, starts from where the clock is and as fast as it moves (the start speed held to `3 (to - from) / T`, the Fritsch and Carlson bound, and not below 0, so it never goes back and never passes the beat), and so has no distance at which to snap. Test `the_clock_eases_to_the_beat_and_stops_there_without_an_arrival_distance`.
+- `LOCK_BEATS` 2.5 to 1.5 (`C (derivation)`): 1.5 periods are the edge between a beat on time and a beat missed (the same edge as `Params::skipped_beat`). `LOCK_SMOOTH` (row 84) is untouched. Test `locked_falls_to_zero_after_one_and_a_half_beats_without_one`.
+- `LEVEL_BINS` (16) is deleted. The rank of the slow energy without a chart is the share of the time heard below it (plus half of that at it) in a 1024-level empirical distribution held in a Fenwick tree, with the time heard weighting a sample by `d e^(age / LEVEL_MEMORY)` (the same forgetting as before, kept in exponent form and scaled back when the exponent passes 500, so that it never overflows). Only the music heard adds to it: a pause, a seek or a new song adds no time, where the wall seconds of a paused frame did. Test `the_level_history_is_a_time_weighted_empirical_distribution`.
+
