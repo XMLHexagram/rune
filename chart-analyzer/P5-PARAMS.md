@@ -1924,3 +1924,91 @@ Candidate (b): the `feel_fast` rule with the extra condition `w_song >= 0.5` (th
 
 - acc1 0.6333 for both the current rule and (b); out-of-fold gain +0.0000 [+0.0000, +0.0000]; 0.0 % of the out-of-fold tracks change tempo; step and cumulative gates PASS, `plan_eval`: beats unchanged; `same_beat_presence` PASS, `drum_auc` 0.9719 to 0.9719.
 - Outcome of the nested protocol: none (no response). On dev the extra condition changes no track, so it shows no truth improvement and no regression; the production rule is unchanged. (`select` exits with 1 because the decision is REJECT.)
+
+## Wave B
+
+Wave B asks one question: may any of four front-end fields of `Params::default()` leave `C (policy-frozen: v1_frozen)`? The four are `compression`, `raw_mid.lag`, `raw_harmonic.lag` and `chroma_compression`. The chart path and the scan path run separate fronts, and the model reads the front only through the literal `Params::v1_frozen()` (`compat_v1::Extractor`). So a new default for a field changes the charts and nothing in the 285-D vector. `v1_frozen`, `compat_v1.rs` and the model weights do not change in this wave.
+
+### Pre-registration (Wave B)
+
+This section is committed after the tools of B0 (the commits before it) and before the first B1 run. Nothing below may change after the first B1 run. A change is a new pre-registration for a later wave.
+
+**Base.** `W_A = 1edd92fd8` (the Wave A freeze, branch `viz-wave-a`). Wave B is a stack on that commit. B0 changes no shipped byte: the 864-dev `chart_fnv` and `bundle_fnv` of `eval compare --strict` and `plan_eval compare --strict`, and the 285-D `features.jsonl`, are equal to those of `W_A`.
+
+#### Background signal (not evidence)
+
+The four candidates come from one earlier sensitivity scan (P5b, 54 rows, 838 non-corpus dev tracks, a build before Wave A). The paired differences below have no grouping and no cell balance. They only shaped the grids. Because the four were picked after that scan, the family-wise test of the next section is the guard against the selection.
+
+| Candidate | Metric | Mean change | Remark |
+|---|---|---|---|
+| `compression` 1000 to 500 | `beat_f` | +0.0054 | 19 tracks change bpm by more than 4 % |
+| `raw_mid.lag` 2 to 3 | `down_f` | +0.0093 | 90 % half-width about 0.0064; 1 track changes bpm by more than 4 % |
+| `raw_harmonic.lag` 4 to 3 | `onset_f_harmonic` | +0.0159 | 24 of 25 SMD tracks rise; lag 5 lowers all 25; bpm does not change |
+| `chroma_compression` 100 to 200 | `down_f` | +0.0053 | only 5 of 810 tracks change |
+
+Expected outcome, written down before the run, for the report to compare with: `raw_harmonic.lag` is the most likely to pass. `compression` is likely to be stopped by the tempo gate of `plan_eval`. `raw_mid.lag` is likely to be underpowered or stopped by a gate. `chroma_compression` is likely to show no response. We expect 0 or 1 row to become `D (fit)`. The `none` count stays 71.
+
+#### Common rules
+
+1. **Data.** The 838 non-corpus dev tracks. The 26 corpus tracks are reported and not scored. The outer folds are those of `P5-FOLDS.json` (`FOLDS_SHA256 = b94da0c4…`, 703 groups, seed `0x5EED_0005`). A group is never split. The nested selection is `eval select --folds`. The test split is not read in B1 (every tool takes `--split dev`).
+2. **Bootstrap.** A deterministic group bootstrap with B = 10000 draws (`--reps 10000`). The seed is the `seed` of `P5-FOLDS.json` and the key of `select.rs`. The 95 % bounds (`lo95`, `hi95`), the 90 % half-width used for power and the p-value all come from the same 10000 draws.
+3. **Preconditions.**
+   - Response: at least 5 % of the scored tracks change their main metric.
+   - Power (`--power fit-oof`): the 90 % half-width of the out-of-fold estimate of the final choice is at most δ. `Plateau` and `IncumbentConfirmed` still ask every screened run to meet it. An accepted fit that is not powered is `underpowered`.
+   - δ is `delta_for` of the metric: 0.005 for the F and accuracy metrics, 0.01 for `chart_note_f`.
+4. **One factor is accepted when all of the following hold.**
+   1. The out-of-fold gain of the main metric has `lo95 > 0.002` (`MIN_GAIN`).
+   2. Holm rejects the null (see 5).
+   3. At least 4 of the 5 outer folds choose the same value (`MIN_STABLE_FOLDS`).
+   4. `eval compare` passes for both the step (`W_A` to run) and the cumulative (`2a074e572`, where Wave A began, to run) comparison, with O8.
+   5. `plan_eval compare` passes for both, with the current tempo gate and no relaxation. Every `select` call passes `--plan-when always`, so that a candidate which does not move the grid (`raw_harmonic.lag`) is also checked.
+   6. The P3b dual gate passes.
+   7. The constraints `same_beat_presence` and `drum_auc` (a fall of at most 0.01 from the current run) pass.
+5. **Holm (family fixed at m = 4).** For factor i the null is H0: Δ_i ≤ 0.002 (one-sided), where Δ_i is the out-of-fold gain of the final choice. The empirical p-value is p_i = (1 + #{Δ*_b ≤ 0.002}) / (B + 1) over the B = 10000 draws. A factor that has no out-of-fold estimate, or ends as `NoResponse`, `Underpowered` or a refused end point, or fails `nested_eligibility`, has p_i = 1 and **stays in the family**: m is 4 whatever happens and is never made smaller afterwards. The p-values are sorted from the smallest. The factor of rank k is rejected only if p ≤ 0.025 / (4 − k + 1) for it and for every factor before it. The first factor that is not rejected stops the procedure. With B = 10000 the smallest p-value is about 1e-4, below the strictest threshold 0.025 / 4 = 0.00625. The tool is `eval holm --family 4 --min-gain 0.002 --alpha 0.025 [--excluded FACTOR]... FILE...`. Its input is the file of `eval select --export-oof` of each factor (`factor`, `objective`, `final_choice`, `folds_choosing`, `lo95`, `hi95`, `lo90`, `hi90`, `draws`, `outcome`). `--excluded` names a factor whose final choice is a refused end point.
+6. **End points.** For a continuous field, the two ends of the grid are refused. If the final choice is an end point, the outcome is `swept, unstable: optimum outside the pre-registered grid`, and the grid is not widened. For an integer lag, lag 1 is the lower limit of its domain and may be chosen. The other end is refused.
+7. **Execution.** `--front-cache` is not used (the front fields are refused by `front_cache.rs`): each candidate has a full run. Each candidate has one cache folder for its None and Some runs. The four single-factor decisions start from the same incumbent (the `W_A` defaults) and each ends in its own `select --export-oof` and then one `eval holm`. Holm is done once. The combination step does not change a Holm result. It can only remove factors that passed.
+
+#### The four factors
+
+| Factor | Incumbent | Grid | Refused end points | Main metric (δ) | Guards (gates, also reported as out-of-fold gain) |
+|---|---|---|---|---|---|
+| `compression` | 1000 | 250, 354, 500, 707, 1414, 2000 (half octave steps) | 250, 2000 | `beat_f` (0.005) | `acc1`, `down_f`, `meter_acc`, `onset_f_harmonic`; constraints `same_beat_presence`, `drum_auc` |
+| `raw_mid.lag` (`lo`/`hi` stay 160/4000) | 2 | 1, 3, 4 | 4 | `down_f` (0.005) | `beat_f`, `acc1`, `meter_acc`, `onset_f_harmonic`; same constraints |
+| `raw_harmonic.lag` (`lo`/`hi` stay 250/5000) | 4 | 1, 2, 3, 5 | 5 | `onset_f_harmonic` (0.005; the 25 SMD tracks) | `chart_note_f` (0.01); same constraints; see below |
+| `chroma_compression` | 100 | 25, 50, 200, 400 | 25, 400 | `down_f` (0.005) | `meter_acc`, `beat_f`, `acc1` as ordinary guards through `eval compare` and `plan_eval`; also the number of tracks whose `slow_taken` flips; same constraints |
+
+- **`raw_harmonic.lag`: a code trace says tempo, beat and meter do not read the harmonic stream.** The pre-registered check is that `beat_f`, `acc1`, `down_f`, `meter_acc` and the bpm of every track do not change. If one track changes, the work stops, the case is reported, and the Lead decides.
+- **`chroma_compression`**: the chroma goes to `meter_and_downbeats_raw` and then to `keeps_slow_grid`, so it can change the grid and the tempo. This is why it has ordinary guards, not an invariant.
+
+#### Outcomes and labels (no relabelling)
+
+| Outcome | Default value | Label |
+|---|---|---|
+| A single factor is `Fit`, Holm rejects, the rules above all hold and the combination keeps it | the chosen value | `D (fit)`, see "Upgrade" |
+| The main metric passes and a gate stops it (the tempo gate included) | unchanged | stays `C (policy-frozen: v1_frozen)`; this file records "swept, blocked by …" |
+| Holm does not reject | unchanged | stays `C`; this file records "not significant after Holm (m = 4)" |
+| `IncumbentConfirmed`, `Plateau`, `NoResponse`, `Underpowered`, `SweptUnstable`, a refused end point | unchanged | stays `C`; the result is recorded only |
+
+**Upgrade.** For each field that passes:
+
+- `WAVE_B` (`tests/ledger.rs`) gets one entry: from `C (policy-frozen: v1_frozen)`, to `D (fit)`, the new value, the evidence `anchor:P5-PARAMS.md#wave-b-<field>;test:<name>` and the commit. `<name>` is a real `#[test]` whose body names the field (for example `wave_b_default_<field>_is_the_fit_and_v1_frozen_is_unchanged`). It asserts the new default and the unchanged `v1_frozen` value.
+- The field leaves `POLICY_FROZEN` and the `same!` list of `policy_frozen_fields_equal_v1_frozen`.
+- The row in `chart-analyzer/PARAMS.md` becomes `D (fit)`. Its source cell holds the bare file names `chart-analyzer/P5-PARAMS.md` and `chart-analyzer/P5-FOLDS.json`. The anchor is in the note, with this text: compat still uses the `v1_frozen` literal; the production paths are separate; a joint path would have to fork after the mask.
+- The class counts become A 22 / B 15 / C 89 − k / D 18 + k / E 10 / none 71 (k fields upgraded). `FROZEN_NONE` does not change.
+
+#### Combination and stop loss
+
+- Only factors that passed alone (with Holm) go into a combination. Groups: F1 is `compression`, `raw_mid.lag`, `raw_harmonic.lag` (the onset curves of the log spectrum); F2 is `chroma_compression`.
+- Order: (1) if two or more of F1 passed, set them together and run once; (2) add the factors of F2 that passed and run the full combination once. Each combination is one candidate. It has to pass rules 4.4 to 4.7 and the report gives the out-of-fold gain and `lo95` of each member under the combination.
+- If a combination fails, the member with the largest Holm p-value is removed (a tie goes to the smaller `lo95`, which is removed first), then the rest is run again. There are at most k − 1 such steps. The order is fixed here.
+- A failed field keeps its value and its label. No grid is widened, no main metric changes, no gate changes. Those belong to a new pre-registration.
+
+#### Cost
+
+One 838-track `eval` takes about 82 seconds with several workers. Each candidate needs a None and a Some `eval`, `plan_eval` (`--seeds 5`) and the SMD `note_eval chart`. There are 17 grid points and at most three combination or fall-back runs. B = 10000 adds work to the selection only. Long jobs run as background scripts.
+
+#### Gates of the next steps
+
+- **B2** (a behaviour commit per field, one more for a combination): `eval compare`, `plan_eval compare`, P3b, `note_eval chart` (None and Some, no worse by 0.01), `note_eval live` (6 settings, 0 differing tracks, because the live path does not read `Params`), `live_eval --fields` (all 20 fields, 0 of 80 rows changed), `perf_gate` (3 matrices, 5 runs, CPU and wall at most 1.02 times `W_A`), the 38-row RSS check, the 19-track `rss_scan`, and the 285-D `features.jsonl` byte for byte equal to `W_A`. `gates-b.sh` (`WB_MODE=b2`) runs the first group. A hand test on a development build follows, because `raw_harmonic.lag` changes the notes.
+- **B3** (one 888-test run on the frozen commit; it confirms and does not select): a field that fails goes back to its `v1_frozen` value and to class `C`; no value is retuned from the test result.
+- If B1 passes no factor, B2 is skipped and B3 reduces to the 285-D 888 of 888 check and the Wave A comparison.
