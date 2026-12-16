@@ -12,6 +12,8 @@
 #   WA_EVAL_DATA     evaluation data        WA_CORPUS   tools/chart corpus
 #   WA_PRIORS_FINAL  the dev priors         WA_TONE_MODEL the 285-D model file
 #   WA_LIVE_TRACKS   a file with one dev track path per line (the 10 tracks of `live_eval`)
+#   WA_LIVE_BASE_FIELDS  the per-field live_eval JSON (`--fields`) of a head with the same live code
+#                    (Wave A2's head-fields.json); the base binary of WA_BASE_BIN predates `--fields`
 #   WA_REF_BASE      the commit A3 starts from (for the hygiene checks)
 #   WA_A3_STRICT     1 (default): every merged item of A3 is bytes-identical on dev, so `eval compare --strict`
 #                    and `plan_eval compare --strict` against WA_BASE_RUN must find 0 differences; 0: a
@@ -23,6 +25,7 @@ V=${WA_REPO:?set WA_REPO}; G=${WA_GATES:?set WA_GATES}; BR=${WA_BASE_RUN:?set WA
 D=${WA_EVAL_DATA:?set WA_EVAL_DATA}; CORPUS=${WA_CORPUS:?set WA_CORPUS}
 PRI=${WA_PRIORS_FINAL:?set WA_PRIORS_FINAL}; TRACKS=${WA_LIVE_TRACKS:?set WA_LIVE_TRACKS}
 R_BASE=${WA_REF_BASE:?set WA_REF_BASE}; STRICT=${WA_A3_STRICT:-1}
+LBF=${WA_LIVE_BASE_FIELDS:?set WA_LIVE_BASE_FIELDS}
 export SEMANTIC_TONE_MODEL_FILE=${WA_TONE_MODEL:?set WA_TONE_MODEL}
 mkdir -p "$G/bin" "$G/head-run"
 cd "$V" || exit 1
@@ -75,11 +78,10 @@ cmp "$BR/features.jsonl" "$H/features.jsonl" > "$H/features.cmp" 2>&1; echo "fea
 # ---- The live path (A3 changes no live code: the head is equal to the base, field by field).
 L=$G/live; mkdir -p "$L"
 live() { local bin=$1 out=$2; shift 2; "$bin" run "${common[@]}" --tracks "$TRACKS" "$@" --out "$out"; }
-[ -f "$BR/live-fields.json" ] || "$BB/live_eval" run "${common[@]}" --tracks "$TRACKS" --fields --out "$BR/live-fields.json" > "$G/base-live-fields.log" 2>&1
 run live-head live "$BIN/live_eval" "$L/head.json"
 run live-head-vs-base "$BIN/live_eval" compare "$BR/live.json" "$L/head.json"
 run live-head-fields live "$BIN/live_eval" "$L/head-fields.json" --fields
-run live-head-vs-base-fields "$BIN/live_eval" compare "$BR/live-fields.json" "$L/head-fields.json"
+run live-head-vs-base-fields "$BIN/live_eval" compare "$LBF" "$L/head-fields.json"
 
 # ---- Source hygiene.
 $GIT log --format='%H%n%B%n----' "$R_BASE"..HEAD > "$G/messages.txt"
