@@ -6,9 +6,10 @@
 #[path = "support/compat_v1_fixtures.rs"]
 mod fixtures;
 
-use chart_analyzer::analyze;
 use chart_analyzer::compat_v1::{CollectRows, Extractor, SemanticToneExtract};
+use chart_analyzer::front::front_with;
 use chart_analyzer::front::{CHOP, CN, Stft, hz_bin};
+use chart_analyzer::{Params, analyze, analyze_with};
 use serde_json::Value;
 
 /// The oracle was recorded on aarch64 with a release build. There every `f64` must match to
@@ -289,6 +290,48 @@ fn every_clip_matches_the_oracle() {
         check(clip.name, &x, &coarse, &g);
         rows_keep_their_bins(clip.name, &clip.pcm, &coarse);
     }
+}
+
+/// I-iso (`P5-PARAMS.md#wave-b`): the modern defaults are free to leave `Params::v1_frozen()`
+/// (Wave B may move four of them), and the compat path does not follow. The thawed defaults
+/// change the modern front end and chart, and the compat output stays the oracle's, bit for bit
+/// as the frozen front end gives it.
+#[test]
+fn thawed_modern_defaults_do_not_reach_compat_v1() {
+    let g = golden();
+    // The four Wave B knobs, each moved to a value of its pre-registered grid.
+    let mut thawed = Params::v1_frozen();
+    thawed.compression = 500.0;
+    thawed.raw_mid.lag = 3;
+    thawed.raw_harmonic.lag = 3;
+    thawed.chroma_compression = 200.0;
+    assert_ne!(thawed, Params::v1_frozen());
+
+    let mut chart_moved = false;
+    for clip in fixtures::clips() {
+        let (x, coarse) = extract_rows(&clip.pcm, None);
+        // The compat output is the oracle's...
+        check(clip.name, &x, &coarse, &g);
+        // ...and is the `v1_frozen` front end, not the thawed one.
+        let frozen = front_with(&clip.pcm, &Params::v1_frozen());
+        let modern = front_with(&clip.pcm, &thawed);
+        assert_eq!(x.front.raw_mid, frozen.raw_mid, "{}: raw_mid", clip.name);
+        assert_eq!(x.front.raw_harmonic, frozen.raw_harmonic, "{}", clip.name);
+        assert_eq!(x.front.flux, frozen.flux, "{}: flux", clip.name);
+        assert_eq!(x.front.chroma, frozen.chroma, "{}: chroma", clip.name);
+        // The modern front end does follow the thawed values, in every one of the four.
+        assert_ne!(modern.raw_mid, frozen.raw_mid, "{}: raw_mid", clip.name);
+        assert_ne!(modern.raw_harmonic, frozen.raw_harmonic, "{}", clip.name);
+        assert_ne!(modern.flux, frozen.flux, "{}: flux", clip.name);
+        assert_ne!(modern.chroma, frozen.chroma, "{}: chroma", clip.name);
+        // And the compat output does not move when the thawed analysis has run before it.
+        let _ = analyze_with(&clip.pcm, &thawed).unwrap();
+        let (again, again_rows) = extract_rows(&clip.pcm, None);
+        check(clip.name, &again, &again_rows, &g);
+        assert_eq!(again.onset_strength, x.onset_strength);
+        chart_moved |= analyze_with(&clip.pcm, &thawed).unwrap() != analyze(&clip.pcm);
+    }
+    assert!(chart_moved, "the thawed values change some modern chart");
 }
 
 #[test]
