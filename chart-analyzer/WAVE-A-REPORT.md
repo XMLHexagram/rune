@@ -1,6 +1,6 @@
 # Wave A report (TASK-4.39)
 
-Wave A is the work after Phase 5 (`2a074e572`) that changes no result the user can see: memory, speed, redundant parameters, and the clock of the live path. This file lists what was merged, what was rejected, and the one 888-test confirmation. It was written after the final freeze. No `*/src/` file changed after the freeze commit `FROZEN_HEAD_2` below.
+Wave A is the work after Phase 5 (`2a074e572`) that keeps the offline analysis results unchanged (charts, plans and 285-D vectors) and changes memory, speed, redundant parameters and the live path. Two live-path changes are fixes on purpose: the beat tracker reset at a track change (A2b-1) and the frame-rate independent song clock (A2b-3). This file lists what was merged, what was rejected, and the one 888-test confirmation. It was written after the final freeze. No `*/src/` file changed after the freeze commit `FROZEN_HEAD_2` below.
 
 Raw run files are not in the repository. They are in the directories that `tools/wave-a/gates-a4.sh` reads from the environment (`WA_TEST_V1`, `WA_TEST_V2`).
 
@@ -9,9 +9,9 @@ Raw run files are not in the repository. They are in the directories that `tools
 | item | outcome |
 |---|---|
 | A1a streaming | merged: the scan holds neither the whole coarse rows nor the whole PCM statistics |
-| A1b SIMD | merged: bit-for-bit equal sorting network, 15 % to 33 % faster |
+| A1b SIMD | merged: bit-for-bit equal sorting network, 15 % to 33 % less CPU time |
 | A2a | merged: `SILENCE` and `CUE_LIFT` removed as redundant (`none` -2) |
-| A2b-1 | merged: one set of PCM marks per ring; replay by arrival |
+| A2b-1 | merged: the beat tracker resets cleanly at a track change; later hardening gives each ring its own PCM marks |
 | A2b-2 | not merged (stop rule, see 4.3) |
 | A2b-3 | merged: the song clock pulls per second; a pause is an edge |
 | A3a | merged: `skipped_beat` derived (`none` -1), `tempo_win` and `feel_win` share one default, the tempo path runs in continuous time |
@@ -38,13 +38,13 @@ The coarse rows and the PCM statistics are no longer kept for the whole song. A 
 
 ### A1b: sorting network
 
-The median filter uses a pruned Batcher network of 17 lines. The network is proved on all `2^17` inputs of 0 and 1, and a gate checks that the inputs are non-negative and finite (the domain where the network and the old sort agree). On the 3 by 5 `perf_gate` grid, all 8 cells are faster by 15 % to 33 % (CPU time 0.666 to 0.854 of the base). A counting allocator shows the heap peak grows by +11,132 B in one case and +256 B in the other. The gate shows 38 lines where macOS `maxrss` moved without a change in the allocator count. The Lead judged them to be measurement noise, and they are kept in the gate output.
+The median filter uses a pruned Batcher network of 17 lines. The network is proved on all `2^17` inputs of 0 and 1, and a gate checks that the inputs are non-negative and finite (the domain where the network and the old sort agree). On the `perf_gate` grid (8 cells, tracks m1 to m3 and the 19-track set, 5 alternating repeats), all 8 cells use 15 % to 33 % less CPU time (0.666 to 0.854 of the base). Wall time is 0.671 to 0.911 of the base; the smallest gain is `chart_decode_some`, 8.9 % faster. A counting allocator shows the heap peak grows by +11,132 B in one case and +256 B in the other. The RSS table has 38 rows. Two rows were over the per-row limit and the row-by-row rule said FAIL: `ballad_celine_titanic.flac` `chart_decode_none` (27,808 kB against 26,640 kB) and the Ravel track `bundle_decode_none` (60,208 kB against 57,456 kB). The ratio of the sums over all 38 rows is 1.0037, inside the 1.02 limit. The deterministic counting allocator shows the exact heap peak differs by +11,132 B and +256 B only, and ten A/A runs of the same binary spread by 3,216 kB and 5,472 kB in `maxrss`. On that evidence the Lead judged the two rows to be noise, without loosening the rule, and split the gate in two: `rss-clean-sum-within-1.02` and `heap-peak-within-64k`. Both pass.
 
 ### A2: runtime clock
 
 - A2a removes `SILENCE` and `CUE_LIFT` as redundant constants (`none` -2).
-- A2b-1: each ring has its own `PcmMarks`, so a track change resets the marks and no mark of the old track reaches the new one.
-- A2b-3: `CLOCK_PULL` is per second, not per frame, so the clock follows the same curve at every frame rate. A pause is an edge: `was_playing` has four paths and all four are tested. `rhythm_bench` A/A and ABBA: 8 of 8 cells pass; at 60 fps the P99 frame time is 0.0315 ms.
+- A2b-1 (`476f7f450`): the beat tracker resets cleanly when the track changes, which fixes the tail of track A leaking into the head of track B. Later commits (`38661d452`, `8b5b7c50a`) harden it: each ring has its own `PcmMarks`, so a ring rebuilt for another format cannot leave a cursor out of place.
+- A2b-3: `CLOCK_PULL` is per second, not per frame, so the clock follows the same curve at every frame rate. A pause is an edge: `was_playing` has four paths and all four are tested. `rhythm_bench` A/A and ABBA: 8 of 8 cells pass; the P99 frame time of the 44100 Hz, 60 fps steady cell is 0.0315 ms (the four 60 fps cells range from 0.0305 ms to 0.3373 ms; the `backlog` cell is the 0.3373 ms one).
 
 ### A3: tempo and meter
 
@@ -86,11 +86,13 @@ Both runs used the `final-test-confirm` build of `eval`, `plan_eval`, `note_eval
 | `plan_eval compare` Lines 1 and 2 | **FAIL**: 1 track fails the tempo gate (`gtzan/country`, grid changed, largest relative difference 0.5069) |
 | cause | `gtzan/country/country.00064.wav` went from 66.17 to 132.35 bpm: `beat_f` 1.0 to 0.667, `tempo_acc1` 1 to 0, `down_f` 1 to 0.667. The step A3c-2a had changed which meter score the decisions read. Dev did not show it. |
 
-The pre-registered stop rule applied. With the owner's approval, A3c-2a was reverted as a whole (the decisions read the meter confidence again, as in P5). The test pin of the `Params` field count (120, from A3b and A3c-1) stays. `P5-PARAMS.md` records the reason. No parameter was tuned on test data. This is also why the dev gates of A3 did not catch it: 51 of 864 dev charts changed, all within the gates, and the regression is one track in a cell of 53.
+The 888-test stop rule of the Wave A design applied: a regression on the test split is not tuned away, the merged item is undone. With the owner's explicit approval, A3c-2a was reverted as a whole (the decisions read the meter confidence again, as in P5). The test pin of the `Params` field count (120, from A3b and A3c-1) stays. `P5-PARAMS.md` records the reason. No parameter was tuned on test data. This is also why the dev gates of A3 did not catch it: 51 of 864 dev charts changed, all within the gates, and the regression is one track in a cell of 53.
 
 Wave C step S4 replaces the meter confidence with a 5-parameter conditional logit and removes `meter_margin`.
 
 ### 5.2 Second run, `FROZEN_HEAD_2`: all checks pass
+
+The 285-D base vectors were not computed again: they are the file of the first run, made by the same `2a074e572` base binary on the same 888 tracks.
 
 Baseline: the Phase 5 test results of `2a074e572` (None and Some), and the P3b results for Lines 1 and 2, as in Phase 5.
 
@@ -120,6 +122,6 @@ Both runs are on disk side by side. The first is not overwritten.
 ## 7. For Wave B
 
 - The code on this branch gives the same charts, plans and 285-D vectors as `2a074e572` on all 888 test tracks. Wave B can take the Phase 5 numbers as its baseline.
-- The test split has now been read three times in this PR line (P3b, Phase 5, and two runs of Wave A). Any new look must be approved by the owner first.
+- The test split has now been read four times in this PR line (P3b, Phase 5, and the first and the final run of Wave A). Any new look must be approved by the owner first.
 - `meter_margin` and the meter confidence are still the P5 forms. Do not rebuild A3c-2a on top of them; S4 replaces them.
 - The `gates-a3.sh` script refers to `meter_margin_scale`, a test that was deleted with the revert. Use `gates-a4.sh` as the model for later gates.
