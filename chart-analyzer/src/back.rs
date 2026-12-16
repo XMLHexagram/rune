@@ -143,8 +143,6 @@ pub struct Rhythm {
     pub loud01: Vec<f64>,
     pub ctimes: Vec<f64>,
     pub meter: Meter,
-    /// The raw margin behind `meter.confidence` (a score difference, see `meter_and_downbeats_raw`).
-    pub meter_raw: f64,
     pub beats: Vec<Beat>,
     /// What decided the tempo's octave; `None` for a song too short for a tempo.
     pub octave: Option<OctaveEvidence>,
@@ -230,26 +228,12 @@ pub fn meter_and_downbeats(
     r: &Rhythm,
     params: &Params,
 ) -> (Meter, Vec<Beat>) {
-    let (meter, beats, _) = meter_and_downbeats_raw(f, nc, r, params);
-    (meter, beats)
-}
-
-/// [`meter_and_downbeats`] with the raw margin `s - rival` of the best meter over the next one: a
-/// score difference (it may be over 1, and is 0 with no rival), the quantity the decisions read.
-/// The meter's own `confidence` is that margin over `meter_margin`, clamped and rounded: a report.
-pub(crate) fn meter_and_downbeats_raw(
-    f: &Front,
-    nc: usize,
-    r: &Rhythm,
-    params: &Params,
-) -> (Meter, Vec<Beat>, f64) {
     let none = (
         Meter {
             beats_per_bar: 4,
             confidence: 0.0,
         },
         vec![],
-        0.0,
     );
     let beats_t = &r.beats_t;
     if beats_t.len() <= params.meter_min_beats {
@@ -342,7 +326,7 @@ pub(crate) fn meter_and_downbeats_raw(
             }
         })
         .collect();
-    (meter, beats, s - rival)
+    (meter, beats)
 }
 
 /// `zscore(X)` per column: the column minus its mean over its standard deviation.
@@ -441,7 +425,6 @@ pub fn rhythm_with_prior(
             beats_per_bar: 4,
             confidence: 0.0,
         },
-        meter_raw: 0.0,
         beats: vec![],
         octave: None,
         odd: None,
@@ -494,9 +477,8 @@ pub fn rhythm_with_prior(
         r.beats_t = b.iter().map(|&i| i as f64 / FPS).collect();
         r.tempo.bpm = round_to(bpm_from_beats(&r.beats_t, bpm0, params.bpm_span), 2);
     }
-    let (meter, beats, raw) = meter_and_downbeats_raw(f, nc, &r, params);
+    let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
     r.meter = meter;
-    r.meter_raw = raw;
     r.beats = beats;
     // The slow grid (C3): where the fast grid has a pulse (it found beats) and the slow octave is
     // a candidate, the grid, its beats and its meter are made again at the slow octave; it is kept
@@ -522,8 +504,13 @@ pub fn rhythm_with_prior(
         let slow_conf = pulse_confidence(slow_clarity.as_deref().unwrap_or_default(), params);
         let slow_pulse = percentile(&slow_conf, params.pulse_percentile);
         let fast_conf = std::mem::replace(&mut r.conf_w, slow_conf);
-        let (meter, beats, raw) = meter_and_downbeats_raw(f, nc, &r, params);
-        if keeps_slow_grid(raw, r.meter_raw, slow_pulse, params.min_pulse) {
+        let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
+        if keeps_slow_grid(
+            meter.confidence,
+            r.meter.confidence,
+            slow_pulse,
+            params.min_pulse,
+        ) {
             r.period = period;
             r.tempo.bpm = round_to(
                 bpm_from_beats(&r.beats_t, 60.0 * FPS / median(&slow_f), params.bpm_span),
@@ -533,7 +520,6 @@ pub fn rhythm_with_prior(
             r.song_pulse = slow_pulse;
             r.tempo.confidence = round_to(r.song_pulse, 2);
             r.meter = meter;
-            r.meter_raw = raw;
             r.beats = beats;
             if let Some(o) = r.octave.as_mut() {
                 o.slow_taken = true;
@@ -550,7 +536,6 @@ pub fn rhythm_with_prior(
         r.beats_t = plan.beats_t.clone();
         r.beats = plan.beats.clone();
         r.meter = plan.meter.clone();
-        r.meter_raw = plan.raw_margin;
         r.tempo.bpm = plan.bpm;
         r.odd = Some(plan);
     }
@@ -570,12 +555,12 @@ fn pulse_confidence(clarity: &[f64], params: &Params) -> Vec<f64> {
 /// has a tempo confidence under `min_pulse`. (The other conditions are the fast grid's pulse and
 /// `tempo::slow_candidate`.)
 fn keeps_slow_grid(
-    slow_meter_margin: f64,
-    fast_meter_margin: f64,
+    slow_meter_confidence: f64,
+    fast_meter_confidence: f64,
     slow_pulse: f64,
     min_pulse: f64,
 ) -> bool {
-    slow_meter_margin >= fast_meter_margin && slow_pulse >= min_pulse
+    slow_meter_confidence >= fast_meter_confidence && slow_pulse >= min_pulse
 }
 
 /// The share of the sound that is percussive, smoothed (the energies are `float32`, so are the
@@ -725,7 +710,7 @@ fn back_impl(
             loud01: &r.loud01,
             beats_t: &r.beats_t,
             beats: &r.beats,
-            meter_margin: r.meter_raw,
+            meter_confidence: r.meter.confidence,
             duration,
         },
         params,

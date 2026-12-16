@@ -167,7 +167,7 @@ pub struct Params {
     pub section_threshold: f64,
     /// There are at most this many seconds of song per section.
     pub seconds_per_section: f64,
-    /// The downbeat snapping needs the meter's raw score margin (not its confidence) at least this.
+    /// The downbeat snapping needs the meter at least this sure.
     pub snap_confidence: f64,
     /// Without a beat the units are this long (s).
     pub half_second: f64,

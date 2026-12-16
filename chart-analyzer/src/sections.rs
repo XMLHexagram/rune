@@ -187,9 +187,7 @@ pub struct SectionInput<'a> {
     /// The beats (s), as found, and as the chart has them with their bar positions.
     pub beats_t: &'a [f64],
     pub beats: &'a [Beat],
-    /// The meter's raw margin (`back::meter_and_downbeats_raw`): the snap decision reads it, not
-    /// the reported confidence.
-    pub meter_margin: f64,
+    pub meter_confidence: f64,
     pub duration: f64,
 }
 
@@ -242,7 +240,7 @@ pub fn sections(i: &SectionInput, params: &Params) -> Vec<Section> {
     let down: Vec<usize> = (0..i.beats.len())
         .filter(|&b| i.beats[b].pos == 0)
         .collect();
-    if !i.beats.is_empty() && i.meter_margin >= params.snap_confidence && !down.is_empty() {
+    if !i.beats.is_empty() && i.meter_confidence >= params.snap_confidence && !down.is_empty() {
         let snapped: BTreeSet<usize> = cuts.iter().map(|&c| nearest(&down, c)).collect();
         cuts = snapped.into_iter().collect();
     }
