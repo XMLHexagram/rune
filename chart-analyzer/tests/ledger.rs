@@ -1366,7 +1366,7 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 11] = [
+const WAVE_C: [WaveC; 14] = [
     // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
     // a commit cannot name itself.
     WaveC {
@@ -1483,6 +1483,34 @@ const WAVE_C: [WaveC; 11] = [
         evidence: "test:the_s_weighting_falls_at_4_point_3_db_per_second;anchor:P5-PARAMS.md#wc-c1c",
         commit: "c0ae77750",
     },
+    // C1d (annotation-only normalisation, `P5-PARAMS.md#wc-c1d`).
+    WaveC {
+        id: "Params::min_bpm",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("D (normalisation)"),
+        value: "49.793",
+        parent: "",
+        evidence: "test:the_annotation_normalised_rows_are_the_committed_estimates;anchor:P5-PARAMS.md#wc-c1d;aux:AUX_ANNOT_SHA256",
+        commit: "43120a3da",
+    },
+    WaveC {
+        id: "Params::seconds_per_section",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("D (normalisation)"),
+        value: "20.0345",
+        parent: "",
+        evidence: "test:the_annotation_normalised_rows_are_the_committed_estimates;anchor:P5-PARAMS.md#wc-c1d;aux:AUX_ANNOT_SHA256",
+        commit: "43120a3da",
+    },
+    WaveC {
+        id: "Params::half_second",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("D (normalisation)"),
+        value: "0.508",
+        parent: "",
+        evidence: "test:the_annotation_normalised_rows_are_the_committed_estimates;anchor:P5-PARAMS.md#wc-c1d;aux:AUX_ANNOT_SHA256",
+        commit: "43120a3da",
+    },
 ];
 
 /// Rows of class `none` in `PARAMS.md` when Wave C starts (C0), 122 less the Phase 5 moves and
@@ -1492,7 +1520,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 62;
+const NONE_CEILING_CA: usize = 59;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

@@ -2413,13 +2413,27 @@ pub fn effective_migrations_wave_c(effective: &[Migration], wave: &[WaveC]) -> V
                     _ => Migration {
                         dest: w.dest,
                         value: w.value,
-                        evidence: w.evidence,
+                        evidence: without_wave_c_parts(w.evidence),
                         ..*m
                     },
                 },
             }
         })
         .collect()
+}
+
+/// The evidence of a Wave C entry less the parts only Wave C has (`standard:`, `aux:`, `proxy:`),
+/// which `wave_c_class_holds` checks on its own: the P5 checks do not know them.
+fn without_wave_c_parts(evidence: &'static str) -> &'static str {
+    let rest: Vec<&str> = parts(evidence)
+        .into_iter()
+        .filter(|p| {
+            !["standard:", "aux:", "proxy:"]
+                .iter()
+                .any(|k| p.starts_with(k))
+        })
+        .collect();
+    Box::leak(rest.join(";").into_boxed_str())
 }
 
 /// How many IDs Wave C moves out of `none`: every entry but a `NewRow`.

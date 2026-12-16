@@ -2138,3 +2138,34 @@ Wave C C1c (TASK-4.39): the loudness framework S1 (EBU Tech 3341, 3342 and BS.17
 - New rows: `MOMENTARY_S` (A, EBU Tech 3341 2.2, `conformance_the_momentary_window_is_four_tenths_of_a_second_to_a_frame`) and `S_WEIGHTING_S` (C, the S time weighting of IEC 61672-1; the clause is not read, so not A).
 
 `none` 67 to 62.
+
+## wc-c1d
+
+Wave C C1d (TASK-4.39): seven rows normalised from the annotations alone (S5 and S7). No audio, no detector and no sweep go into an estimate: `tools/wave-c/annot_stats.py` reads `aux-annot.json` (pinned by `AUX_ANNOT_SHA256`), split `aux-dev` only (the tool refuses `aux-holdout`; the holdout stability check of the values is C3's, the one confirmation run). The 95 % intervals are a bootstrap over groups (B = 10000, fixed seed 20261216).
+
+**Pre-registered estimators** (written before the estimates were computed):
+
+- `min_bpm`, `max_bpm`: the song tempo (60 over the median inter-beat interval) of every steady track (robust coefficient of variation of the intervals at most 0.15, at least 16 beats): the range of all of them (100 % coverage), then half a lag frame beyond each end (`60 / (60 / bpm * FPS +- 0.5) * FPS`), the closed lag range of Wave A A3c-1.
+- `tempo_change`: `1 / (2 v)`, with `v` the variance rate (octave squared per second) of the step of the log2 local tempo between two consecutive non-overlapping windows of `tempo_win` (8 s, at least 4 beats), a step over 0.5 octave left out as a jump of metrical level; counted for the default 1 s step.
+- `anchor_width`: the standard deviation (octaves) of the log2 local tempo about the log2 tempo of the song (deviations over 0.5 octave left out).
+- `beat_tightness`: `1 / (2 s^2)`, `s` the standard deviation of `ln(interval / local beat period)` (the local period is the median of the 8 intervals either side).
+- `half_second`: the median over the tracks of their median inter-beat interval.
+- `seconds_per_section`: the median length of a section of the large-scale SALAMI annotation (`Silence` and `End` are no section).
+
+**Gates** (pre-registered): a value is applied only if the dev-864 `eval compare` (none mode, against the CP2 base, R1 stratified reports, rules as the run's) has no failing rule. A row that fails stays `none`, with its estimate and its failure here.
+
+**Estimates** (aux-dev: 989 beat-annotated tracks, 20,855 tempo steps, 21,738 deviations, 335,309 intervals, 17,406 sections, 150 jumps left out; committed in `tests/data/wave_c1d_annot_stats.json`):
+
+| row | old | estimate (95 % interval) | dev-864 compare (failing rules) | decision |
+|---|---|---|---|---|
+| `min_bpm` | 50 | 49.793 (coverage 50.0 bpm) | 0 | applied: `D (normalisation)`; the lag range is the same (120), no chart moves |
+| `max_bpm` | 220 | 333.3 (coverage 324.3 bpm) | 29 (ASAP piano `tempo_acc2`, `cmlt`, `amlt`; ballroom Waltz; two drum tracks under beat agreement 0.98) | stays `none`: the faster range lets the search read the beat at a metrical level the dev set does not have |
+| `tempo_change` | 30 | 11,430 [8,068, 17,675] | 35 | stays `none` |
+| `anchor_width` | 0.75 | 0.0296 [0.0215, 0.0369] | 31 | stays `none` |
+| `beat_tightness` | 100 | 2,869 [1,861, 4,641] | 65 | stays `none` |
+| `half_second` | 0.5 | 0.508 [0.500, 0.522] | 0 | applied (the old value is inside the interval) |
+| `seconds_per_section` | 12 | 20.03 [19.27, 21.37] | 0 | applied |
+
+The three rows that fail are Gaussian transition models of the annotated tempo: the annotators (and the MIDI and guitar corpora) are far steadier than a detector's tempo path, whose emission noise the model does not carry, so the maximum likelihood value of the annotation freezes the path (`tempo_change`, `anchor_width`) or makes the beat track rigid (`beat_tightness`). They need a fit against the detector's own emissions (class D (fit), not a normalisation), which this commit does not do.
+
+`none` 62 to 59 (`PARAMS.md`: 224 rows, A 23 / B 15 / C 95 / D 22 / E 10 / none 59). The dev compare of the three applied values is a no-regression result (no failing rule), not evidence of a gain; the section rows (`seconds_per_section`, `half_second`) have no dev truth (`none (no truth: sections)` before), so they are held by the aux annotation they are read from.

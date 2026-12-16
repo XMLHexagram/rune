@@ -1,0 +1,96 @@
+{
+  "aux_annot_sha256": "4a5ebdb4de4b3a2ddccea7b701db986c7eab818b4ec760b023d29d36db7b3f4e",
+  "by_dataset": {
+    "groove_midi": {
+      "anchor_width": 0.00029945813501567996,
+      "beat_tightness": 402944.5635846083,
+      "coverage": [
+        49.99999999999996,
+        324.32432432432034
+      ],
+      "half_second": 0.5559999999999832,
+      "tempo_change": 27486824.28825638,
+      "tracks": 231
+    },
+    "guitarset": {
+      "anchor_width": 0.00048086050640009243,
+      "beat_tightness": 402509.07982106414,
+      "coverage": [
+        68.02721088435364,
+        200.00000000000006
+      ],
+      "half_second": 0.5085000000000002,
+      "tempo_change": 15789514.944770794,
+      "tracks": 120
+    },
+    "harmonix": {
+      "anchor_width": 0.03289894188278377,
+      "beat_tightness": 2323.2018353042513,
+      "coverage": [
+        57.52636625119811,
+        225.56390977443155
+      ],
+      "half_second": 0.5,
+      "tempo_change": 9352.084364360077,
+      "tracks": 638
+    },
+    "salami": {
+      "seconds_per_section": 20.034499999999998
+    }
+  },
+  "ci95": {
+    "anchor_width": [
+      0.021508316403886594,
+      0.036913523493516266
+    ],
+    "beat_tightness": [
+      1860.8319092867123,
+      4641.1083512582945
+    ],
+    "half_second": [
+      0.5,
+      0.5219999999999914
+    ],
+    "seconds_per_section": [
+      19.270000000000003,
+      21.369
+    ],
+    "tempo_change": [
+      8067.69198659226,
+      17675.31850825226
+    ]
+  },
+  "corpus": "aux",
+  "counts": {
+    "beat_tracks": 989,
+    "coverage_raw": [
+      49.99999999999996,
+      324.32432432432034
+    ],
+    "deviations": 21738,
+    "ioi_logs": 335309,
+    "jumps_left_out": 150,
+    "sections": 17406,
+    "steady_tracks": 989,
+    "steps": 20855
+  },
+  "kind": {
+    "anchor_width": "mle",
+    "beat_tightness": "mle",
+    "half_second": "median",
+    "max_bpm": "coverage",
+    "min_bpm": "coverage",
+    "seconds_per_section": "median",
+    "tempo_change": "mle"
+  },
+  "split": "aux-dev",
+  "values": {
+    "anchor_width": 0.029598643225556807,
+    "beat_tightness": 2868.526338327513,
+    "half_second": 0.5080000000000098,
+    "max_bpm": 333.3123386055199,
+    "min_bpm": 49.79299962357954,
+    "seconds_per_section": 20.034499999999998,
+    "tempo_change": 11429.520103146546
+  }
+}
