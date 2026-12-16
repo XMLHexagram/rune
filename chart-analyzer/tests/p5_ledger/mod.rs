@@ -1794,6 +1794,135 @@ pub fn wave_a_left_none(wave: &[WaveA]) -> usize {
         .count()
 }
 
+// ---- Wave B migration (TASK-4.39): policy-frozen fields that a pre-registered fit unfreezes ----
+
+/// The only source label of a Wave B move.
+pub const WAVE_B_FROM: &str = "C (policy-frozen: v1_frozen)";
+/// The only destination label of a Wave B move.
+pub const WAVE_B_DEST: &str = "D (fit)";
+
+/// One declared move of Wave B: a `Params` field that was `C (policy-frozen: v1_frozen)` takes a
+/// fitted default and becomes `D (fit)`. `Params::v1_frozen()` does not change. It is no move
+/// out of class `none`, so [`waves_left_none`] counts it as 0.
+#[derive(Debug, Clone, Copy)]
+pub struct WaveB {
+    pub id: &'static str,
+    /// The class the row leaves; it must be [`WAVE_B_FROM`].
+    pub from: &'static str,
+    /// The class the row gets; it must be `Class(`[`WAVE_B_DEST`]`)`.
+    pub dest: Dest,
+    /// The fitted default.
+    pub value: &'static str,
+    /// `;`-separated evidence: `anchor:P5-PARAMS.md#wave-b-<field>` and `test:<name>`, where the
+    /// body of the test names the field.
+    pub evidence: &'static str,
+    /// The commit that makes the move (hex hash, 7 to 40 digits).
+    pub commit: &'static str,
+}
+
+/// Rule W-B: the Wave B table is a set of declared, evidenced moves of fields that stand in the
+/// effective table (P5 and Wave A) as `C (policy-frozen: v1_frozen)`, and nothing else.
+pub fn wave_b_table_holds(
+    wave_b: &[WaveB],
+    effective: &[Migration],
+    env: &Env,
+) -> Result<(), String> {
+    let mut seen: Vec<&str> = vec![];
+    for w in wave_b {
+        let id = w.id;
+        if seen.contains(&id) {
+            return Err(format!("{id}: is declared twice in the Wave B table"));
+        }
+        seen.push(id);
+        if w.from != WAVE_B_FROM {
+            return Err(format!(
+                "{id}: a Wave B move leaves {WAVE_B_FROM:?}, not {:?}",
+                w.from
+            ));
+        }
+        if w.dest != Dest::Class(WAVE_B_DEST) {
+            return Err(format!("{id}: a Wave B move gets {WAVE_B_DEST:?}"));
+        }
+        let base = effective
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| format!("{id}: is not an ID of the effective table"))?;
+        if base.dest != Dest::Class(WAVE_B_FROM) {
+            return Err(format!(
+                "{id}: is not {WAVE_B_FROM:?} in the effective table"
+            ));
+        }
+        if w.value.is_empty() || w.value == base.value {
+            return Err(format!(
+                "{id}: a Wave B move has a value other than {:?}",
+                base.value
+            ));
+        }
+        let hash = w.commit;
+        if !((7..=40).contains(&hash.len()) && hash.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err(format!("{id}: {hash:?} is not a commit hash"));
+        }
+        let ev = parts(w.evidence);
+        if ev.contains(&PENDING) {
+            return Err(format!("{id}: a Wave B move needs evidence, not `pending`"));
+        }
+        let anchor = format!("anchor:P5-PARAMS.md#wave-b-{}", symbol(id));
+        if !ev.contains(&anchor.as_str()) {
+            return Err(format!("{id}: a Wave B move names `{anchor}`"));
+        }
+        if !ev.iter().any(|p| p.starts_with("test:")) {
+            return Err(format!("{id}: a Wave B move names the test that pins it"));
+        }
+        let m = Migration {
+            id,
+            dest: w.dest,
+            value: w.value,
+            evidence: w.evidence,
+            place: base.place,
+        };
+        // Each part resolves; a test must name the field in its body (`names_id`).
+        for part in &ev {
+            evidence_part_ok(part, &m, env)?;
+        }
+    }
+    Ok(())
+}
+
+/// The effective table of P5 and Wave A with the Wave B moves laid over it.
+pub fn effective_migrations_waves(
+    p5: &[Migration],
+    wave_a: &[WaveA],
+    wave_b: &[WaveB],
+) -> Vec<Migration> {
+    effective_migrations(p5, wave_a)
+        .into_iter()
+        .map(|m| match wave_b.iter().find(|w| w.id == m.id) {
+            None => m,
+            Some(w) => Migration {
+                dest: w.dest,
+                value: w.value,
+                evidence: w.evidence,
+                ..m
+            },
+        })
+        .collect()
+}
+
+/// How many rows the waves move out of class `none`: the entries whose source is a `none` row
+/// (`Dest::KeepNone`) and whose destination is not. A Wave B move starts from a `C` row, so Wave B
+/// adds 0 (a `C` to `D` move does not reduce `none`).
+pub fn waves_left_none(wave_a: &[WaveA], wave_b: &[WaveB], p5: &[Migration]) -> usize {
+    let after_a = effective_migrations(p5, wave_a);
+    let from_b = wave_b
+        .iter()
+        .filter(|w| {
+            matches!(dest_of(&after_a, w.id), Some(Dest::KeepNone(_)))
+                && !matches!(w.dest, Dest::KeepNone(_))
+        })
+        .count();
+    wave_a_left_none(wave_a) + from_b
+}
+
 // ---- Synthetic tables: each rule refuses what it must ----
 
 #[cfg(test)]
@@ -2995,5 +3124,123 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
         // it was, and a changed row fails it.
         let changed = [pending("KEEP", "9")];
         assert!(destinations_hold(&changed, &env).is_err());
+    }
+
+    fn wave_b(id: &'static str, evidence: &'static str) -> WaveB {
+        WaveB {
+            id,
+            from: WAVE_B_FROM,
+            dest: Dest::Class(WAVE_B_DEST),
+            value: "9",
+            evidence,
+            commit: "abcdef0",
+        }
+    }
+
+    #[test]
+    fn rule_wb_wave_b_moves_a_policy_frozen_field_to_fit_and_leaves_none_alone() {
+        let md = "# P5\n\n## Wave B\n\n### wave-b-field\n\nthe fit\n";
+        let files = Mem::new(&[
+            ("P5-PARAMS.md", md),
+            (
+                "tests/t.rs",
+                "#[test]\nfn field_is_fit() { assert_eq!(Params::default().field, 9); }\n\
+                 #[test]\nfn names_nothing() { other(); }\n",
+            ),
+        ]);
+        let env = Env {
+            files: &files,
+            rows: vec![],
+            declared: BTreeMap::new(),
+            contract_compat: &[],
+            policy_frozen: &["field"],
+            compat_files: &[],
+        };
+        let frozen = class("Params::field", WAVE_B_FROM, "4", "test:field_is_fit");
+        let p5 = [frozen, pending("KEEP", "1")];
+        let good = wave_b(
+            "Params::field",
+            "anchor:P5-PARAMS.md#wave-b-field;test:field_is_fit",
+        );
+        assert_eq!(wave_b_table_holds(&[good], &p5, &env), Ok(()));
+        assert_eq!(wave_b_table_holds(&[], &p5, &env), Ok(()));
+        // C to D does not reduce `none`: no matter how many Wave B entries, the count is 0.
+        assert_eq!(waves_left_none(&[], &[good], &p5), 0);
+        assert_eq!(waves_left_none(&[], &[], &p5), 0);
+        let eff = effective_migrations_waves(&p5, &[], &[good]);
+        assert_eq!(
+            dest_of(&eff, "Params::field"),
+            Some(Dest::Class(WAVE_B_DEST))
+        );
+        assert_eq!(dest_of(&eff, "KEEP"), Some(Dest::KeepNone(PENDING)));
+        // A move that leaves `none` is counted (Wave A kind of source), and only that.
+        let mut from_none = good;
+        from_none.id = "KEEP";
+        assert_eq!(waves_left_none(&[], &[from_none], &p5), 1);
+        // The anchor is missing, or the test is.
+        for ev in [
+            "test:field_is_fit",
+            "anchor:P5-PARAMS.md#wave-b-field",
+            "anchor:P5-PARAMS.md#wave-b-other;test:field_is_fit",
+            "pending",
+        ] {
+            assert!(
+                wave_b_table_holds(&[wave_b("Params::field", ev)], &p5, &env).is_err(),
+                "{ev}"
+            );
+        }
+        // The anchor names a section that is not there.
+        let no_section = Mem::new(&[
+            ("P5-PARAMS.md", "# P5\n"),
+            (
+                "tests/t.rs",
+                "#[test]\nfn field_is_fit() { let _ = field; }\n",
+            ),
+        ]);
+        let env2 = Env {
+            files: &no_section,
+            ..env_of(&files, &[])
+        };
+        assert!(wave_b_table_holds(&[good], &p5, &env2).is_err());
+        // The body of the test does not name the field.
+        let e = wave_b_table_holds(
+            &[wave_b(
+                "Params::field",
+                "anchor:P5-PARAMS.md#wave-b-field;test:names_nothing",
+            )],
+            &p5,
+            &env,
+        )
+        .unwrap_err();
+        assert!(e.contains("does not name"), "{e}");
+        // The source is not `C (policy-frozen: v1_frozen)`.
+        let mut wrong_from = good;
+        wrong_from.from = "C (structural: pins_cls)";
+        assert!(wave_b_table_holds(&[wrong_from], &p5, &env).is_err());
+        let p5_other = [class(
+            "Params::field",
+            "C (structural: field_is_fit)",
+            "4",
+            "x",
+        )];
+        assert!(
+            wave_b_table_holds(&[good], &p5_other, &env).is_err(),
+            "row is another class"
+        );
+        assert!(wave_b_table_holds(&[good], &[pending("Params::field", "4")], &env).is_err());
+        // The destination is not `D (fit)`, the value does not change, the ID is twice or unknown.
+        let mut to_c = good;
+        to_c.dest = Dest::Class("C (structural: pins_cls)");
+        assert!(wave_b_table_holds(&[to_c], &p5, &env).is_err());
+        let mut same = good;
+        same.value = "4";
+        assert!(wave_b_table_holds(&[same], &p5, &env).is_err());
+        assert!(wave_b_table_holds(&[good, good], &p5, &env).is_err());
+        let mut unknown = good;
+        unknown.id = "Params::nope";
+        assert!(wave_b_table_holds(&[unknown], &p5, &env).is_err());
+        let mut bad_hash = good;
+        bad_hash.commit = "xyz";
+        assert!(wave_b_table_holds(&[bad_hash], &p5, &env).is_err());
     }
 }

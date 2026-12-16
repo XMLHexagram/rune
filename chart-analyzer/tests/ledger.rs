@@ -21,10 +21,11 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, WaveKind, audit_holds, class, compat_v1_file_rows,
+    Dest, Disk, Env, Migration, WaveA, WaveB, WaveKind, audit_holds, class, compat_v1_file_rows,
     covers_every_frozen_id_once, delete, deletes, dest_of, destinations_hold, effective_migrations,
-    evidence_and_labels_hold, inline_cell_holds, inline_rows, is_class_for, is_inline, keep_none,
-    mirrors_hold, relocate, table_rows, wave_a_left_none, wave_a_none_values, wave_a_table_holds,
+    effective_migrations_waves, evidence_and_labels_hold, inline_cell_holds, inline_rows,
+    is_class_for, is_inline, keep_none, mirrors_hold, relocate, table_rows, wave_a_left_none,
+    wave_a_none_values, wave_a_table_holds, wave_b_table_holds, waves_left_none,
 };
 
 /// The files whose constants the ledger covers.
@@ -1347,8 +1348,19 @@ const WAVE_A: [WaveA; 3] = [
     },
 ];
 
-/// The P5 table with the Wave A moves laid over it: what the code and `PARAMS.md` are held to.
+/// The moves of Wave B (TASK-4.39): a `C (policy-frozen: v1_frozen)` field that the pre-registered
+/// protocol of `P5-PARAMS.md#wave-b` gives a fitted default, so that it becomes `D (fit)`. Empty
+/// until Wave B B2 fills it; a Wave B move never reduces `none`.
+const WAVE_B: [WaveB; 0] = [];
+
+/// The P5 table with the Wave A and Wave B moves laid over it: what the code and `PARAMS.md` are
+/// held to.
 fn effective() -> Vec<Migration> {
+    effective_migrations_waves(&P5_MIGRATION, &WAVE_A, &WAVE_B)
+}
+
+/// The P5 table with the Wave A moves only: where the Wave B moves start from.
+fn effective_after_wave_a() -> Vec<Migration> {
     effective_migrations(&P5_MIGRATION, &WAVE_A)
 }
 
@@ -1401,6 +1413,12 @@ fn migration_destinations_hold() {
 fn wave_a_moves_are_declared_and_evidenced() {
     let disk = Disk::here();
     wave_a_table_holds(&WAVE_A, &P5_MIGRATION, &env(&disk)).unwrap();
+}
+
+#[test]
+fn wave_b_moves_are_declared_and_evidenced() {
+    let disk = Disk::here();
+    wave_b_table_holds(&WAVE_B, &effective_after_wave_a(), &env(&disk)).unwrap();
 }
 
 #[test]
@@ -1588,6 +1606,9 @@ fn no_row_is_class_none_that_was_not_class_none_with_that_value_at_75f32794a() {
         .count();
     assert!(moved >= deletes(&P5_MIGRATION));
     let left = wave_a_left_none(&WAVE_A);
+    // Wave B moves `C` rows to `D`: it adds nothing to the rows that leave `none`.
+    assert_eq!(waves_left_none(&[], &WAVE_B, &P5_MIGRATION), 0);
+    assert_eq!(waves_left_none(&WAVE_A, &WAVE_B, &P5_MIGRATION), left);
     assert_eq!(candidate.len(), 122 - moved - left);
     assert!(
         !candidate.iter().any(|(n, _)| n == "MIN_SECONDS"),
