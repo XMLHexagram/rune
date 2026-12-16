@@ -17,6 +17,14 @@ mod presets;
 mod probe;
 mod rhythm;
 mod scene;
+
+/// What the Wave C tests (`tests/wave_c_c1b.rs`) drive: the signals of a frame. Not part of the API.
+#[doc(hidden)]
+pub mod wave_c_probe {
+    pub use crate::rhythm::Rhythm;
+    pub use crate::scene::inputs::MusicValues;
+    pub use crate::scene::signals::{MAX_WALL_DT, SignalInput, Signals};
+}
 pub mod sweep;
 mod switching;
 #[cfg(test)]

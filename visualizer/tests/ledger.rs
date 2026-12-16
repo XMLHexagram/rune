@@ -1235,48 +1235,48 @@ const WAVE_C: [WaveC; 11] = [
         // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
         id: "TEMPO_STEP",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both",
+            mechanism_test: "the_tempo_glide_follows_a_share_of_the_tempo_at_any_tempo",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both;anchor:P5-PARAMS.md#wc-c1b",
+        evidence: "test:the_tempo_glide_follows_a_share_of_the_tempo_at_any_tempo;anchor:P5-PARAMS.md#wc-c1b",
         commit: "960119f3c",
     },
     WaveC {
         // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
         id: "TEMPO_EXACT",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both",
+            mechanism_test: "the_tempo_glide_follows_a_share_of_the_tempo_at_any_tempo",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:the_fixed_tempo_steps_are_gone_and_one_share_of_the_tempo_stands_in_for_both;anchor:P5-PARAMS.md#wc-c1b",
+        evidence: "test:the_tempo_glide_follows_a_share_of_the_tempo_at_any_tempo;anchor:P5-PARAMS.md#wc-c1b",
         commit: "960119f3c",
     },
     WaveC {
         // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
         id: "CLOCK_ARRIVED",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "the_clock_arrival_distance_is_gone_and_the_ease_ends_on_the_beat",
+            mechanism_test: "the_clock_eases_to_each_beat_and_ends_on_it_at_every_frame_rate",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:the_clock_arrival_distance_is_gone_and_the_ease_ends_on_the_beat;anchor:P5-PARAMS.md#wc-c1b",
+        evidence: "test:the_clock_eases_to_each_beat_and_ends_on_it_at_every_frame_rate;anchor:P5-PARAMS.md#wc-c1b",
         commit: "960119f3c",
     },
     WaveC {
         // C1b (pre-registered behaviour change, `P5-PARAMS.md#wc-c1b`).
         id: "LEVEL_BINS",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "the_sixteen_level_bins_are_gone_and_the_history_is_a_fenwick_distribution",
+            mechanism_test: "the_level_ranks_the_music_heard_and_a_pause_adds_none_of_it",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:the_sixteen_level_bins_are_gone_and_the_history_is_a_fenwick_distribution;anchor:P5-PARAMS.md#wc-c1b",
+        evidence: "test:the_level_ranks_the_music_heard_and_a_pause_adds_none_of_it;anchor:P5-PARAMS.md#wc-c1b",
         commit: "960119f3c",
     },
     WaveC {
@@ -1334,7 +1334,7 @@ const WAVE_C: [WaveC; 11] = [
         dest: Dest::Class(
             "C (derivation: the slowest fade of the signals times ln 510, a fall under half a step of an 8-bit display)",
         ),
-        value: "9.35",
+        value: "9.36",
         parent: "",
         evidence: "test:max_wall_dt_is_the_slowest_fade_to_half_a_display_step;anchor:P5-PARAMS.md#wc-c1b-2",
         commit: "ab47715e8",

@@ -1219,7 +1219,7 @@ mod tests {
             (MAX_WALL_DT - slowest * 510f64.ln()).abs() < 0.01,
             "{MAX_WALL_DT}"
         );
-        assert!((-MAX_WALL_DT / slowest).exp() <= 1.0 / 510.0 * 1.002);
+        assert!((-MAX_WALL_DT / slowest).exp() <= 1.0 / 510.0);
         // Every time constant of the file is in the list.
         let source = include_str!("signals.rs");
         let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();

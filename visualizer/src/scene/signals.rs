@@ -55,7 +55,7 @@ pub fn decays() -> [f64; 13] {
 /// time constant of [`decays`] times `ln 510`, at which it has fallen under half a step of an
 /// 8-bit display (1/510), so more time shows nothing. A frame longer than this is the app away:
 /// the fades take this much of it, the timers and phases all of it.
-pub const MAX_WALL_DT: f64 = 9.35;
+pub const MAX_WALL_DT: f64 = 9.36;
 /// The streams of the chart, as indices into [`ChartState::latest`], that make hits when there
 /// is no beat: the lead (or this one when nothing leads) and the phrase starts.
 const FALLBACK_STREAM: usize = 3;
@@ -130,7 +130,7 @@ impl HitCounter {
             self.last_beat_hit = f64::NEG_INFINITY;
             self.last_hit_drumless = false;
         }
-        self.envelope *= (-input.wall_dt.min(MAX_WALL_DT) / HIT_DECAY).exp();
+        self.envelope *= (-f64::min(input.wall_dt.max(0.0), MAX_WALL_DT) / HIT_DECAY).exp();
 
         // The beats of this frame are hits where the beat is trusted and the song has drums here.
         let beat_hits = input.trusted
@@ -398,8 +398,18 @@ impl LevelHistory {
             if self.age / LEVEL_MEMORY > LEVEL_RESCALE {
                 let scale = (-self.age / LEVEL_MEMORY).exp();
                 self.weight.iter_mut().for_each(|w| *w *= scale);
-                self.tree.iter_mut().for_each(|w| *w *= scale);
-                self.total *= scale;
+                // The tree and the total are built again from the weights (O(levels)), so that
+                // no rounding of the sums before carries over from one rescale to the next.
+                self.tree.fill(0.0);
+                for level in 0..LEVELS {
+                    let i = level + 1;
+                    self.tree[i] += self.weight[level];
+                    let parent = i + i.isolate_lowest_one();
+                    if parent <= LEVELS {
+                        self.tree[parent] += self.tree[i];
+                    }
+                }
+                self.total = self.weight.iter().sum();
                 self.age = 0.0;
             }
         }
@@ -772,15 +782,22 @@ impl Signals {
         self.flow += dt * self.tempo.value / 60.0 * activity;
     }
 
-    /// `locked`: the beat is trusted and was heard within the last [`LOCK_BEATS`] beats.
+    /// `locked`: the beat is trusted and was heard within the last [`LOCK_BEATS`] beats of the
+    /// meter's grid. `m.beats` counts the beats of that grid and `m.bpm` is in quarter notes, so a
+    /// beat lasts `bar_quarters / beats_per_bar` quarters (1 in 4/4, 1.5 in 9/8).
     fn follow_lock(&mut self, input: &SignalInput, m: &MusicValues, dt: f64, elapsed: f64) {
         if m.beats > 0 {
             self.since_beat = 0.0;
         } else {
             self.since_beat += elapsed;
         }
-        let raw =
-            input.trusted && m.bpm > 0.0 && self.since_beat < LOCK_BEATS * 60.0 / f64::from(m.bpm);
+        let quarters = input
+            .chart
+            .filter(|c| c.bar_quarters > 0.0 && c.beats_per_bar > 0.0)
+            .map_or(1.0, |c| c.bar_quarters / c.beats_per_bar);
+        let raw = input.trusted
+            && m.bpm > 0.0
+            && self.since_beat < LOCK_BEATS * quarters * 60.0 / f64::from(m.bpm);
         self.locked = approach(self.locked, f64::from(u8::from(raw)), dt, LOCK_SMOOTH);
     }
 
@@ -2523,7 +2540,7 @@ mod tests {
     }
 
     /// `HIT_MAX_FRAME` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: song time moves by
-    /// a frame, at most `MAX_WALL_DT` (1 s) in a stall; a seek moves it by 5 s or more. 2 s lies
+    /// a frame, and by the length of a stall (the wall clock is not cut: `MAX_WALL_DT` only ends the fades); a seek moves it by 5 s or more. 2 s lies
     /// strictly between. Both ends, through `HitCounter::tick` and `Signals::tick`: a frame 2 s
     /// after the last still counts the new onset of the lead, and one 2.001 s after fires nothing
     /// (a seek or a stall).
@@ -2649,5 +2666,132 @@ mod tests {
                 "{base}"
             );
         }
+    }
+
+    /// `LOCK_BEATS` counts the beats of the meter's grid, which are `bar_quarters / beats_per_bar`
+    /// quarter notes long while `bpm` is in quarters: in 9/8 a beat is a dotted quarter and the lock
+    /// edge is 1.5 of them (1.125 s at 120 bpm), not 1.5 quarters (which is one beat, with no room
+    /// for a beat 0.05 s late). Beats 0.70 s and 0.80 s apart (a jitter of 50 ms) keep `locked`
+    /// at 1, and 1.2 s without one lets it fall.
+    #[test]
+    fn locked_holds_in_a_compound_meter_through_a_jittering_beat() {
+        let chart = ChartState {
+            bar_quarters: 4.5,
+            beats_per_bar: 3.0,
+            ..Default::default()
+        };
+        let rhythm = beating(120.0, 4.0);
+        let mut rig = Rig::default();
+        let mut lowest: f32 = 1.0;
+        for (i, gap) in (0..30)
+            .map(|i| if i % 2 == 0 { 14 } else { 16 })
+            .enumerate()
+        {
+            for frame in 0..gap {
+                let raw = MusicValues {
+                    beats: u32::from(frame == 0),
+                    ..raw_bpm(120.0)
+                };
+                let m = rig.step(raw, Some(&chart), &rhythm);
+                if i >= 10 {
+                    lowest = lowest.min(m.locked);
+                }
+            }
+        }
+        assert!(lowest > 0.95, "locked dipped to {lowest}");
+        let m = rig.hold(raw_bpm(120.0), Some(&chart), &rhythm, 1.2);
+        assert!(m.locked < 0.2, "{}", m.locked);
+        // In 4/4 the same 1.5 beats are 0.75 s: 1.5 s after the one beat it has fallen.
+        let four = ChartState {
+            bar_quarters: 4.0,
+            beats_per_bar: 4.0,
+            ..Default::default()
+        };
+        let mut rig = Rig::default();
+        let _ = rig.step(
+            MusicValues {
+                beats: 1,
+                ..raw_bpm(120.0)
+            },
+            Some(&four),
+            &rhythm,
+        );
+        let m = rig.hold(raw_bpm(120.0), Some(&four), &rhythm, 1.5);
+        assert!(m.locked < 0.2, "{}", m.locked);
+    }
+
+    /// The two clocks of a frame's wall time: the fades take `MAX_WALL_DT` of it and no more, so
+    /// a frame of `MAX_WALL_DT` and one of ten times that leave every output the same to the bit;
+    /// the timers take all of it, so a frame of half a minute lets a cooldown that a frame of
+    /// 1 s does not.
+    #[test]
+    fn a_frame_longer_than_the_cap_fades_as_the_cap_and_counts_all_its_time() {
+        let rhythm = Rhythm::default();
+        let loud = MusicValues {
+            loudness: 1.0,
+            bass: 1.0,
+            mids: 1.0,
+            treble: 1.0,
+            energy: 2.0,
+            ..Default::default()
+        };
+        let run = |wall_dt: f64| {
+            let mut signals = Signals::default();
+            let frame = |signals: &mut Signals, wall_dt: f64, raw: MusicValues, t: f64| {
+                let mut m = raw;
+                signals.tick(
+                    &SignalInput {
+                        trusted: false,
+                        chart: None,
+                        rhythm: &rhythm,
+                        song_time: t,
+                        wall_dt,
+                    },
+                    &mut m,
+                );
+                m
+            };
+            frame(&mut signals, 0.05, loud, 0.0);
+            frame(&mut signals, 0.05, loud, 0.05);
+            let m = frame(&mut signals, wall_dt, MusicValues::default(), 0.1);
+            (
+                m.drive.to_bits(),
+                m.intensity.to_bits(),
+                m.band_low.to_bits(),
+                m.impact.to_bits(),
+                m.note.to_bits(),
+                m.cue.to_bits(),
+                m.locked.to_bits(),
+                m.dynamics.to_bits(),
+            )
+        };
+        assert_eq!(run(MAX_WALL_DT), run(10.0 * MAX_WALL_DT));
+        assert_ne!(run(0.5), run(MAX_WALL_DT));
+        // The cooldown of the idle cue is `CUE_IDLE` of wall time: one frame of 30 s is past it.
+        let cues_after = |wall_dt: f64| {
+            let mut signals = Signals::default();
+            let hit = MusicValues {
+                hits: 1,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            for (i, dt) in [0.05, 0.05, 0.05, wall_dt].into_iter().enumerate() {
+                let mut m = hit;
+                signals.tick(
+                    &SignalInput {
+                        trusted: false,
+                        chart: None,
+                        rhythm: &rhythm,
+                        song_time: 0.05 * i as f64,
+                        wall_dt: dt,
+                    },
+                    &mut m,
+                );
+                out.push(m.cues);
+            }
+            out
+        };
+        assert_eq!(cues_after(1.0)[3], 0, "{:?}", cues_after(1.0));
+        assert_eq!(cues_after(30.0)[3], 1, "{:?}", cues_after(30.0));
     }
 }

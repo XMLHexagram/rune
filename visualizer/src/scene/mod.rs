@@ -18,7 +18,7 @@ mod decider;
 mod director;
 #[cfg(test)]
 pub(crate) mod fixtures;
-mod inputs;
+pub(crate) mod inputs;
 mod lens;
 mod live;
 mod looks;
