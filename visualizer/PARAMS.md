@@ -48,9 +48,12 @@ Legacy rows keep their labels (a bare `C` stays valid for a row that is not a `c
   `np.rs`) names the symbol (an inline row: its `file:line` cell holds the literal).
 - **`C (contract: scene API)`**: the value is scene ABI, documented at `visualizer/docs/scenes.md:<line>`.
   That line exists and holds the value.
-- **`C (policy-frozen: v1_frozen)`**: a front field of `Params::default()` that reaches the model only
-  through the literal `Params::v1_frozen()`. The policy is one shared front and no double run; the
-  note keeps "prototype choice, no tuning record". `policy_frozen_fields_equal_v1_frozen` checks
+- **`C (policy-frozen: v1_frozen)`**: a front field whose `Params::default()` value equals the literal
+  `Params::v1_frozen()`. The model reads the front only through that literal
+  (`compat_v1::Extractor`); the chart path and the scan path run separate fronts (no production
+  path shares one), so a field may leave this class only by the pre-registered protocol of
+  `P5-PARAMS.md#wave-b`, and then becomes `D (fit)` with `v1_frozen` unchanged. The note keeps
+  "prototype choice, no tuning record". `policy_frozen_fields_equal_v1_frozen` checks
   `default == v1_frozen` for each field of `POLICY_FROZEN`.
 - **`C (structural: <test>)`**: the constant is injected (made a parameter of the code under test)
   and two other values give bit-identical output in every output field. The named test exists and
