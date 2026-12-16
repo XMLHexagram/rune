@@ -43,8 +43,8 @@ Five-fold grouped out-of-fold selection. 17 grid points over four factors. Every
 |---|---|---|---|
 | `raw_harmonic.lag` | `onset_f_harmonic` (25 SMD) | **lag 1 chosen by 5 of 5 folds**; gain +0.0224 [+0.0182, +0.0269]; 90 % half-width 0.0036 | p = 0.0001, threshold 0.00625: reject |
 | `compression` | `beat_f` | final choice 250 is a refused end point; every point fails the `eval` gates and the `plan_eval` tempo gate (one ASAP track goes from 512 beats to 0) | p = 1, not rejected |
-| `raw_mid.lag` | `down_f` | underpowered; folds choose 0, 3, 3, 3, 0 | p = 1, not rejected |
-| `chroma_compression` | `down_f` | no response (under 5 %); folds choose 2 of 5 for one value | p = 1, not rejected |
+| `raw_mid.lag` | `down_f` | underpowered; folds choose 2, 4, 4, 4, 2 (0 of 5 for final choice 3) | p = 1, not rejected |
+| `chroma_compression` | `down_f` | no response (under 5 %); folds choose 100, 400, 200, 100, 200 (2 of 5 for final choice 200) | p = 1, not rejected |
 
 `raw_harmonic.lag` grid: lag 1 +0.0224, lag 2 +0.0210, lag 3 +0.0159, lag 5 (refused end point) -0.0430. Pre-registered hard check: `beat_f`, `acc1`, `down_f`, `meter_acc` and bpm of all 838 tracks unchanged for every lag, and the `tempo`, `beats`, `meter`, `sections` of the charts equal on 838 of 838 (None) and 864 of 864 (Some). The P3b dual gate passes. Only one factor passed, so there was no combination step.
 

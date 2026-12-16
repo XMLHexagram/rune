@@ -33,7 +33,7 @@ Environment (no place is written here besides the two output files):
   WB_P3B_DIR   the P3b (48bdf814a) test outputs (test/)
   WB_EVAL_DATA the evaluation data root (split.json)
 """
-import json, os, random
+import json, os, random, sys
 
 
 def need(name):
@@ -345,7 +345,8 @@ def main():
     md.append(f"\nAll metric, ECE and zero-change checks pass: **{out['all_checks_pass']}**.")
     open(f'{B}/verify_test.md', 'w').write('\n'.join(md) + '\n')
     print('\n'.join(md))
+    return bool(out['all_checks_pass'])
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(0 if main() else 1)
