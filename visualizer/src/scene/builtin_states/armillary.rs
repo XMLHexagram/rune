@@ -1181,6 +1181,7 @@ mod tests {
             bpm: 120.0,
             tempo: 120.0,
             loudness: 0.7,
+            audible: 1.0,
             energy: 0.7,
             intensity: 0.6,
             ..MusicValues::default()

@@ -24,7 +24,7 @@ use std::{
 use chart_analyzer::MediaSource;
 use chart_analyzer::chart::{Beat, Curves};
 use chart_analyzer::decode::Cancelled;
-use chart_analyzer::{AnticipationSpan, SILENCE, anticipation_spans};
+use chart_analyzer::{AnticipationSpan, anticipation_spans};
 use fsio::FsIo;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -43,12 +43,14 @@ const SEEK_THRESHOLD: f64 = 0.3;
 /// Share of the gap to the reported song time closed per 1/60 s, the same per second at any frame
 /// rate (a time constant of about 0.158 s), which smooths the 100 ms steps of the reports.
 const CLOCK_PULL: f64 = 0.1;
-// The loudness (0 to 1, against the song's own range) under which the chart's music counts as
-// silent is `chart_analyzer::SILENCE`, the number the analyzer's streams take: it is read from
-// the analyzer, so that the two cannot differ.
-/// How long (seconds) the loudness must have stayed under [`chart_analyzer::SILENCE`] for the song to
-/// count as silent: a short gap or a staccato rest keeps the beat.
-const SILENT_SPAN: f64 = 1.0;
+/// The range (dB) of the `loudness` curve of a chart of version 4 and under: `loud01` was the
+/// loudness in dB over the song's floor, in 40 dB (`Params::loud_range_db` then). A chart of
+/// version 5 has the gate and the top of Tech 3342 instead; the frozen scale is what such an old
+/// chart's `section_loudness_lu`, `loudness_p10` and silent spans are made from.
+const FROZEN_LOUD_RANGE_DB: f64 = 40.0;
+/// The `loudness` under which a chart of version 4 and under counted as silent (`Params::silence`
+/// then).
+const FROZEN_SILENCE: f64 = 0.05;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Section {
@@ -146,13 +148,23 @@ pub struct Chart {
     /// analysis with no bundle, has it made from its sections, see [`Chart::finish`]). Empty only
     /// for a chart with no curves.
     anticipation: Vec<f64>,
+    /// For each section, how far its loudness is over the song's gate, in LU (version 5 of the
+    /// feed layout; a chart of an older one has the section's energy times the 40 dB of its
+    /// scale, see [`FROZEN_LOUD_RANGE_DB`]): what a lift is read from.
+    section_loudness_lu: Vec<f64>,
+    /// The loudness (on the scale of `curves.loudness`) from which the music counts as fully
+    /// heard (version 5; of an older chart, the 10th percentile of its curve above 0).
+    loudness_p10: f64,
+    /// The spans `[start, end)` (s) where the S-weighted power is at or under the gate (version 5;
+    /// of an older chart, made from its loudness curve by the same weighting).
+    silent_spans: Vec<[f64; 2]>,
     /// The quarter notes before each beat, from the first (see [`Chart::finish`]); not in the
     /// feed layout, made again by whoever makes or decodes the chart.
     #[serde(skip)]
     quarter_pos: Vec<f64>,
 }
 
-/// What [`Chart`] reads from the version 4 layout: its fields but for those made from the rest.
+/// What [`Chart`] reads from the version 5 layout: its fields but for those made from the rest.
 /// A chart is only ever made from it through [`Chart::check_meter`], [`Chart::check_anticipation`]
 /// and [`Chart::finish`], so whatever deserializes one (the feed's decode or serde on its own)
 /// gets a chart the lookups can use.
@@ -173,6 +185,9 @@ struct ChartWire {
     lra: f64,
     meter_segments: Vec<MeterSeg>,
     anticipation: Vec<f64>,
+    section_loudness_lu: Vec<f64>,
+    loudness_p10: f64,
+    silent_spans: Vec<[f64; 2]>,
 }
 
 impl TryFrom<ChartWire> for Chart {
@@ -195,16 +210,75 @@ impl TryFrom<ChartWire> for Chart {
             lra: w.lra,
             meter_segments: w.meter_segments,
             anticipation: w.anticipation,
+            section_loudness_lu: w.section_loudness_lu,
+            loudness_p10: w.loudness_p10,
+            silent_spans: w.silent_spans,
             quarter_pos: vec![],
         };
         chart.check_meter()?;
         chart.check_anticipation()?;
+        chart.check_loudness()?;
         Ok(chart.finish())
     }
 }
 
+/// Version 4 of the feed layout (the anticipation, no section loudness, no loudness percentile and
+/// no silent spans), frozen: what [`ChartWire`] was before them. A chart written then still
+/// decodes through it (see the byte-pinned `V4_CHART` of the tests), and reads with the three made
+/// from its own loudness curve and its sections' energies on the frozen scale.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct ChartV4 {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesWire,
+    song_feel: f64,
+    tempo_confidence: f64,
+    motion_octave: i32,
+    drum_weight: f64,
+    lra: f64,
+    meter_segments: Vec<MeterSeg>,
+    anticipation: Vec<f64>,
+}
+
+impl TryFrom<ChartV4> for Chart {
+    type Error = String;
+
+    fn try_from(v4: ChartV4) -> Result<Self, String> {
+        let chart = Self {
+            beats: v4.beats,
+            beats_per_bar: v4.beats_per_bar,
+            meter_confidence: v4.meter_confidence,
+            sections: v4.sections,
+            song: v4.song,
+            streams: v4.streams,
+            lead: v4.lead,
+            curves: v4.curves,
+            song_feel: v4.song_feel,
+            tempo_confidence: v4.tempo_confidence,
+            motion_octave: v4.motion_octave,
+            drum_weight: v4.drum_weight,
+            lra: v4.lra,
+            meter_segments: v4.meter_segments,
+            anticipation: v4.anticipation,
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
+            quarter_pos: vec![],
+        };
+        chart.check_meter()?;
+        chart.check_anticipation()?;
+        Ok(chart.finish().with_frozen_loudness())
+    }
+}
+
 /// Version 3 of the feed layout (the prefix, meter segments, no anticipation), frozen: what
-/// [`ChartWire`] was before the anticipation. A chart written then still decodes through it (see
+/// [`ChartV4`] was before the anticipation. A chart written then still decodes through it (see
 /// the byte-pinned `V3_CHART` of the tests), and reads with an anticipation made from its
 /// sections.
 #[derive(Deserialize)]
@@ -246,10 +320,13 @@ impl TryFrom<ChartV3> for Chart {
             lra: v3.lra,
             meter_segments: v3.meter_segments,
             anticipation: vec![],
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
             quarter_pos: vec![],
         };
         chart.check_meter()?;
-        Ok(chart.finish())
+        Ok(chart.finish().with_frozen_loudness())
     }
 }
 
@@ -346,7 +423,7 @@ struct ChartV2 {
 /// mistaken, and an old decoder fails on a new chart at once.
 const MAGIC: [u8; 4] = *b"\xFFRCH";
 /// The version of the feed layout [`Chart::encode`] writes, the byte after [`MAGIC`].
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 /// A song whose drum weight is under this has no drums (see [`Chart::drumless`]).
 pub const DRUMLESS_BELOW: f64 = 0.5;
 /// The motion octave a decoded chart may hold; the analyzer writes -1, 0 or 1.
@@ -432,9 +509,13 @@ impl From<ChartV1> for Chart {
             lra: 0.0,
             meter_segments: vec![],
             anticipation: vec![],
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
             quarter_pos: vec![],
         }
         .finish()
+        .with_frozen_loudness()
     }
 }
 
@@ -458,9 +539,13 @@ impl From<ChartV2> for Chart {
             lra: v2.lra,
             meter_segments: vec![],
             anticipation: vec![],
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
             quarter_pos: vec![],
         }
         .finish()
+        .with_frozen_loudness()
     }
 }
 
@@ -563,6 +648,9 @@ pub struct ChartState {
     pub lead: f64,
     pub lead_event: f64,
     pub loudness: f64,
+    /// How much is heard now, 0 to 1: the loudness against the loudness from which the song counts
+    /// as fully heard (see [`audible_of`]).
+    pub audible: f64,
     pub brightness: f64,
     pub percussive: f64,
     /// How clear the pulse is around now.
@@ -572,7 +660,8 @@ pub struct ChartState {
     /// predates it.
     pub feel: f64,
     pub song_feel: f64,
-    /// Nothing has been heard for [`SILENT_SPAN`]: a song's silent end or a gap of a second or more. The chart's
+    /// The sound is under the song's gate, as the S time weighting (one second) hears it: a song's
+    /// silent end or a gap of a second or more. The chart's
     /// beats go on through it at the last tempo, but there is no beat there to follow, so
     /// scenes are told of none (see [`crate::scene::inputs::music`]).
     pub silent: bool,
@@ -595,7 +684,7 @@ pub struct ChartState {
 }
 
 impl Chart {
-    /// Encode a completed analysis for the renderer feed: the version 4 layout, which opens with
+    /// Encode a completed analysis for the renderer feed: the version 5 layout, which opens with
     /// [`MAGIC`] and [`VERSION`].
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
         let mut bytes = MAGIC.to_vec();
@@ -604,7 +693,8 @@ impl Chart {
         Ok(bytes)
     }
 
-    /// Decode a chart supplied by the renderer feed: version 4 (with the prefix), version 3 (with
+    /// Decode a chart supplied by the renderer feed: version 5 (with the prefix), version 4 (with
+    /// it, without the section loudness, the loudness percentile and the silent spans), version 3 (with
     /// it, without the anticipation), version 2 (without meter segments either) or version 1
     /// (without the prefix), which read with the defaults of what they lack. A prefix with another version is an error, and so is a chart whose meter
     /// segments cannot be used: the scenes divide by them.
@@ -617,7 +707,11 @@ impl Chart {
                 .split_first()
                 .ok_or_else(|| anyhow::anyhow!("chart has no version"))?;
             match version {
-                4 => (decode_whole::<Self>(body)?, false),
+                5 => (decode_whole::<Self>(body)?, false),
+                4 => (
+                    Self::try_from(decode_whole::<ChartV4>(body)?).map_err(anyhow::Error::msg)?,
+                    false,
+                ),
                 3 => (
                     Self::try_from(decode_whole::<ChartV3>(body)?).map_err(anyhow::Error::msg)?,
                     false,
@@ -688,6 +782,10 @@ impl Chart {
 
     /// The chart of an analysis, as the scenes look it up.
     pub fn from_analysis(chart: chart_analyzer::Chart) -> Self {
+        // A chart of version 2 and under, or a bundle made before it, has no loudness of its
+        // sections, no percentile and no silent spans: they are made from what it has, on its
+        // frozen scale.
+        let legacy = chart.version < 3 || chart.section_loudness_lu.len() != chart.sections.len();
         let streams = chart.streams;
         let streams = [
             streams.low,
@@ -740,7 +838,7 @@ impl Chart {
                     .map_or(0.0, |i| (i + 1) as f64),
             })
             .collect();
-        Self {
+        let out = Self {
             beats: chart.beats,
             beats_per_bar: f64::from(chart.meter.beats_per_bar.max(1)),
             meter_confidence: chart.meter.confidence,
@@ -756,9 +854,17 @@ impl Chart {
             lra: chart.lra,
             meter_segments: vec![],
             anticipation: vec![],
+            section_loudness_lu: chart.section_loudness_lu,
+            loudness_p10: chart.loudness_p10,
+            silent_spans: chart.silent_spans,
             quarter_pos: vec![],
         }
-        .finish()
+        .finish();
+        if legacy {
+            out.with_frozen_loudness()
+        } else {
+            out
+        }
     }
 
     /// The chart of an analysis bundle, with the meter segments of its beats: what a song in an
@@ -893,6 +999,87 @@ impl Chart {
             return Err("chart has an anticipation but fewer than two sections".into());
         }
         Ok(())
+    }
+
+    /// Whether the loudness fields fit the chart: a loudness for each section, none under 0, the
+    /// percentile 0 to 1, and silent spans that are in order, finite and not empty. The first thing
+    /// wrong is the error.
+    fn check_loudness(&self) -> Result<(), String> {
+        if self.section_loudness_lu.len() != self.sections.len() {
+            return Err("chart has a section loudness of the wrong length".into());
+        }
+        if !self
+            .section_loudness_lu
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+        {
+            return Err("chart has a section loudness that is not a number or is negative".into());
+        }
+        if !(self.loudness_p10.is_finite() && (0.0..=1.0).contains(&self.loudness_p10)) {
+            return Err("chart has a loudness percentile out of 0 to 1".into());
+        }
+        let mut end = 0.0;
+        for &[a, b] in &self.silent_spans {
+            if !(a.is_finite() && b.is_finite() && end <= a && a < b) {
+                return Err("chart has silent spans that are not in order".into());
+            }
+            end = b;
+        }
+        Ok(())
+    }
+
+    /// This chart of an older layout (version 4 and under) with what the version 5 layout adds,
+    /// made from what the chart has, on the frozen scale of its loudness curve: the 40 dB of
+    /// [`FROZEN_LOUD_RANGE_DB`] make a section's energy its loudness in LU, the percentile is that of
+    /// the curve over 0, and the silent spans are where the curve's power, S-weighted as the
+    /// analyzer weights the sound (a time constant of 1 s), is under [`FROZEN_SILENCE`].
+    fn with_frozen_loudness(mut self) -> Self {
+        self.section_loudness_lu = self
+            .sections
+            .iter()
+            .map(|s| s.energy * FROZEN_LOUD_RANGE_DB)
+            .collect();
+        let mut heard: Vec<f64> = self
+            .curves
+            .loudness
+            .iter()
+            .copied()
+            .filter(|&v| v > 0.0)
+            .collect();
+        heard.sort_by(f64::total_cmp);
+        self.loudness_p10 = chart_analyzer::np::percentile(&heard, 10.0);
+        let hop = self.curves.hop;
+        self.silent_spans = if hop > 0.0 && !self.curves.loudness.is_empty() {
+            let power: Vec<f64> = self
+                .curves
+                .loudness
+                .iter()
+                .map(|&v| 10f64.powf(v * FROZEN_LOUD_RANGE_DB / 10.0))
+                .collect();
+            let mut spans: Vec<[f64; 2]> = vec![];
+            let mut start: Option<usize> = None;
+            for (i, m) in chart_analyzer::loudness::s_weighted_at(&power, hop)
+                .into_iter()
+                .enumerate()
+            {
+                let quiet = m.log10() * 10.0 / FROZEN_LOUD_RANGE_DB < FROZEN_SILENCE;
+                match (quiet, start) {
+                    (true, None) => start = Some(i),
+                    (false, Some(a)) => {
+                        spans.push([a as f64 * hop, i as f64 * hop]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(a) = start {
+                spans.push([a as f64 * hop, self.curves.loudness.len() as f64 * hop]);
+            }
+            spans
+        } else {
+            vec![]
+        };
+        self
     }
 
     /// Whether the meter segments fit the chart, so that every lookup is defined: some, from 0, in
@@ -1069,7 +1256,8 @@ impl Chart {
         }
         let c = &self.curves;
         state.loudness = curve(&c.loudness, c.hop, t);
-        state.silent = silent(&c.loudness, c.hop, t);
+        state.audible = audible_of(state.loudness, self.loudness_p10);
+        state.silent = silent(&self.silent_spans, t);
         state.brightness = curve(&c.brightness, c.hop, t);
         state.percussive = curve(&c.percussive, c.hop, t);
         state.pulse = curve(&c.beat_conf, c.hop, t);
@@ -1293,16 +1481,24 @@ fn curve(values: &[f64], hop: f64, t: f64) -> f64 {
     values[i] * (1.0 - f) + values[j] * f
 }
 
-/// Whether the loudness curve stayed under [`chart_analyzer::SILENCE`] over the last [`SILENT_SPAN`]
-/// before `t`; never without a curve, as in an older chart.
-fn silent(values: &[f64], hop: f64, t: f64) -> bool {
-    if values.is_empty() || hop <= 0.0 {
-        return false;
+/// How much is heard, 0 to 1: the `loudness` (0 at and under the song's gate) over `p10`, the
+/// loudness from which the song counts as fully heard (its 10th percentile above the gate). Where
+/// there is no such percentile (`p10` is 0: the whole song is one loudness, or nothing is above
+/// the gate) the music is heard in full wherever it is over the gate, and not at all under it.
+pub fn audible_of(loudness: f64, p10: f64) -> f64 {
+    if p10 > 0.0 {
+        (loudness / p10).clamp(0.0, 1.0)
+    } else if loudness > 0.0 {
+        1.0
+    } else {
+        0.0
     }
-    let last = values.len() - 1;
-    let from = (((t - SILENT_SPAN) / hop).max(0.0) as usize).min(last);
-    let to = ((t / hop).max(0.0).ceil() as usize).min(last);
-    values[from..=to].iter().all(|&v| v < SILENCE)
+}
+
+/// Whether `t` is in one of the silent spans of the chart (`[start, end)`, in order).
+fn silent(spans: &[[f64; 2]], t: f64) -> bool {
+    let j = spans.partition_point(|s| s[0] <= t);
+    j > 0 && t < spans[j - 1][1]
 }
 
 /// The stable identity used to associate a feed chart with a player's item.
@@ -2093,7 +2289,7 @@ mod tests {
 
     use super::*;
     use crate::{Visualizer, VisualizerInputs};
-    use std::f64::consts::PI;
+    use std::f64::consts::{LN_10, PI};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
 
@@ -2221,13 +2417,13 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_of_version_4_round_trips_with_its_prefix() {
+    fn a_chart_of_version_5_round_trips_with_its_prefix() {
         let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
         json["tempo"]["motion_octave"] = 1.into();
         json["drum_weight"] = 0.25.into();
         let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
         let bytes = chart.encode().unwrap();
-        assert_eq!(&bytes[..5], b"\xFFRCH\x04");
+        assert_eq!(&bytes[..5], b"\xFFRCH\x05");
         let back = Chart::decode(&bytes).unwrap();
         assert_eq!(back.encode().unwrap(), bytes);
         let state = back.at(1.75);
@@ -2366,16 +2562,18 @@ mod tests {
 
     #[test]
     fn the_version_4_layout_is_pinned_byte_by_byte() {
+        // The frozen `ChartV4` writes the same bytes it reads, and `Chart` reads them with the
+        // loudness fields made from the chart's own curve and sections (the frozen scale).
         let chart = announcing();
-        let bytes = chart.encode().unwrap();
-        if std::env::var_os("PRINT_V4").is_some() {
-            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            println!("V4 {hex}");
-        }
         let pinned = from_hex(V4_CHART);
-        assert!(bytes == pinned, "the layout of version 4 moved");
+        let v4: ChartV4 = decode_whole(&pinned[MAGIC.len() + 1..]).unwrap();
+        let mut again = MAGIC.to_vec();
+        again.push(4);
+        again.extend(bincode_serde::encode_to_vec(&v4, config::standard()).unwrap());
+        assert!(again == pinned, "the layout of version 4 moved");
         let back = Chart::decode(&pinned).unwrap();
-        assert!(back.encode().unwrap() == pinned);
+        assert!(back.encode().unwrap() == chart.encode().unwrap());
+        assert_eq!(back.section_loudness_lu, [12.0, 36.0]);
         assert_eq!(back.anticipation, [0.0, 0.25, 0.75]);
         assert_eq!(back.meter_segments, chart.meter_segments);
         for t in [0.0, 0.5, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
@@ -2385,6 +2583,62 @@ mod tests {
         assert_eq!(back.at(0.5).anticipation, 0.25);
         assert_eq!(back.at(1.0).anticipation, 0.75);
         assert_eq!(back.at(0.75).anticipation, 0.5);
+    }
+
+    /// `announcing()` as the version 5 layout writes it, pinned byte by byte: the version 4 layout
+    /// and the loudness of the sections, the loudness percentile and the silent spans. A change to
+    /// `Chart` or to anything it holds changes these bytes and needs a version bump with a frozen
+    /// copy of this layout, as `ChartV4` is.
+    const V5_CHART: &str = "ff524348050c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f9a9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000f03f9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f00000000000016400202000000000000f03f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a400206000000000000f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a000000000000f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f00000000000021400400000000000000f03f9a9999999999e93f0000000000001040666666666666e63f02000000000000000000000000000020400000000000000000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f0100000000000000000100000000000000000100000000000000000200000000000010400000000000001840000000000000000000001440cdccccccccccec3f00000000000000f03f00000000000000000200000000000000000000000000001440040101000000000000e83f00000000000014400000000000003440070102000000000000e83f030000000000000000000000000000d03f000000000000e83f02000000000000284000000000000042409a9999999999e13f010000000000000000000000000000e03f";
+
+    #[test]
+    fn the_version_5_layout_is_pinned_byte_by_byte() {
+        let chart = announcing();
+        let bytes = chart.encode().unwrap();
+        if std::env::var_os("PRINT_V5").is_some() {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            println!("V5 {hex}");
+        }
+        let pinned = from_hex(V5_CHART);
+        assert!(bytes == pinned, "the layout of version 5 moved");
+        let back = Chart::decode(&pinned).unwrap();
+        assert!(back.encode().unwrap() == pinned);
+        assert_eq!(back.section_loudness_lu.len(), back.sections.len());
+        assert_eq!(back.at(0.0).silent, chart.at(0.0).silent);
+        // The silent spans are read as written: a span is silent, its end is not.
+        let mut spans = back.clone();
+        spans.silent_spans = vec![[0.25, 0.75]];
+        let spans = Chart::decode(&spans.encode().unwrap()).unwrap();
+        assert!(spans.at(0.5).silent && !spans.at(0.75).silent && !spans.at(0.1).silent);
+    }
+
+    #[test]
+    fn the_loudness_of_a_chart_that_does_not_fit_is_refused() {
+        let with = |edit: &dyn Fn(&mut Chart)| {
+            let mut chart = announcing();
+            edit(&mut chart);
+            Chart::decode(&chart.encode().unwrap())
+        };
+        assert!(with(&|_| {}).is_ok());
+        assert!(with(&|c| c.section_loudness_lu.pop().map(drop).unwrap_or(())).is_err());
+        assert!(with(&|c| c.section_loudness_lu[0] = -1.0).is_err());
+        assert!(with(&|c| c.section_loudness_lu[0] = f64::NAN).is_err());
+        assert!(with(&|c| c.loudness_p10 = 1.5).is_err());
+        assert!(with(&|c| c.silent_spans = vec![[2.0, 1.0]]).is_err());
+        assert!(with(&|c| c.silent_spans = vec![[0.0, 1.0], [0.5, 2.0]]).is_err());
+        assert!(with(&|c| c.silent_spans = vec![[0.0, 1.0], [1.0, 2.0]]).is_ok());
+    }
+
+    #[test]
+    fn a_decoder_of_version_4_refuses_a_version_5_chart() {
+        let v5 = announcing().encode().unwrap();
+        let body = v5.strip_prefix(&MAGIC).unwrap();
+        let (&version, body) = body.split_first().unwrap();
+        assert_eq!(version, 5);
+        // The layout of version 4 does not read what is left over (a chart of 5 has more).
+        assert!(decode_whole::<ChartV4>(body).is_err());
+        assert!(Chart::decode(&from_hex(V4_CHART)).is_ok());
+        assert!(Chart::decode(&v5).is_ok());
     }
 
     #[test]
@@ -2415,6 +2669,7 @@ mod tests {
     fn an_anticipation_with_fewer_than_two_sections_is_refused_and_reads_as_0() {
         let mut one = announcing();
         one.sections.truncate(1);
+        one.section_loudness_lu.truncate(1);
         assert!(one.anticipation.iter().any(|&v| v != 0.0));
         assert!(Chart::decode(&one.encode().unwrap()).is_err());
         // A chart built in code with it reads 0 all the same.
@@ -2423,6 +2678,7 @@ mod tests {
         }
         let mut none = announcing();
         none.sections.clear();
+        none.section_loudness_lu.clear();
         assert!(Chart::decode(&none.encode().unwrap()).is_err());
         // All 0 is fine with one section.
         one.anticipation = vec![0.0; 3];
@@ -2635,6 +2891,7 @@ mod tests {
             section(d / 3.0, 2.0 * d / 3.0, 0.9, 0, 0.8),
             section(2.0 * d / 3.0, d, 0.4, 1, 0.7),
         ];
+        bundle.structure.section_loudness_lu = vec![12.0, 36.0, 16.0];
         bundle.structure.section_stats = vec![
             chart_analyzer::bundle::SectionStats {
                 avg_drum_weight: 0.0,
@@ -2728,6 +2985,7 @@ mod tests {
         for keep in [0usize, 1] {
             let mut bundle = bundle_of_a_song();
             bundle.structure.sections.truncate(keep);
+            bundle.structure.section_loudness_lu.truncate(keep);
             bundle.structure.section_stats.truncate(keep);
             let nc = bundle.curves.loudness.len();
             // A curve of the bundle's own that is not 0, as a bundle of one section may carry.
@@ -2747,6 +3005,7 @@ mod tests {
         // Two sections are enough to take the bundle's curve.
         let mut bundle = bundle_of_a_song();
         bundle.structure.sections.truncate(2);
+        bundle.structure.section_loudness_lu.truncate(2);
         bundle.structure.section_stats.truncate(2);
         let nc = bundle.curves.loudness.len();
         bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
@@ -2920,6 +3179,7 @@ mod tests {
         let mut one = chart();
         one.beats.truncate(1);
         one.sections.clear();
+        one.section_loudness_lu.clear();
         one.meter_segments.clear();
         let one = one.finish();
         assert!(Chart::decode(&one.encode().unwrap()).is_ok());
@@ -3200,33 +3460,73 @@ mod tests {
     }
 
     #[test]
-    fn the_silent_floor_is_the_analyzers_silence() {
-        // One number for both crates: the analyzer's default and the one the live check reads.
-        assert_eq!(
-            chart_analyzer::Params::default().silence,
-            chart_analyzer::SILENCE
-        );
-        let below = [chart_analyzer::SILENCE.next_down(); 8];
-        let at = [chart_analyzer::SILENCE; 8];
-        assert!(silent(&below, 0.25, 1.5));
-        assert!(!silent(&at, 0.25, 1.5));
+    fn a_time_is_silent_in_the_spans_the_chart_carries() {
+        let spans = [[1.0, 2.0], [4.0, 5.0]];
+        assert!(!silent(&spans, 0.99));
+        assert!(silent(&spans, 1.0) && silent(&spans, 1.99));
+        assert!(!silent(&spans, 2.0) && !silent(&spans, 3.0));
+        assert!(silent(&spans, 4.5) && !silent(&spans, 5.0) && !silent(&spans, 9.0));
+        assert!(!silent(&[], 1.0));
     }
 
     #[test]
-    fn a_second_without_sound_is_silent() {
-        let curve = [0.8, 0.3, 0.04, 0.0, 0.0, 0.01, 0.0, 0.9];
-        let at = |t| silent(&curve, 0.25, t);
-        // The sound fades out at 0.5 s: silent once the last second holds nothing but silence.
-        assert!(!at(0.5));
-        assert!(!at(1.4));
-        assert!(at(1.5));
-        // The sound comes back at 1.75 s, and counts from the sample before it.
-        assert!(!at(1.6));
-        assert!(!at(9.0));
-        assert!(!silent(&[], 0.25, 1.0));
-        // Before the song's first sound there is no beat to follow either.
+    fn the_audible_is_the_loudness_over_its_percentile_and_binary_without_one() {
+        assert_eq!(audible_of(0.0, 0.2), 0.0);
+        assert!((audible_of(0.1, 0.2) - 0.5).abs() < 1e-12);
+        assert_eq!(audible_of(0.2, 0.2), 1.0);
+        assert_eq!(audible_of(0.9, 0.2), 1.0);
+        // No percentile: heard wherever the music is over the gate.
+        assert_eq!((audible_of(0.0, 0.0), audible_of(0.01, 0.0)), (0.0, 1.0));
+    }
+
+    /// The chart's own silent spans decide what is silent, to the frame: no hold time of the
+    /// player's (`SILENT_SPAN`, 1 s, of the row it replaces) comes in.
+    #[test]
+    fn a_silent_span_of_the_chart_is_silent_to_its_end_and_no_longer() {
+        let mut c = chart();
+        c.silent_spans = vec![[1.0, 1.25]];
+        assert!(!c.at(0.9).silent);
+        assert!(c.at(1.0).silent && c.at(1.2).silent);
+        assert!(
+            !c.at(1.25).silent,
+            "SILENT_SPAN keeps no silence of its own"
+        );
+    }
+
+    /// A chart of version 4 and under has the loudness of its own curve on the frozen scale:
+    /// `FROZEN_LOUD_RANGE_DB` (40 dB) is what `loud01` spans and `FROZEN_SILENCE` (0.05) what was
+    /// silent. A song of 5 s of sound and then 25 s of nothing has its silent span open when the
+    /// S-weighted power has fallen to the silence (4.34 dB/s from 32 dB down to 2 dB of 40: 7 s
+    /// after the cut), and the span runs to the end.
+    #[test]
+    fn a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence()
+     {
+        let mut c = chart();
+        c.curves.hop = 1.0;
+        c.curves.loudness = [vec![0.8; 5], vec![0.0; 25]].concat();
+        let c = c.with_frozen_loudness();
+        assert_eq!(c.silent_spans.len(), 1, "{:?}", c.silent_spans);
+        let [start, end] = c.silent_spans[0];
+        // 10 log10(10^(0.8 * 40 / 10)) = 32 dB, down to FROZEN_SILENCE * FROZEN_LOUD_RANGE_DB = 2 dB.
+        let want = 5.0 + (0.8 - FROZEN_SILENCE) * FROZEN_LOUD_RANGE_DB / (10.0 / LN_10);
+        assert!((start - want).abs() < 1.5, "{start} against {want}");
+        assert_eq!(end, 30.0);
+    }
+
+    #[test]
+    fn a_chart_of_an_older_layout_gets_its_silence_from_its_own_curve() {
+        // The fixture's curve is [0, 1, 0.5] every half second: silent in its first frame (the
+        // weighted power starts at the floor) and then heard.
         assert!(chart().at(0.0).silent);
         assert!(!chart().at(0.5).silent);
+        assert!(!chart().at(1.0).silent);
+        // Its sections' loudness is their energy on the frozen 40 dB scale.
+        let c = chart();
+        for (lu, s) in c.section_loudness_lu.iter().zip(&c.sections) {
+            assert_eq!(*lu, s.energy * FROZEN_LOUD_RANGE_DB);
+        }
+        // Its percentile is that of the curve over 0.
+        assert!((c.loudness_p10 - 0.55).abs() < 1e-9, "{}", c.loudness_p10);
     }
 
     #[test]

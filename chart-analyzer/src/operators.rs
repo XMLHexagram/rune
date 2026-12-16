@@ -243,12 +243,19 @@ pub fn peak_pick(
 
 /// The tonal centroid (Harte et al. 2006, equation 1) of a chroma vector: the vector over its L1
 /// norm, mapped to the six dimensions. 0 where the chroma is empty.
+#[cfg(test)]
 pub(crate) fn tonal_centroid(chroma: &[f64; 12]) -> [f64; 6] {
+    tonal_centroid_with(chroma, f64::from(EPS32))
+}
+
+/// [`tonal_centroid`] with the norm under which a chroma is empty given: the guard against 0/0 of
+/// equation 1 (the dev replay moves it to a tenth and ten times `EPS32`, see `probe`).
+pub(crate) fn tonal_centroid_with(chroma: &[f64; 12], empty_below: f64) -> [f64; 6] {
     let norm: f64 = chroma.iter().map(|v| v.abs()).sum();
     let mut zeta = [0.0; 6];
     #[cfg(test)]
-    crate::probe::seen("HCDF silence guard", norm < f64::from(EPS32));
-    if norm < f64::from(EPS32) {
+    crate::probe::seen("HCDF silence guard", norm < empty_below);
+    if norm < empty_below {
         return zeta;
     }
     for (l, &c) in chroma.iter().enumerate() {
@@ -266,10 +273,32 @@ pub(crate) fn tonal_centroid(chroma: &[f64; 12]) -> [f64; 6] {
 /// 93 ms, so 0.744 s), then the Euclidean distance between the frames either side of each frame
 /// per second (equation 4, over the time between them, so that it does not depend on the hop). At
 /// the two ends the neighbour is the frame itself.
-pub fn tonal_centroid_hcdf(chroma: &[[f64; 12]]) -> Vec<f64> {
+pub fn tonal_centroid_hcdf(chroma: &[[f64; 12]], k_power: &[f64]) -> Vec<f64> {
+    tonal_centroid_hcdf_with(chroma, k_power, f64::from(EPS32))
+}
+
+/// [`tonal_centroid_hcdf`] with the guard of [`tonal_centroid_with`] given.
+pub(crate) fn tonal_centroid_hcdf_with(
+    chroma: &[[f64; 12]],
+    k_power: &[f64],
+    empty_below: f64,
+) -> Vec<f64> {
     use crate::curves::{HCDF_FRAME_S, HCDF_SIGMA_FRAMES};
     let n = chroma.len();
-    let zeta: Vec<[f64; 6]> = chroma.iter().map(tonal_centroid).collect();
+    // A frame under the absolute gate of BS.1770-5 (-70 LUFS, read off the K-weighted mean square
+    // before it is made a loudness, which floors it) has no sound to have a centroid of.
+    let silent = crate::loudness::silent_power();
+    let zeta: Vec<[f64; 6]> = chroma
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if k_power.get(i).is_some_and(|&p| p < silent) {
+                [0.0; 6]
+            } else {
+                tonal_centroid_with(c, empty_below)
+            }
+        })
+        .collect();
     let sigma = HCDF_SIGMA_FRAMES * HCDF_FRAME_S * CFPS;
     let smooth: Vec<Vec<f64>> = (0..6)
         .map(|d| {
@@ -411,22 +440,33 @@ pub fn ks_key_estimate(chroma: &[[f64; 12]], dominant_pitch: &[u8]) -> KeyEstima
     }
 }
 
-/// The loudness range of the short-term loudness `st_lufs` (EBU Tech 3342) and its 10th, 50th and
-/// 95th percentiles, of the same frames: those above the absolute gate (`FLOOR_LUFS`) and at most
-/// `LRA_RELATIVE_GATE_LU` below their power mean. The range is the 95th minus the 10th. Where no
-/// frame is above the gate there is no loudness to range over: `(0.0, [FLOOR_LUFS; 3])`.
-pub fn ebu_lra_and_percentiles(st_lufs: &[f64]) -> (f64, [f64; 3]) {
+/// The short-term loudness `st_lufs` of Tech 3342's range, gated: the frames above the absolute gate
+/// (`FLOOR_LUFS`) and at most `relative_gate_lu` below their power mean. Returns that mean less
+/// the relative gate (the lowest loudness the gate keeps, in LUFS) and the kept frames. `None`
+/// where no frame is above the absolute gate.
+pub fn ebu_gated(st_lufs: &[f64], relative_gate_lu: f64) -> Option<(f64, Vec<f64>)> {
     let above: Vec<f64> = st_lufs
         .iter()
         .copied()
         .filter(|&l| l > FLOOR_LUFS)
         .collect();
     if above.is_empty() {
-        return (0.0, [FLOOR_LUFS; 3]);
+        return None;
     }
     let power = above.iter().map(|l| 10f64.powf(l / 10.0)).sum::<f64>() / above.len() as f64;
-    let gate = 10.0 * power.log10() + LRA_RELATIVE_GATE_LU;
+    let gate = 10.0 * power.log10() - relative_gate_lu;
     let kept: Vec<f64> = above.into_iter().filter(|&l| l >= gate).collect();
+    Some((gate, kept))
+}
+
+/// The loudness range of the short-term loudness `st_lufs` (EBU Tech 3342) and its 10th, 50th and
+/// 95th percentiles, of the same frames: those above the absolute gate (`FLOOR_LUFS`) and at most
+/// `LRA_RELATIVE_GATE_LU` below their power mean. The range is the 95th minus the 10th. Where no
+/// frame is above the gate there is no loudness to range over: `(0.0, [FLOOR_LUFS; 3])`.
+pub fn ebu_lra_and_percentiles(st_lufs: &[f64]) -> (f64, [f64; 3]) {
+    let Some((_, kept)) = ebu_gated(st_lufs, -LRA_RELATIVE_GATE_LU) else {
+        return (0.0, [FLOOR_LUFS; 3]);
+    };
     let (low, high) = (
         percentile(&kept, LRA_LOW_PERCENTILE),
         percentile(&kept, LRA_HIGH_PERCENTILE),
@@ -580,7 +620,7 @@ mod tests {
         assert!(d(0, 7) < d(0, 4) && d(0, 4) < d(0, 3) && d(0, 3) < d(0, 6));
         assert_eq!(tonal_centroid(&[0.0; 12]), [0.0; 6]);
         assert!(
-            tonal_centroid_hcdf(&[[0.0; 12]; 40])
+            tonal_centroid_hcdf(&[[0.0; 12]; 40], &[1.0; 40])
                 .iter()
                 .all(|&v| v == 0.0)
         );

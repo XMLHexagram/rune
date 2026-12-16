@@ -1198,8 +1198,10 @@ const WAVE_A: [WaveA; 2] = [
         kind: WaveKind::Dedup,
         dest: Dest::Delete,
         value: "",
-        parent: "Params::silence",
-        evidence: "test:the_silent_floor_is_the_analyzers_silence",
+        // Wave C C1c deleted `Params::silence`: the number it was, 0.05, is now `FROZEN_SILENCE`,
+        // the silence of a chart of version 4 and under, and the dedup folds into that row.
+        parent: "FROZEN_SILENCE",
+        evidence: "test:a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence",
         commit: "60f0c667d",
     },
     WaveA {
@@ -1217,7 +1219,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 11] = [
+const WAVE_C: [WaveC; 21] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1352,6 +1354,124 @@ const WAVE_C: [WaveC; 11] = [
         evidence: "test:the_live_feel_band_is_the_analyzers_feel_band",
         commit: "4dafbe944",
     },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "SILENT_SPAN",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "a_silent_span_of_the_chart_is_silent_to_its_end_and_no_longer",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:a_silent_span_of_the_chart_is_silent_to_its_end_and_no_longer;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "AUDIBLE_FULL",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "audible_is_what_the_music_says_is_heard_and_stays_in_0_to_1",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:audible_is_what_the_music_says_is_heard_and_stays_in_0_to_1;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "FLUX_FLOOR",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "nothing_is_an_onset_under_the_absolute_gate",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:nothing_is_an_onset_under_the_absolute_gate;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "SILENT_POWER",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "silent_power_decides_the_energy_at_a_fade_in",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:silent_power_decides_the_energy_at_a_fade_in;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "ENERGY_SHORT_SECONDS",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the S time weighting is an exponential average of time constant 1 s (IEC 61672-1); the clause is not read)",
+        ),
+        value: "1.0",
+        parent: "",
+        evidence: "test:the_short_energy_is_the_s_weighting_with_the_exact_discrete_step;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "FROZEN_LOUD_RANGE_DB",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: the dB range `loud01` of a chart of version 4 and under spans, the `Params::loud_range_db` that made it)",
+        ),
+        value: "40.0",
+        parent: "",
+        evidence: "test:a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "FROZEN_SILENCE",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: the `Params::silence` that a chart of version 4 and under was made with, its own 0.05 of the loudness curve)",
+        ),
+        value: "0.05",
+        parent: "",
+        evidence: "test:a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "BLOCK_OVERLAP",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: a block of 400 ms every 100 ms, the overlap of the gating blocks of BS.1770; the clause is not read)",
+        ),
+        value: "0.75",
+        parent: "",
+        evidence: "test:the_live_loudness_reads_a_tone_in_the_blocks_and_bins_of_ebur128;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "BINS",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: 100 LU of bins of `BIN_LU`, from -70 LUFS, the absolute gate, to +30 LUFS)",
+        ),
+        value: "1000",
+        parent: "",
+        evidence: "test:the_live_loudness_reads_a_tone_in_the_blocks_and_bins_of_ebur128;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
+        id: "BIN_LU",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class("B"),
+        value: "0.1",
+        parent: "",
+        evidence: "anchor:P5-SOURCES.md#bin_lu;test:the_live_loudness_reads_a_tone_in_the_blocks_and_bins_of_ebur128;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
 ];
 
 /// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
@@ -1362,8 +1482,8 @@ const NONE_START_VZ_OUT: usize = 13;
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 28;
-const NONE_CEILING_VZ_OUT: usize = 13;
+const NONE_CEILING_VZ: usize = 26;
+const NONE_CEILING_VZ_OUT: usize = 10;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;
@@ -1382,7 +1502,7 @@ fn effective() -> Vec<Migration> {
 /// The 13 rows of the "Out of scope" table of `PARAMS.md` (the live tracker, `rhythm.rs`) when
 /// Wave C starts. A row that Wave C deletes is no longer in the table, so the scope of a Wave C
 /// entry is read from this list.
-const OUT_OF_SCOPE_IDS: [&str; 13] = [
+const OUT_OF_SCOPE_IDS: [&str; 16] = [
     "HOPS_PER_SECOND",
     "WINDOW_SECONDS",
     "FLUX_LAG",
@@ -1396,6 +1516,10 @@ const OUT_OF_SCOPE_IDS: [&str; 13] = [
     "ENERGY_SHORT_SECONDS",
     "ENERGY_LONG_SECONDS",
     "SILENT_POWER",
+    // Rows of Wave C C1c (the live loudness).
+    "BLOCK_OVERLAP",
+    "BINS",
+    "BIN_LU",
 ];
 
 /// How many Wave C rows leave `none` in scope and out of scope (a new row leaves none).

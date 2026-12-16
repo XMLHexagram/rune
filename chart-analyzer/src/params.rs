@@ -8,7 +8,7 @@
 //! What is not here stays a `const` where it is used: the sample rate, the FFT sizes and hops
 //! (see `front`), lengths of arrays, and everything else the shape of the data depends on.
 
-use std::fmt;
+use std::{f32::consts::LOG10_2, fmt};
 
 use crate::front::{CFPS, FPS, N, SR};
 
@@ -181,7 +181,6 @@ pub struct Params {
     pub phrase_kernel: usize,
     pub phrase_radius: usize,
     pub phrase_threshold: f64,
-    pub phrase_min_loudness: f64,
 
     // ---- streams.rs
     /// The gaps (s) the peaks of the low, mid, high and harmonic streams are the highest within.
@@ -205,14 +204,11 @@ pub struct Params {
     pub share_power: f32,
     /// A stream's salience is its busyness times `share_base` plus its share of the sound.
     pub share_base: f32,
-    /// Below this loudness nothing leads, and below this salience nor does a stream.
-    pub silence: f64,
+    /// Below this salience no stream leads (and under the loudness gate nothing does).
     pub min_salience: f64,
     /// A stream takes the lead when it is this much more salient, so many steps in a row.
     pub takeover_ratio: f64,
     pub takeover_steps: usize,
-    /// What counts as sound when a stream's busiest moments are looked for.
-    pub lead_sound: f64,
 
     // ---- viz-arch phase 1: the pitch gate of the front end, the anticipation curve of the bundle
     /// A coarse frame whose loudness, or whose loudness inside `chroma_range`, is below this (dB, the
@@ -368,7 +364,6 @@ impl Default for Params {
             phrase_kernel: 8,
             phrase_radius: 6,
             phrase_threshold: 0.3,
-            phrase_min_loudness: 0.05,
 
             pick_gaps: [0.06, 0.06, 0.04, 0.1],
             pick_delta: 0.12,
@@ -380,13 +375,11 @@ impl Default for Params {
             busy_percentile: 95.0,
             busy_ceiling: 1.5,
             share_sigma: 1.0,
-            share_power: 0.3,
+            share_power: LOG10_2,
             share_base: 0.3,
-            silence: SILENCE,
             min_salience: 0.15,
             takeover_ratio: 1.3,
             takeover_steps: 4,
-            lead_sound: 0.1,
 
             pitch_silence_db: -60.0,
             pitch_inband_min_share: 0.05,
@@ -514,9 +507,8 @@ impl FluxBand {
 impl Params {
     /// The front-end numbers of `origin/master` `2527a29d3`, written out so that no later tuning
     /// of [`Params::default`] can move them. `compat_v1` makes its front end with these, and
-    /// [`crate::back::onset_strength`] reads its two onset-strength fields from them. The other
-    /// fields are those of the defaults: `compat_v1` does not read them (its back end is a
-    /// frozen mirror with its own constants).
+    /// [`crate::back::onset_strength`] reads its two onset-strength fields from them. The other fields are those of the defaults: `compat_v1` does not read
+    /// them (its back end is a frozen mirror with its own constants).
     pub fn v1_frozen() -> Params {
         let flux = |lo, hi, lag| FluxBand { lo, hi, lag };
         Params {
@@ -727,7 +719,6 @@ impl Params {
         )?;
         at_least_one(p.phrase_kernel, "phrase_kernel")?;
         fraction(p.phrase_threshold, "phrase_threshold")?;
-        fraction(p.phrase_min_loudness, "phrase_min_loudness")?;
         // streams.rs
         for &gap in &p.pick_gaps {
             non_negative(gap, "pick_gaps")?;
@@ -751,11 +742,9 @@ impl Params {
         positive(p.share_sigma, "share_sigma")?;
         non_negative(f64::from(p.share_power), "share_power")?;
         non_negative(f64::from(p.share_base), "share_base")?;
-        fraction(p.silence, "silence")?;
         non_negative(p.min_salience, "min_salience")?;
         positive(p.takeover_ratio, "takeover_ratio")?;
         at_least_one(p.takeover_steps, "takeover_steps")?;
-        fraction(p.lead_sound, "lead_sound")?;
         // viz-arch phase 1
         ensure(
             p.pitch_silence_db.is_finite(),
@@ -832,11 +821,6 @@ impl Params {
     }
 }
 
-/// The loudness (0 to 1, against the song's own range) below which a span counts as silent: the
-/// default of [`Params::silence`] and the number the visualizer's silence check reads too, so the
-/// two cannot drift apart.
-pub const SILENCE: f64 = 0.05;
-
 /// The default of both analysis windows, [`Params::tempo_win`] and [`Params::feel_win`], in
 /// seconds: one number so that the two default windows cannot drift apart. They stay two fields,
 /// so that a sweep can move one without the other.
@@ -851,9 +835,14 @@ mod tests {
     /// A sweep's mistake: the field it should be refused for, and how to make it.
     type Mistake = (&'static str, fn(&mut Params));
 
+    /// `share_power` is the sone exponent: loudness doubles for each 10 phon, a factor of 10 in
+    /// energy, so loudness goes as energy to the power log10 2 = 0.30103 (`P5-PARAMS.md#wc-c1c`).
     #[test]
-    fn the_default_silence_is_the_exported_silence() {
-        assert_eq!(Params::default().silence, SILENCE);
+    fn the_share_power_is_the_sone_exponent() {
+        let want = 2.0f64.log10();
+        assert!((f64::from(Params::default().share_power) - want).abs() < 1e-7);
+        assert!((0.301..0.3011).contains(&Params::default().share_power));
+        assert!((10f64.powf(10.0 * want / 10.0) - 2.0).abs() < 1e-12);
     }
 
     #[test]

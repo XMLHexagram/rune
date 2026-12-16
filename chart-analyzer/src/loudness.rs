@@ -29,6 +29,10 @@ pub const SHORT_TERM_S: f64 = 3.0;
 pub const FLOOR_LUFS: f64 = -70.0;
 /// The loudness range's relative gate (LU below the gated mean), EBU Tech 3342.
 pub const LRA_RELATIVE_GATE_LU: f64 = -20.0;
+/// The momentary loudness's window (s), EBU Tech 3341 section 2.2.
+pub const MOMENTARY_S: f64 = 0.4;
+/// The time constant (s) of the exponential time weighting `S` of IEC 61672-1, which `silent_spans` uses.
+pub const S_WEIGHTING_S: f64 = 1.0;
 /// The loudness range's percentiles, EBU Tech 3342.
 pub const LRA_LOW_PERCENTILE: f64 = 10.0;
 pub const LRA_HIGH_PERCENTILE: f64 = 95.0;
@@ -166,6 +170,12 @@ impl KPower {
     }
 }
 
+/// The K-weighted mean square under which a loudness is under the absolute gate ([`FLOOR_LUFS`]):
+/// `10 ^ ((FLOOR_LUFS - LUFS_OFFSET) / 10)`, 1.17246530458e-7. A frame with less has no sound.
+pub fn silent_power() -> f64 {
+    10f64.powf((FLOOR_LUFS - LUFS_OFFSET) / 10.0)
+}
+
 /// A mean square as a loudness (LUFS), at least [`FLOOR_LUFS`].
 pub fn lufs(mean_square: f64) -> f64 {
     if mean_square > 0.0 {
@@ -175,17 +185,20 @@ pub fn lufs(mean_square: f64) -> f64 {
     }
 }
 
-/// Half the short-term window in frames; the window holds `2 * half + 1` frames, centred.
-fn half_window() -> usize {
-    (SHORT_TERM_S / 2.0 * CFPS).round() as usize
+/// Half a window of `seconds` in frames; the window holds `2 * half + 1` frames, centred.
+fn half_of(seconds: f64) -> usize {
+    (seconds / 2.0 * CFPS).round() as usize
 }
 
-/// The short-term loudness (LUFS) at each coarse frame, from the frames' K-weighted mean squares:
-/// the mean square over the 3 s window centred on it, the part of the window outside the song
-/// left out; floored at [`FLOOR_LUFS`].
-pub fn short_term(k_power: &[f64]) -> Vec<f64> {
+/// Half the short-term window in frames; the window holds `2 * half + 1` frames, centred.
+fn half_window() -> usize {
+    half_of(SHORT_TERM_S)
+}
+
+/// The loudness (LUFS) at each coarse frame over the window of `2 * half + 1` frames centred on
+/// it, the part of the window outside the song left out; floored at [`FLOOR_LUFS`].
+fn windowed(k_power: &[f64], half: usize) -> Vec<f64> {
     let n = k_power.len();
-    let half = half_window();
     let mut prefix = Vec::with_capacity(n + 1);
     prefix.push(0.0);
     for &p in k_power {
@@ -195,6 +208,148 @@ pub fn short_term(k_power: &[f64]) -> Vec<f64> {
         .map(|i| {
             let (lo, hi) = (i.saturating_sub(half), (i + half + 1).min(n));
             lufs((prefix[hi] - prefix[lo]) / (hi - lo) as f64)
+        })
+        .collect()
+}
+
+/// The short-term loudness (LUFS) at each coarse frame, from the frames' K-weighted mean squares:
+/// the mean square over the 3 s window centred on it, the part of the window outside the song
+/// left out; floored at [`FLOOR_LUFS`].
+pub fn short_term(k_power: &[f64]) -> Vec<f64> {
+    windowed(k_power, half_window())
+}
+
+/// The momentary loudness (LUFS, EBU Tech 3341) at each coarse frame: the same window as
+/// [`short_term`] made of [`MOMENTARY_S`], so the window holds `2 * 4 + 1` frames (0.45 s).
+pub fn momentary(k_power: &[f64]) -> Vec<f64> {
+    windowed(k_power, half_of(MOMENTARY_S))
+}
+
+/// What the song's loudness says about the song itself: its gate, the curve `loud01` that the
+/// analysis reads and the writes the chart carries (version 5 of the wire).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongLoudness {
+    /// The lowest loudness (LUFS) that counts as sound: the Tech 3342 relative gate of the gated
+    /// short-term loudness, and at least the absolute gate ([`FLOOR_LUFS`]).
+    pub gate: f64,
+    /// The momentary loudness against the gate and the top percentile of the short-term loudness
+    /// above it, 0 to 1: 0 at and under the gate. 0 throughout where no frame is above the
+    /// absolute gate.
+    pub loud01: Vec<f64>,
+    /// The 10th percentile of the gated short-term loudness on the scale of `loud01`, 0 to 1:
+    /// what `audible` reads as fully heard. 0 where nothing is above the gate.
+    pub p10: f64,
+    /// The spans of time, `[start, end)` in seconds, where the S-weighted power is at or under the gate.
+    pub silent_spans: Vec<[f64; 2]>,
+}
+
+/// The song's loudness from the K-weighted mean squares of its coarse frames: `top_percentile` is
+/// the percentile of the gated short-term loudness that is 1 (Tech 3342 reads the 95th) and
+/// `range_db` how far under the gated mean the gate lies (20 LU).
+pub fn song_loudness(k_power: &[f64], top_percentile: f64, range_db: f64) -> SongLoudness {
+    let n = k_power.len();
+    let momentary = momentary(k_power);
+    let st = short_term(k_power);
+    let Some((relative, kept)) = crate::operators::ebu_gated(&st, range_db) else {
+        return SongLoudness {
+            gate: FLOOR_LUFS,
+            loud01: vec![0.0; n],
+            p10: 0.0,
+            silent_spans: if n == 0 {
+                vec![]
+            } else {
+                vec![[0.0, n as f64 / CFPS]]
+            },
+        };
+    };
+    let gate = relative.max(FLOOR_LUFS);
+    let top = crate::np::percentile(&kept, top_percentile);
+    let range = (top - gate).max(crate::front::EPS);
+    let unit = |l: f64| ((l - gate) / range).clamp(0.0, 1.0);
+    let loud01: Vec<f64> = momentary
+        .iter()
+        .map(|&l| if l > FLOOR_LUFS { unit(l) } else { 0.0 })
+        .collect();
+    SongLoudness {
+        gate,
+        loud01,
+        p10: unit(crate::np::percentile(&kept, LRA_LOW_PERCENTILE)),
+        silent_spans: silent_spans(k_power, gate),
+    }
+}
+
+/// The spans (seconds, `[start, end)`) where the S-weighted power of the song (IEC 61672-1: an
+/// exponential mean of the squared signal with the time constant [`S_WEIGHTING_S`]) is at or under
+/// `gate` (LUFS). The mean starts at the first frame's power, so a song that opens loud does not
+/// open silent. A silence ends when the weighted power is over the gate again: the weighting
+/// holds a sound for about as long as it takes to fall (4.34 dB per second) to the gate.
+pub fn silent_spans(k_power: &[f64], gate: f64) -> Vec<[f64; 2]> {
+    let mut spans: Vec<[f64; 2]> = vec![];
+    let mut start: Option<usize> = None;
+    for (i, &mean) in s_weighted(k_power).iter().enumerate() {
+        let quiet = lufs(mean) <= gate;
+        match (quiet, start) {
+            (true, None) => start = Some(i),
+            (false, Some(a)) => {
+                spans.push([a as f64 / CFPS, i as f64 / CFPS]);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(a) = start {
+        spans.push([a as f64 / CFPS, k_power.len() as f64 / CFPS]);
+    }
+    spans
+}
+
+/// The exponential mean of the frames' mean squares with the time constant [`S_WEIGHTING_S`]
+/// (IEC 61672-1's `S`): `m += alpha * (x - m)` with `alpha = 1 - exp(-dt / tau)` for the frames'
+/// spacing `dt`, so that the weighting is the same at any frame rate. It starts at the first
+/// frame's value.
+pub fn s_weighted(k_power: &[f64]) -> Vec<f64> {
+    s_weighted_at(k_power, 1.0 / CFPS)
+}
+
+/// [`s_weighted`] for frames `dt` seconds apart.
+pub fn s_weighted_at(k_power: &[f64], dt: f64) -> Vec<f64> {
+    let alpha = 1.0 - (-dt / S_WEIGHTING_S).exp();
+    let mut mean = k_power.first().copied().unwrap_or(0.0);
+    k_power
+        .iter()
+        .map(|&p| {
+            mean += alpha * (p - mean);
+            mean
+        })
+        .collect()
+}
+
+/// The loudness of each section above the song's gate, in LU: the K-weighted power mean over the
+/// section's frames that are above the absolute gate, as a loudness, less `gate`; 0 for a section
+/// with no such frame or under the gate. `sections` are `[start, end)` in seconds, `ctimes` the
+/// frames' times and `momentary` their momentary loudness.
+pub fn section_loudness_lu(
+    k_power: &[f64],
+    momentary: &[f64],
+    ctimes: &[f64],
+    sections: &[[f64; 2]],
+    gate: f64,
+) -> Vec<f64> {
+    sections
+        .iter()
+        .map(|&[start, end]| {
+            let (mut sum, mut count) = (0.0, 0usize);
+            for c in 0..k_power.len().min(ctimes.len()) {
+                if ctimes[c] >= start && ctimes[c] < end && momentary[c] > FLOOR_LUFS {
+                    sum += k_power[c];
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                0.0
+            } else {
+                (lufs(sum / count as f64) - gate).max(0.0)
+            }
         })
         .collect()
 }
@@ -230,7 +385,7 @@ pub fn loudness_range(ls: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::TAU;
+    use std::f64::consts::{LN_10, TAU};
 
     fn tone(hz: f64, amp: f64, seconds: f64) -> Vec<f32> {
         (0..(seconds * SR as f64) as usize)
@@ -310,5 +465,115 @@ mod tests {
         let mut ls = vec![-23.0; 200];
         ls.extend(vec![-40.0; 200]);
         assert!((loudness_range(&ls) - 17.0).abs() < 1e-9);
+    }
+
+    /// A song of `parts`: `(seconds, mean square)` of each stretch, as K-weighted frame powers.
+    fn frames(parts: &[(f64, f64)]) -> Vec<f64> {
+        parts
+            .iter()
+            .flat_map(|&(s, p)| vec![p; (s * CFPS).round() as usize])
+            .collect()
+    }
+
+    fn ms(lufs: f64) -> f64 {
+        10f64.powf((lufs - LUFS_OFFSET) / 10.0)
+    }
+
+    #[test]
+    fn the_absolute_gate_is_the_power_of_minus_70_lufs() {
+        assert!((silent_power() / 1.17246530458e-7 - 1.0).abs() < 1e-9);
+        assert_eq!(lufs(silent_power() * 0.999), FLOOR_LUFS);
+        assert!(lufs(silent_power() * 1.001) > FLOOR_LUFS);
+    }
+
+    #[test]
+    fn a_steady_song_reads_one_throughout_and_a_quiet_stretch_under_the_gate_reads_zero() {
+        let steady = song_loudness(&frames(&[(30.0, ms(-23.0))]), 95.0, 20.0);
+        assert!(steady.loud01.iter().all(|&v| (v - 1.0).abs() < 1e-9));
+        assert!(steady.silent_spans.is_empty());
+        // 20 s at -23 LUFS then 20 s at -60 LUFS: the quiet stretch is over 20 LU under the power
+        // mean of the two (-26), so it reads 0; the loud one reads 1 away from the join.
+        let two = song_loudness(&frames(&[(20.0, ms(-23.0)), (20.0, ms(-60.0))]), 95.0, 20.0);
+        let n = two.loud01.len();
+        assert!(two.loud01[40..n / 2 - 40].iter().all(|&v| v > 0.99));
+        assert!(two.loud01[n / 2 + 40..].iter().all(|&v| v == 0.0));
+        assert!(two.gate > -50.0 && two.gate < -40.0, "{}", two.gate);
+        // A quiet stretch inside the gate keeps a value between.
+        let three = song_loudness(&frames(&[(20.0, ms(-23.0)), (20.0, ms(-33.0))]), 95.0, 20.0);
+        let mid = three.loud01[three.loud01.len() - 60];
+        assert!(mid > 0.2 && mid < 0.8, "{mid}");
+    }
+
+    #[test]
+    fn no_frame_above_the_absolute_gate_reads_zero_and_is_one_silent_span() {
+        let silent = song_loudness(&frames(&[(10.0, 0.0)]), 95.0, 20.0);
+        assert!(silent.loud01.iter().all(|&v| v == 0.0));
+        assert_eq!((silent.gate, silent.p10), (FLOOR_LUFS, 0.0));
+        assert_eq!(
+            silent.silent_spans,
+            vec![[0.0, silent.loud01.len() as f64 / CFPS]]
+        );
+        let empty = song_loudness(&[], 95.0, 20.0);
+        assert!(empty.loud01.is_empty() && empty.silent_spans.is_empty());
+    }
+
+    #[test]
+    fn conformance_the_momentary_window_is_four_tenths_of_a_second_to_a_frame() {
+        // One frame of power in a silent song reads in the 9 frames around it.
+        let mut k = vec![0.0; 40];
+        k[20] = 9.0;
+        let m = momentary(&k);
+        let lit: Vec<usize> = (0..40).filter(|&i| m[i] > FLOOR_LUFS).collect();
+        assert_eq!((lit[0], lit[lit.len() - 1]), (16, 24));
+        assert!((m[20] - lufs(1.0)).abs() < 1e-9);
+        assert!((9.0 / CFPS - MOMENTARY_S).abs() < 0.06);
+    }
+
+    #[test]
+    fn the_s_weighting_falls_at_4_point_3_db_per_second() {
+        // IEC 61672-1: time weighting S has the time constant 1 s, so a sound that stops decays
+        // by 10 log10(e) = 4.34 dB each second. The test measures the decay of the weighting over
+        // 10 s of silence after a long loud stretch, between 2 s and 5 s into it.
+        let k = frames(&[(30.0, ms(-10.0)), (10.0, 0.0)]);
+        let weighted = s_weighted(&k);
+        let at = |s: f64| weighted[(30.0 * CFPS + s * CFPS).round() as usize];
+        let per_second = 10.0 * (at(2.0) / at(5.0)).log10() / 3.0;
+        assert!((per_second - 10.0 / LN_10).abs() < 0.02, "{per_second}");
+        // And the weighting is exact to the frame: alpha is 1 - exp(-dt / tau).
+        let one = s_weighted(&[0.0, 1.0]);
+        assert!((one[1] - (1.0 - (-1.0 / (CFPS * S_WEIGHTING_S)).exp())).abs() < 1e-15);
+    }
+
+    #[test]
+    fn a_silent_span_opens_when_the_weighted_power_falls_to_the_gate() {
+        // 30 s at -23 LUFS then 20 s of silence: the gate is 20 LU under the power mean over the
+        // frames above -70 LUFS (here -23), so -43 LUFS, and the span opens as the weighting has
+        // fallen 20 dB, 20 / 4.34 = 4.6 s after the sound stops; it runs to the end.
+        let k = frames(&[(30.0, ms(-23.0)), (20.0, 0.0)]);
+        let loudness = song_loudness(&k, 95.0, 20.0);
+        let [start, end] = loudness.silent_spans[0];
+        assert_eq!(loudness.silent_spans.len(), 1);
+        assert!((start - 30.0 - 4.6).abs() < 0.3, "{start}");
+        assert!((end - k.len() as f64 / CFPS).abs() < 1e-9);
+        // A song that opens loud does not open silent.
+        assert!(loudness.silent_spans[0][0] > 0.0);
+    }
+
+    #[test]
+    fn a_sections_loudness_is_its_gated_power_over_the_song_gate() {
+        let k = frames(&[(20.0, ms(-23.0)), (20.0, ms(-33.0)), (10.0, 0.0)]);
+        let loudness = song_loudness(&k, 95.0, 20.0);
+        let ctimes: Vec<f64> = (0..k.len()).map(|i| i as f64 / CFPS).collect();
+        let m = momentary(&k);
+        let lu = section_loudness_lu(
+            &k,
+            &m,
+            &ctimes,
+            &[[1.0, 19.0], [21.0, 39.0], [41.0, 49.0]],
+            loudness.gate,
+        );
+        assert!((lu[0] - lu[1] - 10.0).abs() < 0.2, "{lu:?}");
+        assert!((lu[0] - (-23.0 - loudness.gate)).abs() < 0.2);
+        assert_eq!(lu[2], 0.0);
     }
 }

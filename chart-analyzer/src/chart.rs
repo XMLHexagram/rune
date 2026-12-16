@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// Names the Python tools know the analyzer by.
 pub const ANALYZER: &str = "rune-2";
 /// The wire version of a chart (the bundle's `to_chart` writes the same one).
-pub const CHART_VERSION: u32 = 2;
+pub const CHART_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Chart {
@@ -34,6 +34,20 @@ pub struct Chart {
     /// above -70 LUFS.
     #[serde(default)]
     pub lra: f64,
+    /// For each section, how far its gated loudness is over the song's gate, in LU (EBU Tech 3341
+    /// and 3342); 0 for a section with no sound over the gate. Empty in a chart made before it was
+    /// measured (version 2 and under).
+    #[serde(default)]
+    pub section_loudness_lu: Vec<f64>,
+    /// The 10th percentile of the gated short-term loudness on the scale of `curves.loudness`, 0 to
+    /// 1: from there up the music counts as fully heard. 0 in a chart made before it was measured.
+    #[serde(default)]
+    pub loudness_p10: f64,
+    /// The spans `[start, end)` (s) where the S-weighted power of the song is at or under the
+    /// loudness gate (IEC 61672-1 time weighting, one second). Empty in a chart made before it was
+    /// measured.
+    #[serde(default)]
+    pub silent_spans: Vec<[f64; 2]>,
 }
 
 fn full_weight() -> f64 {
@@ -181,6 +195,9 @@ impl Chart {
             },
             drum_weight: 1.0,
             lra: 0.0,
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
         }
     }
 }

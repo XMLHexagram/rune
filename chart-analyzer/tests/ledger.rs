@@ -1366,7 +1366,7 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 4] = [
+const WAVE_C: [WaveC; 11] = [
     // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
     // a commit cannot name itself.
     WaveC {
@@ -1409,6 +1409,80 @@ const WAVE_C: [WaveC; 4] = [
         evidence: "test:the_minimum_average_window_is_a_centred_mean_and_pick_never_meets_it;anchor:P5-PARAMS.md#wc-c1a",
         commit: "b35c79c93",
     },
+    // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`): what is sound is `loud01 > 0`.
+    WaveC {
+        id: "Params::phrase_min_loudness",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "a_phrase_starts_only_over_the_floor_of_the_loudness_curve",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:a_phrase_starts_only_over_the_floor_of_the_loudness_curve;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        id: "Params::silence",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "nothing_leads_where_the_loudness_curve_is_at_its_floor",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:nothing_leads_where_the_loudness_curve_is_at_its_floor;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        id: "Params::lead_sound",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "nothing_leads_where_the_loudness_curve_is_at_its_floor",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:nothing_leads_where_the_loudness_curve_is_at_its_floor;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        id: "Params::share_power",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: the sone scale, where a level 10 phon higher is twice as loud, so loudness goes as energy to the power log10 2)",
+        ),
+        value: "0.30103",
+        parent: "",
+        evidence: "test:the_share_power_is_the_sone_exponent;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        id: "HCDF silence guard",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("C (guard: the_absolute_gate_decides_silence_before_the_epsilon_guard)"),
+        value: "ζ = 0` where the L1 norm of the chroma is below `EPS32",
+        parent: "",
+        evidence: "test:the_absolute_gate_decides_silence_before_the_epsilon_guard;anchor:P5-PARAMS.md#guards;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        id: "MOMENTARY_S",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class("A"),
+        value: "0.4",
+        parent: "",
+        evidence: "anchor:P5-SOURCES.md#momentary_s;standard:EBU Tech 3341 2.2;test:conformance_the_momentary_window_is_four_tenths_of_a_second_to_a_frame;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
+    WaveC {
+        id: "S_WEIGHTING_S",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: the S time weighting is an exponential average of time constant 1 s (IEC 61672-1); the clause is not read)",
+        ),
+        value: "1.0",
+        parent: "",
+        evidence: "test:the_s_weighting_falls_at_4_point_3_db_per_second;anchor:P5-PARAMS.md#wc-c1c",
+        commit: "c0ae77750",
+    },
 ];
 
 /// Rows of class `none` in `PARAMS.md` when Wave C starts (C0), 122 less the Phase 5 moves and
@@ -1418,7 +1492,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 67;
+const NONE_CEILING_CA: usize = 62;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

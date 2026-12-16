@@ -121,6 +121,10 @@ pub struct MusicValues {
     /// How widely the loudness of this song moves, 0 to 1 (from the chart's loudness range; 0.5
     /// where it is not known). A property of the song, not of the moment. Since phase 4.
     pub dynamics: f32,
+    /// How much is heard, 0 to 1: the loudness against the song's 10th percentile above the gate
+    /// (a chart's, or the live tracker's), so that a fade-out and silence read 0 whatever the
+    /// song's level. Since Wave C.
+    pub audible: f32,
 }
 
 impl MusicValues {
@@ -152,7 +156,7 @@ impl MusicValues {
     }
 
     /// Name and value of every field, in the order of `struct Music`. New fields go at the end.
-    pub fn fields(&self) -> [(&'static str, Word); 61] {
+    pub fn fields(&self) -> [(&'static str, Word); 62] {
         use Word::{F, U};
         [
             ("song_time", F(self.song_time)),
@@ -216,10 +220,11 @@ impl MusicValues {
             ("beat_tempo", F(self.beat_tempo)),
             ("build", F(self.build)),
             ("dynamics", F(self.dynamics)),
+            ("audible", F(self.audible)),
         ]
     }
 
-    /// Export all 61 fields as `f32` values in the exact order of `struct Music`.
+    /// Export all 62 fields as `f32` values in the exact order of `struct Music`.
     pub fn to_floats(self) -> Vec<f32> {
         self.fields()
             .into_iter()
@@ -370,6 +375,7 @@ pub fn music(
             m.lead = c.lead as f32 - 1.0;
             m.lead_onset = c.lead_event as f32;
             m.loudness = c.loudness as f32;
+            m.audible = c.audible as f32;
             m.brightness = c.brightness as f32;
             m.percussive = c.percussive as f32;
             m.pulse = c.pulse as f32;
@@ -389,6 +395,7 @@ pub fn music(
             m.mid = rhythm.snare as f32;
             m.high = rhythm.hat as f32;
             m.loudness = (rhythm.energy as f32 / 2.0).clamp(0.0, 1.0);
+            m.audible = rhythm.audible as f32;
             m.section_energy = m.loudness;
             m.next_energy = m.loudness;
             m.pulse = rhythm.confidence as f32;
@@ -534,6 +541,7 @@ mod tests {
         // No sections, so nothing is announced.
         c.anticipation = vec![0.0; frames];
         bundle.structure.sections.clear();
+        bundle.structure.section_loudness_lu.clear();
         bundle.structure.section_stats.clear();
         bundle.validate().expect("a whole bundle");
         let chart = crate::chart::Chart::from_bundle(&bundle);
@@ -878,9 +886,9 @@ mod tests {
             ..Default::default()
         };
         let bytes = m.bytes();
-        // 61 words padded to a multiple of 16 bytes; the newest are last and the old ones have
+        // 62 words padded to a multiple of 16 bytes; the newest are last and the old ones have
         // not moved.
-        assert_eq!(m.fields().len(), 61);
+        assert_eq!(m.fields().len(), 62);
         assert_eq!(bytes.len(), 256);
         assert_eq!(&bytes[0..4], &2.0f32.to_le_bytes());
         assert_eq!(&bytes[140..144], &1u32.to_le_bytes());
@@ -898,7 +906,7 @@ mod tests {
         assert_eq!(names[55], "impact");
         assert_eq!(names[56], "flow");
         assert_eq!(names[58], "beat_tempo");
-        assert_eq!(names[59..], ["build", "dynamics"]);
+        assert_eq!(names[59..], ["build", "dynamics", "audible"]);
     }
 
     /// The names of the fields at `a86fe6351` in order: a scene reads them by name or place, so
@@ -971,7 +979,10 @@ mod tests {
         for (i, name) in FIELDS_AT_PHASE_4.iter().enumerate() {
             assert_eq!(fields[i].0, *name, "field {i} moved");
         }
-        assert_eq!((fields[59].0, fields[60].0), ("build", "dynamics"));
+        assert_eq!(
+            (fields[59].0, fields[60].0, fields[61].0),
+            ("build", "dynamics", "audible")
+        );
         // The music row of the state texture (`StatePacker`, row 0, columns 128 to 191) holds 64.
         assert!(fields.len() <= 64);
     }

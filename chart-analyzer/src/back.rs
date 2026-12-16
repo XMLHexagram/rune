@@ -12,6 +12,7 @@ use crate::chart::{Beat, Chart, Curves, Meter, Tempo as ChartTempo};
 use crate::diag::{Diagnostics, diagnostics};
 use crate::drum::{Streams, drum_weight, fused_drum_weight, relabel, song_measure};
 use crate::front::{CFPS, CHOP, EPS, EPS32, FPS, Front, SR};
+use crate::loudness::SongLoudness;
 use crate::ndimage::{gaussian_filter1d, uniform_filter1d};
 use crate::np::{floor_div, interp, mean, median, modulo, percentile, round_to, searchsorted, std};
 use crate::params::Params;
@@ -141,6 +142,8 @@ pub struct Rhythm {
     pub beats_t: Vec<f64>,
     /// The coarse frames' loudness curve, 0 to 1, and their times.
     pub loud01: Vec<f64>,
+    /// The song's loudness: `loud01` with its gate, the 10th percentile and the silent spans.
+    pub loudness: SongLoudness,
     pub ctimes: Vec<f64>,
     pub meter: Meter,
     pub beats: Vec<Beat>,
@@ -161,6 +164,16 @@ fn loudness01(loud: &[f64], params: &Params) -> Vec<f64> {
     loud.iter()
         .map(|&l| f64::from(((l as f32 - floor) / range).clamp(0.0, 1.0)))
         .collect()
+}
+
+/// The song's K-weighted loudness: the EBU Tech 3342 gate and top, the 10th percentile and the
+/// silent spans (the curve it carries is not the chart's `loud01`).
+fn song_loudness(k_power: &[f64]) -> SongLoudness {
+    crate::loudness::song_loudness(
+        k_power,
+        crate::loudness::LRA_HIGH_PERCENTILE,
+        -crate::loudness::LRA_RELATIVE_GATE_LU,
+    )
 }
 
 /// The beats (frame numbers) of the song: found by DP from the onset strength steered by kick
@@ -395,9 +408,9 @@ pub fn rhythm_with_prior(
             fused_drum_weight(m_song, sem, params),
         )
     };
+    let loudness = song_loudness(&f.k_power[..nc]);
     let odf = onset_strength_with(f, nf, params);
     let ctimes: Vec<f64> = (0..nc).map(|i| i as f64 / CFPS).collect();
-    let loud01 = loudness01(&f.loud[..nc], params);
     let mut r = Rhythm {
         odfs,
         drum_weight: w_relabel,
@@ -419,7 +432,8 @@ pub fn rhythm_with_prior(
             motion_octave: 0,
         },
         beats_t: vec![],
-        loud01,
+        loud01: loudness01(&f.loud[..nc], params),
+        loudness,
         ctimes,
         meter: Meter {
             beats_per_bar: 4,
@@ -786,7 +800,10 @@ fn back_impl(
         percussive: r3(&percussive_curve(f, nf, &r.ctimes, params)),
         beat_conf: r3(&bconf),
         feel: r3(&feel_curve),
-        harmonic_change: r3(&crate::curves::harmonic_change(&f.chroma[..nc])),
+        harmonic_change: r3(&crate::curves::harmonic_change(
+            &f.chroma[..nc],
+            &f.k_power[..nc],
+        )),
         note_density: r3(&crate::curves::note_density(
             &chart.streams.harmonic.events,
             &chart.streams.mid.events,
@@ -806,6 +823,24 @@ fn back_impl(
         )),
     };
     chart.lra = round_to(crate::loudness::loudness_range(&short_term), 2);
+    let spans: Vec<[f64; 2]> = chart.sections.iter().map(|s| [s.start, s.end]).collect();
+    chart.section_loudness_lu = crate::loudness::section_loudness_lu(
+        &f.k_power[..nc],
+        &crate::loudness::momentary(&f.k_power[..nc]),
+        &r.ctimes,
+        &spans,
+        r.loudness.gate,
+    )
+    .iter()
+    .map(|&v| round_to(v, 2))
+    .collect();
+    chart.loudness_p10 = round_to(r.loudness.p10, 3);
+    chart.silent_spans = r
+        .loudness
+        .silent_spans
+        .iter()
+        .map(|&[a, b]| [round_to(a, 3), round_to(b, 3)])
+        .collect();
     (chart, nf, r.octave, r.odd)
 }
 

@@ -37,11 +37,11 @@ fn analysis(s: &Song) -> (AnalysisBundle, Truth) {
     (b, truth)
 }
 
-/// The chart of a bundle as a controller has it: over the version 4 wire.
+/// The chart of a bundle as a controller has it: over the version 5 wire.
 fn chart_of(b: &AnalysisBundle) -> Chart {
     let chart = Chart::from_bundle(b);
     let bytes = chart.encode().expect("encodes");
-    assert_eq!(&bytes[..5], b"\xFFRCH\x04");
+    assert_eq!(&bytes[..5], b"\xFFRCH\x05");
     let back = Chart::decode(&bytes).expect("decodes");
     assert_eq!(back.encode().unwrap(), bytes, "the wire round trip");
     back
@@ -471,6 +471,7 @@ fn four_four_to_the_last_beat() -> AnalysisBundle {
     // No sections, so nothing is announced.
     c.anticipation = vec![0.0; frames];
     b.structure.sections.clear();
+    b.structure.section_loudness_lu.clear();
     b.structure.section_stats.clear();
     b.validate().expect("a whole bundle");
     b

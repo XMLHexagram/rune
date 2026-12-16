@@ -71,7 +71,7 @@ pub fn lead_stream(
     let loud_f: Vec<f64> = (0..nf)
         .map(|t| interp(t as f64 / FPS, ctimes, loud01))
         .collect();
-    let sound: Vec<usize> = (0..nf).filter(|&t| loud_f[t] > p.lead_sound).collect();
+    let sound: Vec<usize> = (0..nf).filter(|&t| loud_f[t] > 0.0).collect();
     let sal: Vec<Vec<f64>> = (0..4)
         .map(|k| {
             let mut imp = vec![0.0; nf];
@@ -103,7 +103,7 @@ pub fn lead_stream(
             .iter()
             .enumerate()
             .fold(0, |best, (k, &v)| if v > vals[best] { k } else { best });
-        let want = (loud_f[g] >= p.silence && vals[top] >= p.min_salience).then_some(top);
+        let want = (loud_f[g] > 0.0 && vals[top] >= p.min_salience).then_some(top);
         let new = match (cur, want) {
             (None, _) | (_, None) => want,
             (Some(c), Some(w)) if w != c && vals[w] > p.takeover_ratio * vals[c] => {

@@ -15,15 +15,11 @@ use crate::moments::{self, Strength};
 use crate::scene::MusicValues;
 use std::fmt;
 
-/// The loudness (0 to 1, against the song's own range with a chart, the live level without one)
-/// from which the music counts as fully heard for `audible`: quieter than that it is fading or
-/// silent.
-const AUDIBLE_FULL: f32 = 0.25;
-
-/// How much is heard in this frame's music: 1 at a usual loudness, falling with a fade-out to 0 in
+/// How much is heard in this frame's music: 1 from the song's 10th percentile of the loudness
+/// above its gate (the live tracker's own without a chart), falling with a fade-out to 0 in
 /// silence (the `audible` source).
 pub fn audible(music: &MusicValues) -> f32 {
-    (music.loudness / AUDIBLE_FULL).clamp(0.0, 1.0)
+    music.audible.clamp(0.0, 1.0)
 }
 
 /// What a source says in one frame.
@@ -512,21 +508,22 @@ mod tests {
     }
 
     #[test]
-    fn audible_is_full_at_a_usual_loudness_and_falls_with_a_fade() {
-        let at = |loudness| {
+    fn audible_is_what_the_music_says_is_heard_and_stays_in_0_to_1() {
+        let at = |audible| {
             read(
                 "audible",
                 &MusicValues {
-                    loudness,
+                    audible,
                     ..Default::default()
                 },
             )
             .value
         };
-        assert_eq!(at(0.7), 1.0);
-        assert_eq!(at(0.25), 1.0);
-        assert_eq!(at(0.125), 0.5);
-        assert_eq!(at(0.0), 0.0);
+        assert_eq!((at(1.0), at(0.5), at(0.0)), (1.0, 0.5, 0.0));
+        assert_eq!((at(3.0), at(-1.0)), (1.0, 0.0));
+        // No fixed loudness fully heard (AUDIBLE_FULL of the row it replaces was 0.25 of the
+        // curve): the value is the percentile scale the chart or the live tracker made.
+        assert_eq!(at(0.25), 0.25, "AUDIBLE_FULL does not rescale the value");
     }
 
     #[test]

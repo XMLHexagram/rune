@@ -130,6 +130,10 @@ pub struct StructureBlock {
     pub schema_version: u16,
     pub sections: Vec<Section>,
     pub section_stats: Vec<SectionStats>,
+    /// For each section, how far its gated loudness is over the song's gate, in LU (see
+    /// `Chart::section_loudness_lu`); empty in a bundle made before it was measured.
+    #[serde(default)]
+    pub section_loudness_lu: Vec<f64>,
 }
 
 /// The curves, every `hop` seconds; all are as long as the loudness.
@@ -149,6 +153,14 @@ pub struct CurvesBlock {
     pub drum_weight: Vec<f64>,
     /// 0 to 1: how much the next section's start is being announced (see [`anticipation`]).
     pub anticipation: Vec<f64>,
+    /// The 10th percentile of the gated short-term loudness on the scale of `loudness`, 0 to 1
+    /// (see `Chart::loudness_p10`); 0 in a bundle made before it was measured.
+    #[serde(default)]
+    pub loudness_p10: f64,
+    /// The spans `[start, end)` (s) where the S-weighted power is at or under the loudness gate
+    /// (see `Chart::silent_spans`); empty in a bundle made before it was measured.
+    #[serde(default)]
+    pub silent_spans: Vec<[f64; 2]>,
 }
 
 /// Features of the whole song that need no beat and no model.
@@ -318,6 +330,9 @@ pub(crate) fn from_chart(
         lead,
         curves,
         drum_weight,
+        section_loudness_lu,
+        loudness_p10,
+        silent_spans,
         ..
     } = chart;
     let st = short_term(&f.k_power[..nc]);
@@ -384,6 +399,7 @@ pub(crate) fn from_chart(
             schema_version: SCHEMA_VERSION,
             sections,
             section_stats: stats,
+            section_loudness_lu,
         },
         curves: CurvesBlock {
             schema_version: SCHEMA_VERSION,
@@ -398,6 +414,8 @@ pub(crate) fn from_chart(
             swell: curves.swell,
             drum_weight: curves.drum_weight,
             anticipation,
+            loudness_p10,
+            silent_spans,
         },
         basic: BasicFeaturesBlock {
             schema_version: SCHEMA_VERSION,
@@ -628,6 +646,19 @@ impl AnalysisBundle {
             finite("section_stats.avg_feel", st.avg_feel)?;
             finite("section_stats.avg_note_density", st.avg_note_density)?;
         }
+        if !s.section_loudness_lu.is_empty() && s.section_loudness_lu.len() != s.sections.len() {
+            return Err(format!(
+                "{} section_loudness_lu for {} sections",
+                s.section_loudness_lu.len(),
+                s.sections.len()
+            ));
+        }
+        for &lu in &s.section_loudness_lu {
+            finite("structure.section_loudness_lu", lu)?;
+            if lu < 0.0 {
+                return Err(format!("structure.section_loudness_lu is negative: {lu}"));
+            }
+        }
         Ok(())
     }
 
@@ -637,6 +668,18 @@ impl AnalysisBundle {
             return Err(format!("curves.hop is {}", c.hop));
         }
         let nc = c.loudness.len();
+        unit("curves.loudness_p10", c.loudness_p10)?;
+        let mut previous_end = 0.0;
+        for &[start, end] in &c.silent_spans {
+            finite("curves.silent_spans", start)?;
+            finite("curves.silent_spans", end)?;
+            if !(previous_end <= start && start < end) {
+                return Err(format!(
+                    "curves.silent_spans [{start}, {end}) is out of order or empty"
+                ));
+            }
+            previous_end = end;
+        }
         for (name, curve) in [
             ("brightness", &c.brightness),
             ("percussive", &c.percussive),
@@ -740,6 +783,9 @@ impl AnalysisBundle {
             },
             drum_weight: t.song_drum_weight,
             lra: round_to(self.basic.lra_lu, 2),
+            section_loudness_lu: s.section_loudness_lu.clone(),
+            loudness_p10: c.loudness_p10,
+            silent_spans: c.silent_spans.clone(),
         }
     }
 }
@@ -912,7 +958,7 @@ mod tests {
             serde_json::to_string(&made).unwrap(),
             serde_json::to_string(&chart).unwrap()
         );
-        assert_eq!((made.version, made.analyzer.as_str()), (2, "rune-2"));
+        assert_eq!((made.version, made.analyzer.as_str()), (3, "rune-2"));
         assert_eq!(
             (bundle.container_version, bundle.analyzer.as_str()),
             (1, "rune-3")
@@ -1089,6 +1135,7 @@ mod tests {
         let with = |sections: Vec<Section>| {
             let mut b = good.clone();
             b.structure.section_stats = vec![b.structure.section_stats[0]; sections.len()];
+            b.structure.section_loudness_lu = vec![0.0; sections.len()];
             b.structure.sections = sections;
             b
         };

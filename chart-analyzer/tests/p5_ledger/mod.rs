@@ -1104,7 +1104,9 @@ pub fn destinations_hold(table: &[Migration], env: &Env) -> Result<(), String> {
                     }
                 } else {
                     for (path, text) in env.files.src() {
-                        if has_ident(&text, sym) {
+                        // Code only: a word in a comment or a string (`silence`) is no use of
+                        // the symbol.
+                        if has_ident(&scan(&text).1, sym) {
                             return Err(format!("{}: deleted, but {path} still names {sym}", m.id));
                         }
                     }

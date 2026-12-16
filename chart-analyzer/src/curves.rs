@@ -25,9 +25,10 @@ pub const NOTE_WINDOW_S: f64 = 3.0;
 pub const NOTE_MERGE_S: f64 = 0.03;
 
 /// The harmonic change detection function (Harte et al. 2006) of the coarse chroma frames: see
-/// [`crate::operators::tonal_centroid_hcdf`], which holds the arithmetic.
-pub fn harmonic_change(chroma: &[[f64; 12]]) -> Vec<f64> {
-    crate::operators::tonal_centroid_hcdf(chroma)
+/// [`crate::operators::tonal_centroid_hcdf`], which holds the arithmetic; `k_power` is the K-weighted
+/// mean square of each frame (a frame under the -70 LUFS gate has no centroid).
+pub fn harmonic_change(chroma: &[[f64; 12]], k_power: &[f64]) -> Vec<f64> {
+    crate::operators::tonal_centroid_hcdf(chroma, k_power)
 }
 
 /// The note density (events per second) at each of `n` coarse frames: the `harmonic` and `mid`
@@ -84,16 +85,20 @@ mod tests {
     #[test]
     fn an_empty_chroma_has_a_zero_centroid() {
         assert_eq!(tonal_centroid(&[0.0; 12]), [0.0; 6]);
-        assert!(harmonic_change(&[[0.0; 12]; 50]).iter().all(|&v| v == 0.0));
-        assert!(harmonic_change(&[]).is_empty());
-        assert_eq!(harmonic_change(&[pitch(&[0])]), vec![0.0]);
+        assert!(
+            harmonic_change(&[[0.0; 12]; 50], &[1.0; 50])
+                .iter()
+                .all(|&v| v == 0.0)
+        );
+        assert!(harmonic_change(&[], &[]).is_empty());
+        assert_eq!(harmonic_change(&[pitch(&[0])], &[1.0]), vec![0.0]);
     }
 
     #[test]
     fn a_chord_change_peaks_at_the_change() {
         let mut chroma = vec![pitch(&[0, 4, 7]); 200];
         chroma.extend(vec![pitch(&[5, 9, 0]); 200]);
-        let xi = harmonic_change(&chroma);
+        let xi = harmonic_change(&chroma, &[1.0; 400]);
         let top = (0..xi.len())
             .max_by(|&a, &b| xi[a].total_cmp(&xi[b]))
             .unwrap();
@@ -141,11 +146,48 @@ mod tests {
             let mut chroma = vec![pitch(&[0, 4, 7]); 40];
             chroma.extend(vec![silent; 40]);
             chroma.extend(vec![pitch(&[2, 5, 9]); 40]);
-            harmonic_change(&chroma)
+            harmonic_change(&chroma, &[1.0; 120])
         };
-        let silence = curve([0.0; 12]);
-        assert!(silence.iter().all(|v| v.is_finite()));
-        assert_eq!(curve(frame(eps * 0.5)), silence, "EPS32 / 2");
-        assert_ne!(curve(frame(eps)), silence, "EPS32");
+        let empty = curve([0.0; 12]);
+        assert!(empty.iter().all(|v| v.is_finite()));
+        assert_eq!(curve(frame(eps * 0.5)), empty, "EPS32 / 2");
+        assert_ne!(curve(frame(eps)), empty, "EPS32");
+    }
+
+    /// `HCDF silence guard`, the gate in front of it (`C (structural)`): a frame under the
+    /// absolute gate of BS.1770-5 (-70 LUFS, a K-weighted mean square under
+    /// `loudness::silent_power`) has a zero centroid whatever its chroma holds, and a frame at the
+    /// gate keeps its own. So the guard of `EPS32` only keeps a division by zero away: with the
+    /// gate on, a chroma norm of a tenth of `EPS32` and one of ten times it make the same curve.
+    #[test]
+    fn the_absolute_gate_decides_silence_before_the_epsilon_guard() {
+        let gate = crate::loudness::silent_power();
+        assert!((gate / 1.17246530458e-7 - 1.0).abs() < 1e-9, "{gate}");
+        let chord = |p: f64| {
+            let mut chroma = vec![pitch(&[0, 4, 7]); 40];
+            chroma.extend(vec![pitch(&[2, 5, 9]); 40]);
+            (chroma, vec![p; 80])
+        };
+        let (chroma, under) = chord(gate * 0.5);
+        assert!(harmonic_change(&chroma, &under).iter().all(|&v| v == 0.0));
+        let (chroma, at) = chord(gate);
+        assert!(harmonic_change(&chroma, &at).iter().any(|&v| v > 0.0));
+        // A chroma of sound has a norm of 1 here, and the guard moves a decade either way
+        // without a change; a frame of norm under all three (a twentieth of `EPS32`) is zeroed
+        // by all three.
+        let eps = f64::from(crate::front::EPS32);
+        let curve = |mult: f64| {
+            let mut chroma = vec![pitch(&[0, 4, 7]); 40];
+            chroma.extend(vec![[eps * 0.05 / 12.0; 12]; 20]);
+            chroma.extend(vec![pitch(&[2, 5, 9]); 40]);
+            crate::operators::tonal_centroid_hcdf_with(&chroma, &[1.0; 100], eps * mult)
+        };
+        assert_eq!(curve(0.1), curve(1.0));
+        assert_eq!(curve(10.0), curve(1.0));
+        // The norm guard of the centroid itself is that of the gate-free reading.
+        assert_eq!(
+            crate::operators::tonal_centroid_with(&[eps * 0.05 / 12.0; 12], eps),
+            [0.0; 6]
+        );
     }
 }

@@ -41,7 +41,7 @@ mod tests {
 
     use fsio::FsIo;
 
-    type Track = (Vec<[f64; 12]>, Vec<f64>);
+    type Track = (Vec<[f64; 12]>, Vec<f64>, Vec<f64>);
 
     use super::*;
 
@@ -88,16 +88,18 @@ mod tests {
                             *p = p.max(top);
                         }
                         let f = crate::front::front(&pcm);
-                        let curve = crate::curves::harmonic_change(&f.chroma);
-                        tracks.lock().unwrap().push((f.chroma, curve));
+                        let curve = crate::curves::harmonic_change(&f.chroma, &f.k_power);
+                        tracks.lock().unwrap().push((f.chroma, f.k_power, curve));
                     }
                 });
             }
         });
         let counts = take();
         let peaks = take_peaks();
-        // Pass 2, on the stored chroma: the norms around EPS32, and what ten times and a tenth of
-        // it would do to the rounded curve (the curve of a chart has three decimals).
+        // Pass 2, on the stored chroma and K-weighted power: the norms around EPS32, and what ten
+        // times and a tenth of it do to the rounded curve (the curve of a chart has three
+        // decimals). With the -70 LUFS gate in front of the guard the three curves of every track
+        // are the same (`P5-PARAMS.md#wc-c1c`).
         let eps = f64::from(crate::front::EPS32);
         let norm = |c: &[f64; 12]| c.iter().map(|v| v.abs()).sum::<f64>();
         let rounded =
@@ -106,8 +108,13 @@ mod tests {
         let (mut below_max, mut above_min, mut min_nonzero) =
             (0.0f64, f64::INFINITY, f64::INFINITY);
         let (mut band, mut changed) = ([0usize; 2], [0usize; 2]);
-        for (chroma, curve) in &tracks {
-            for c in chroma {
+        let silent = crate::loudness::silent_power();
+        for (chroma, k_power, curve) in &tracks {
+            for (c, &p) in chroma.iter().zip(k_power) {
+                // The frames the gate keeps: the ones the guard of `EPS32` can still decide.
+                if p < silent {
+                    continue;
+                }
                 let n = norm(c);
                 if n > 0.0 {
                     min_nonzero = min_nonzero.min(n);
@@ -118,35 +125,23 @@ mod tests {
                     above_min = above_min.min(n);
                 }
             }
-            // A tenth of EPS32 guards less: a frame in [eps/10, eps) is not zeroed (the centroid
-            // does not depend on the scale, so it is the same as the frame scaled up over EPS32).
-            // Ten times EPS32 guards more: a frame in [eps, 10 eps) is zeroed.
-            for (k, (low, high)) in [(eps / 10.0, eps), (eps, eps * 10.0)]
-                .into_iter()
-                .enumerate()
-            {
-                let in_band = |c: &[f64; 12]| (low..high).contains(&norm(c));
-                let n_band = chroma.iter().filter(|c| in_band(c)).count();
-                band[k] += n_band;
-                if n_band > 0 {
-                    let moved: Vec<[f64; 12]> = chroma
-                        .iter()
-                        .map(|c| match (in_band(c), k) {
-                            (false, _) => *c,
-                            (true, 0) => c.map(|v| v * 1e3),
-                            (true, _) => [0.0; 12],
-                        })
-                        .collect();
-                    if rounded(&crate::curves::harmonic_change(&moved)) != rounded(curve) {
-                        changed[k] += 1;
-                    }
+            for (k, mult) in [0.1, 10.0].into_iter().enumerate() {
+                let (low, high) = (eps.min(eps * mult), eps.max(eps * mult));
+                band[k] += chroma
+                    .iter()
+                    .zip(k_power)
+                    .filter(|&(c, &p)| p >= silent && (low..high).contains(&norm(c)))
+                    .count();
+                let moved = crate::operators::tonal_centroid_hcdf_with(chroma, k_power, eps * mult);
+                if rounded(&moved) != rounded(curve) {
+                    changed[k] += 1;
                 }
             }
         }
         let doc = serde_json::json!({
             "tracks": audio.len(),
             "decode_failed": failed.load(Ordering::Relaxed),
-            "coarse_frames": tracks.iter().map(|(c, _)| c.len()).sum::<usize>(),
+            "coarse_frames": tracks.iter().map(|(c, _, _)| c.len()).sum::<usize>(),
             "largest_abs_sample_of_the_decoded_pcm": *peak.lock().unwrap(),
             "peaks": peaks.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>(),
             "smallest_nonzero_chroma_norm": min_nonzero,

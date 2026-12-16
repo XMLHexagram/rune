@@ -169,3 +169,13 @@ Quote: `visualizer/src/scene/audio.rs:15` (`pub const SPECTRUM_ROWS: usize = 128
 Route: Cc (contract: scene API). `visualizer/docs/scenes.md:305-306`.
 
 Quote: `visualizer/docs/scenes.md:306` ("1024 stereo samples"); the constant is `WAVEFORM_WIDTH` in `visualizer/src/scene/audio.rs`.
+
+### `MOMENTARY_S`
+
+Class A (Wave C C1c, `P5-PARAMS.md#wc-c1c`). EBU Tech 3341, "Loudness Metering: 'EBU Mode' metering to supplement Loudness normalisation in accordance with EBU R 128", November 2023 (V4). File `tech3341.pdf` from `https://tech.ebu.ch/docs/tech/tech3341.pdf`, fetched 2026-12-16, sha256 `dd5a7b0b611024e616b86a42c89eed0ded33f3129afc1994204885216fa1619e`, 10 pages. Section 2.2 "Integration - times and methods, meter ballistics", item 1:
+
+> The Momentary Loudness uses a sliding rectangular time window of length 0.4 s. The measurement is not gated.
+
+Conversion. `loudness::MOMENTARY_S = 0.4` is that length in seconds. The chart's `loudness::momentary` is a centred mean of the K-weighted mean squares of the coarse frames over it (9 frames, 0.45 s, `half_of`: the window is centred on the frame, as `SHORT_TERM_S`'s is), and the live tracker's ring holds the 0.4 s of its hops (`rhythm.rs`, `LiveLoudness`). Test `conformance_the_momentary_window_is_four_tenths_of_a_second_to_a_frame`.
+
+Differences, so that nothing is claimed that the text does not say: the window is centred here, not trailing (the analysis is offline); the update rate of a live meter (10 Hz) is the block step of `rhythm.rs` (100 ms, `BLOCK_OVERLAP`), a number that this text does not give.

@@ -359,7 +359,7 @@ pub fn phrase_starts(
     let nov = novelty(&units, params.phrase_kernel);
     peaks(&nov, params.phrase_radius, params.phrase_threshold)
         .into_iter()
-        .filter(|&p| loud01[starts[p]] > params.phrase_min_loudness)
+        .filter(|&p| loud01[starts[p]] > 0.0)
         .map(|p| [round_to(ctimes[starts[p]], 3), round_to(nov[p], 2)])
         .collect()
 }
