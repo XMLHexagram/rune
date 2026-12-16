@@ -32,6 +32,11 @@ test = true
 name = "note_eval"
 test = true
 
+# The playback sessions of the fit of `CLOCK_PULL` (Wave C, C2h); its tests use scripted sessions.
+[[example]]
+name = "clock_record"
+test = true
+
 [features]
 # Makes the seven note constants settable by `note_eval --set` (Phase 5d). Off in the player.
 sweep-literals = []

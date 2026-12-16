@@ -52,3 +52,9 @@ test = true
 [[example]]
 name = "perf_gate"
 test = true
+
+# Its tests hold the scoring (the meter Brier score and log-loss, the F-measures) and the refusal of
+# the frozen splits and of `aux-holdout`.
+[[example]]
+name = "aux_eval"
+test = true
