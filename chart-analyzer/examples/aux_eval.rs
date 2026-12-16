@@ -2,14 +2,14 @@
 //!
 //! ```text
 //! aux_eval run --aux-root DIR --aux-split FILE --aux-manifest FILE --manifest FILE --out DIR
-//!              [--split aux-dev] [--dataset D]... [--workers N] [--limit N] [--resume]
+//!              --split aux-dev [--dataset D]... [--workers N] [--limit N] [--resume]
 //! aux_eval summarize --run DIR
-//! aux_eval check-annot --aux-annot FILE --split-file FILE --manifest FILE [--split aux-dev]
+//! aux_eval check-annot --aux-annot FILE --split-file FILE --manifest FILE --split aux-dev
 //! ```
 //!
 //! The corpus is read only through `guard.rs` (the aux half: `open_aux`, `check_aux_identity`,
 //! `open_aux_annot`): the pinned aux hashes, `"corpus": "aux"`, no track of the frozen manifest, L1
-//! only. `--split` is `aux-dev` (the default) and `aux-holdout` only in a build with
+//! only. `--split` is needed (never defaulted): `aux-dev`, and `aux-holdout` only in a build with
 //! `final-test-confirm`; `--split dev` and `--split test` are refused (the frozen splits are read by
 //! `eval`). Nothing here reads the 888-test split or names one of its tracks.
 //!
@@ -103,14 +103,17 @@ fn times(v: &Value) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// The meter distribution of a chart (design: a baseline): `conf` on the chosen meter, the rest
-/// even over the other meters of [`METERS`]. `None` when the chosen meter is not one of them.
+/// The meter distribution of a chart (design: a baseline): the uniform distribution over the
+/// meters of [`METERS`], moved toward the chosen meter by the confidence `c`: the chosen meter has
+/// `1/K + c (1 - 1/K)` and each other `(1 - c)/K`. At `c = 0` it is uniform (`1/K`, no meter is
+/// given probability 0 for the chart saying nothing), at `c = 1` it is one-hot, and the chosen
+/// meter never has less than the others. `None` when the chosen meter is not one of them.
 fn meter_distribution(meter: u32, conf: f64) -> Option<[f64; 6]> {
     let at = METERS.iter().position(|&m| m == meter)?;
-    let conf = conf.clamp(0.0, 1.0);
-    let rest = (1.0 - conf) / (METERS.len() - 1) as f64;
-    let mut p = [rest; 6];
-    p[at] = conf;
+    let c = conf.clamp(0.0, 1.0);
+    let k = METERS.len() as f64;
+    let mut p = [(1.0 - c) / k; 6];
+    p[at] = 1.0 / k + c * (1.0 - 1.0 / k);
     Some(p)
 }
 
@@ -272,6 +275,19 @@ fn analyze_row(root: &Path, row: &guard::AuxRow, fsio: &FsIo) -> Result<Map<Stri
     let chart = analyze_file(fsio, &root.join(&row.audio), &cancel)
         .with_context(|| format!("{}: analysis", row.key))?;
     let est = Est::of(&chart);
+    // The truth files are the ones the pinned manifest hashed.
+    for (kind, path) in &row.truth {
+        let want = row.truth_sha256.get(kind).with_context(|| {
+            format!("{}: the manifest has no hash of its {kind} truth", row.key)
+        })?;
+        let got = guard::sha256_file(&root.join(path))?;
+        if &got != want {
+            bail!(
+                "{}: the {kind} truth file is not the one the manifest hashed",
+                row.key
+            );
+        }
+    }
     let mut truth = Truth::default();
     if let Some(b) = row.truth.get("beats") {
         truth.beats = read_beats(&root.join(b))?;
@@ -288,9 +304,37 @@ fn analyze_row(root: &Path, row: &guard::AuxRow, fsio: &FsIo) -> Result<Map<Stri
     Ok(out)
 }
 
+/// Whether a run directory may be continued: it says it is an aux run of this split with the pinned
+/// hashes (its `identity`, and a top-level split that agrees), and every row it has is a track of
+/// the split, once (`rows_ok` is `AuxPinned::check_rows`). Any failure is final: a run that does not
+/// pass is never given more rows, and its `run_meta.json` is never written over.
+fn check_resume(
+    meta: Option<&Value>,
+    split: &str,
+    hashes: guard::AuxHashes,
+    keys: &[String],
+    rows_ok: &dyn Fn(&[&str]) -> Result<()>,
+) -> Result<()> {
+    let meta = meta.context("it has no run_meta.json (a run is resumed only with its own meta)")?;
+    guard::check_aux_identity_against(meta.get("identity"), true, hashes)?;
+    for (at, v) in [
+        (
+            "identity",
+            meta.get("identity").and_then(|i| i.get("split")),
+        ),
+        ("run_meta", meta.get("split")),
+    ] {
+        if v.and_then(Value::as_str) != Some(split) {
+            bail!("the {at} of the run says split {v:?}, not {split}");
+        }
+    }
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    rows_ok(&keys)
+}
+
 fn run(a: &RunArgs) -> Result<()> {
     let pinned = guard::open_aux(
-        a.split.as_deref().or(Some("aux-dev")),
+        a.split.as_deref(),
         Some(&a.aux_split),
         Some(&a.aux_manifest),
         Some(&a.manifest),
@@ -298,13 +342,27 @@ fn run(a: &RunArgs) -> Result<()> {
     fs::create_dir_all(&a.out)?;
     let jsonl = a.out.join("tracks.jsonl");
     let mut done: Vec<String> = vec![];
-    if a.resume && jsonl.exists() {
+    let resumed = a.resume && jsonl.exists();
+    if resumed {
+        // The run being continued must be a run of this very corpus, split and pins, and every row
+        // it has must be a track of the split: nothing is written over its `run_meta.json`.
         for line in fs::read_to_string(&jsonl)?.lines() {
             let v: Value = serde_json::from_str(line)?;
-            if let Some(k) = v["key"].as_str() {
-                done.push(k.to_string());
-            }
+            done.push(
+                v["key"]
+                    .as_str()
+                    .context("a row of tracks.jsonl has no key")?
+                    .to_string(),
+            );
         }
+        check_resume(
+            guard::meta_beside(&a.out).as_ref(),
+            pinned.split(),
+            guard::AUX_PINNED,
+            &done,
+            &|keys| pinned.check_rows(keys.iter().copied(), false),
+        )
+        .with_context(|| format!("{}: cannot be resumed", a.out.display()))?;
     } else if jsonl.exists() {
         bail!("{} exists: --resume, or another --out", jsonl.display());
     }
@@ -319,20 +377,22 @@ fn run(a: &RunArgs) -> Result<()> {
         let stride = (todo.len() / n.max(1)).max(1);
         todo = todo.into_iter().step_by(stride).take(n).collect();
     }
-    fs::write(
-        a.out.join("run_meta.json"),
-        serde_json::to_vec_pretty(&json!({
-            "identity": pinned.identity(),
-            "corpus": "aux",
-            "split": pinned.split(),
-            "aux_split_sha256": guard::AUX_SPLIT_SHA256,
-            "aux_manifest_sha256": guard::AUX_MANIFEST_SHA256,
-            "params": "Params::default()",
-            "commit": std::env::var("AUX_EVAL_COMMIT").unwrap_or_default(),
-            "datasets": a.datasets,
-            "resume": a.resume,
-        }))?,
-    )?;
+    if !resumed {
+        fs::write(
+            a.out.join("run_meta.json"),
+            serde_json::to_vec_pretty(&json!({
+                "identity": pinned.identity(),
+                "corpus": "aux",
+                "split": pinned.split(),
+                "aux_split_sha256": guard::AUX_SPLIT_SHA256,
+                "aux_manifest_sha256": guard::AUX_MANIFEST_SHA256,
+                "params": "Params::default()",
+                "commit": std::env::var("AUX_EVAL_COMMIT").unwrap_or_default(),
+                "datasets": a.datasets,
+                "resume": a.resume,
+            }))?,
+        )?;
+    }
     let next = AtomicUsize::new(0);
     let out = Mutex::new(
         fs::OpenOptions::new()
@@ -463,7 +523,7 @@ fn summarize_dir(dir: &Path) -> Result<()> {
 
 fn check_annot(args: &[String]) -> Result<()> {
     let a = guard::open_aux_annot(
-        flag(args, "--split").first().copied().or(Some("aux-dev")),
+        flag(args, "--split").first().copied(),
         Some(Path::new(one(args, "--aux-annot")?)),
         Some(Path::new(one(args, "--split-file")?)),
         Some(Path::new(one(args, "--manifest")?)),
@@ -512,14 +572,16 @@ mod tests {
 
     #[test]
     fn meter_scores_are_a_brier_and_a_log_loss_of_the_confidence() {
+        let (hi, lo) = (1.0 / 6.0 + 0.8 * 5.0 / 6.0, 0.2 / 6.0);
         let p = meter_distribution(4, 0.8).unwrap();
-        assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-12 && (p[2] - 0.8).abs() < 1e-12);
-        // Right at 0.8: (0.2)^2 + 5 (0.04)^2; wrong (truth 3): p[1] = 0.04.
+        assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-12 && (p[2] - hi).abs() < 1e-12);
+        // Right at 0.8: (1 - hi)^2 + 5 lo^2; wrong (truth 3): p[1] = lo.
         let (b, l) = meter_scores(4, 0.8, 4).unwrap();
-        assert!((b - (0.04 + 5.0 * 0.0016)).abs() < 1e-12 && (l + 0.8f64.ln()).abs() < 1e-12);
+        assert!((b - ((1.0 - hi).powi(2) + 5.0 * lo * lo)).abs() < 1e-12);
+        assert!((l + hi.ln()).abs() < 1e-12);
         let (b, l) = meter_scores(4, 0.8, 3).unwrap();
-        assert!((b - ((0.04f64 - 1.0).powi(2) + 0.64 + 4.0 * 0.0016)).abs() < 1e-12);
-        assert!((l + 0.04f64.ln()).abs() < 1e-12);
+        assert!((b - ((lo - 1.0).powi(2) + hi * hi + 4.0 * lo * lo)).abs() < 1e-12);
+        assert!((l + lo.ln()).abs() < 1e-12);
         // A meter outside 2 to 7 is no score; full confidence in the wrong meter is a finite loss.
         assert!(meter_scores(4, 0.8, 9).is_none() && meter_scores(9, 0.8, 4).is_none());
         assert!(meter_scores(4, 1.0, 3).unwrap().1.is_finite());
@@ -588,6 +650,94 @@ mod tests {
         assert_eq!(s["a"]["mean_beat_f"].as_f64(), Some(0.75));
         assert_eq!(s["a"]["n_acc1"], 1);
         assert!(s["b"].get("mean_beat_f").is_none());
+    }
+
+    #[test]
+    fn the_meter_distribution_is_uniform_at_no_confidence_and_one_hot_at_full() {
+        let uniform = meter_distribution(4, 0.0).unwrap();
+        assert!(uniform.iter().all(|&q| (q - 1.0 / 6.0).abs() < 1e-12));
+        let hot = meter_distribution(4, 1.0).unwrap();
+        assert!((hot[2] - 1.0).abs() < 1e-12 && hot.iter().filter(|&&q| q > 1e-12).count() == 1);
+        for c in [0.0, 0.1, 0.5, 0.9, 1.0] {
+            let p = meter_distribution(3, c).unwrap();
+            assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{c}");
+            assert!(
+                p.iter().all(|&q| q <= p[1] + 1e-15),
+                "the chosen meter has the most, {c}"
+            );
+        }
+        // The right meter with no confidence costs ln 6, not the 13.8 of probability 0.
+        let (_, l) = meter_scores(4, 0.0, 4).unwrap();
+        assert!((l - 6.0f64.ln()).abs() < 1e-12);
+    }
+
+    fn resume_meta(split: &str) -> Value {
+        json!({
+            "corpus": "aux",
+            "split": split,
+            "identity": {
+                "corpus": "aux",
+                "split": split,
+                "aux_split_sha256": "s",
+                "aux_manifest_sha256": "m",
+                "tracks": 2,
+            },
+        })
+    }
+
+    #[test]
+    fn a_run_is_resumed_only_with_its_own_meta_and_rows_of_its_split() {
+        let h = guard::AuxHashes {
+            manifest: "m",
+            split: "s",
+            frozen_manifest: "f",
+        };
+        let ok = |_: &[&str]| Ok(());
+        let keys = vec!["slakh:t1".to_string()];
+        let go = |meta: Option<&Value>, split: &str, rows: &dyn Fn(&[&str]) -> Result<()>| {
+            check_resume(meta, split, h, &keys, rows)
+        };
+        assert!(go(Some(&resume_meta("aux-dev")), "aux-dev", &ok).is_ok());
+        // No meta, another split, another pin, another corpus: refused.
+        assert!(go(None, "aux-dev", &ok).is_err());
+        let e = go(Some(&resume_meta("aux-holdout")), "aux-dev", &ok);
+        assert!(e.is_err(), "a holdout run is not continued as dev");
+        let mut pin = resume_meta("aux-dev");
+        pin["identity"]["aux_split_sha256"] = json!("other");
+        assert!(go(Some(&pin), "aux-dev", &ok).is_err());
+        let mut corpus = resume_meta("aux-dev");
+        corpus["identity"]["corpus"] = json!("frozen");
+        assert!(go(Some(&corpus), "aux-dev", &ok).is_err());
+        let mut top = resume_meta("aux-dev");
+        top["split"] = json!("aux-holdout");
+        assert!(
+            go(Some(&top), "aux-dev", &ok).is_err(),
+            "the two splits agree"
+        );
+        // A row that is not a track of the split fails the resume.
+        let bad = |_: &[&str]| bail!("slakh:t1 is aux-holdout in the aux split, not aux-dev");
+        let e = go(Some(&resume_meta("aux-dev")), "aux-dev", &bad).unwrap_err();
+        assert!(e.to_string().contains("aux-holdout"), "{e}");
+    }
+
+    #[test]
+    fn a_runner_has_no_default_split() {
+        let args = [
+            "--aux-root",
+            "/x",
+            "--aux-split",
+            "/nonexistent",
+            "--aux-manifest",
+            "/nonexistent",
+            "--manifest",
+            "/nonexistent",
+            "--out",
+            "/nonexistent-out",
+        ]
+        .map(String::from)
+        .to_vec();
+        let e = run(&parse_run(&args).unwrap()).unwrap_err().to_string();
+        assert!(e.contains("never defaults"), "{e}");
     }
 
     #[test]

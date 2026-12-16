@@ -333,13 +333,17 @@ pub fn meta_beside(rows_or_folder: &Path) -> Option<Value> {
 
 /// SHA-256 of `aux-manifest.json` (in the aux root), pinned at Wave C C0.
 pub const AUX_MANIFEST_SHA256: &str =
-    "ac5bebfdb42335aa27791d14bbed2fa2c59252f5fd63a37a86fb818d2b76bf17";
+    "d81f2c455c17ceef2f73ba1d7365d415f045e247bcc2fd3af0f167eeab19a42f";
 /// SHA-256 of `aux-split.json`, pinned with the aux manifest.
 pub const AUX_SPLIT_SHA256: &str =
     "d26b5c9aaac41317cd9ff895ce6ee94bc914dffd4e20a7d15cea80dfe671a3a1";
 /// SHA-256 of `aux-annot.json` (the annotation-only corpus of S5 and S7), pinned with the others.
 pub const AUX_ANNOT_SHA256: &str =
-    "6fd1c00258a963bb9a8a0319b6b8095b8ab5345904c766013a237d0e82b5fa83";
+    "695bbc1c0f6f964f0074793dfbcfeb69b46224da80dfd06c85bfbd6458de6745";
+/// SHA-256 of `aux-licenses.json` (the licence of each dataset, with its tier and SPDX name),
+/// pinned with the others; the annotation corpus is read only with it.
+pub const AUX_LICENSES_SHA256: &str =
+    "d8cac51b24e2dc7d130e99ee94b92e60a8d89e771e05f75099e9f44a59624a98";
 /// The datasets of licence tier L2 (non-commercial, or no clear licence) that the owner has
 /// approved (design R4). Empty: R4 is "L1 only", and a row of any other tier is refused.
 pub const AUX_L2_WHITELIST: [&str; 0] = [];
@@ -397,6 +401,8 @@ pub struct AuxRow {
     pub audio: String,
     /// The truth files by task (`onsets`, `beats`, ...), relative to the aux root.
     pub truth: BTreeMap<String, String>,
+    /// The SHA-256 of each truth file, by task as `truth`: the manifest pins what the truth says.
+    pub truth_sha256: BTreeMap<String, String>,
     pub group: String,
     /// `L1`, or `L2` for a dataset of [`AUX_L2_WHITELIST`].
     pub license_tier: String,
@@ -513,6 +519,15 @@ pub fn open_aux_checked(
             audio: text("audio")?,
             truth: r
                 .get("truth")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            truth_sha256: r
+                .get("truth_sha256")
                 .and_then(Value::as_object)
                 .map(|o| {
                     o.iter()
@@ -787,6 +802,8 @@ pub struct AnnotEntry {
     pub key: String,
     pub dataset: String,
     pub group: String,
+    /// The licence tier of the entry (`L1`; another only for a dataset of [`AUX_L2_WHITELIST`]).
+    pub license_tier: String,
     /// The entry as the file has it (the beats, the segments, ...).
     pub body: Value,
 }
@@ -808,7 +825,9 @@ impl AuxAnnot {
 }
 
 /// Opens `aux-annot.json` for one aux split. The file must be the pinned one, `"corpus": "aux"`,
-/// and its `excluded_test` (the number of annotations dropped for each dataset) must equal the
+/// every entry must say `"license_tier": "L1"` (R4: a row of another tier is refused unless its
+/// dataset is in [`AUX_L2_WHITELIST`], which is empty) with the dataset in the pinned
+/// `aux-licenses.json` that lies beside it (tier L1 and the same SPDX licence), and its `excluded_test` (the number of annotations dropped for each dataset) must equal the
 /// number of tracks the frozen split has in `test` for that dataset ([`frozen_test_count`]): an
 /// annotation of an 888-test track can have no entry that survives.
 pub fn open_aux_annot(
@@ -826,10 +845,55 @@ pub fn open_aux_annot(
         annot,
         split_file,
         manifest,
-        AUX_ANNOT_SHA256,
-        SPLIT_SHA256,
-        MANIFEST_SHA256,
+        AnnotHashes {
+            annot: AUX_ANNOT_SHA256,
+            licenses: AUX_LICENSES_SHA256,
+            split: SPLIT_SHA256,
+            manifest: MANIFEST_SHA256,
+        },
     )
+}
+
+/// The datasets of `aux-licenses.json` with their tier and SPDX licence, after the file is checked
+/// against its pinned hash. A dataset of another tier than L1 is refused unless it is whitelisted.
+fn read_aux_licenses(path: &Path, sha: &str) -> Result<BTreeMap<String, (String, String)>> {
+    check_hash(path, sha, "aux licence file")?;
+    let doc: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let approved: Vec<&str> = doc["approved_l2"]
+        .as_array()
+        .context("the aux licence file has no approved_l2 list")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if approved.iter().any(|d| !AUX_L2_WHITELIST.contains(d)) {
+        bail!("the aux licence file approves an L2 dataset that the build does not whitelist");
+    }
+    let mut out = BTreeMap::new();
+    for (ds, e) in doc["datasets"]
+        .as_object()
+        .context("the aux licence file has no datasets")?
+    {
+        let tier = e["tier"].as_str().unwrap_or("").to_string();
+        if tier != "L1" && !AUX_L2_WHITELIST.contains(&ds.as_str()) {
+            bail!("{ds}: licence tier {tier:?} is refused (R4: L1 only)");
+        }
+        let spdx = e["license"]
+            .as_str()
+            .filter(|l| !l.is_empty())
+            .with_context(|| format!("{ds}: the aux licence file gives no licence"))?;
+        out.insert(ds.clone(), (tier, spdx.to_string()));
+    }
+    Ok(out)
+}
+
+/// The hashes an annotation open is held to: the annotation file, the aux licence file beside it,
+/// and the frozen split and manifest the exclusion count is read from (the tests give their own).
+#[derive(Debug, Clone, Copy)]
+pub struct AnnotHashes<'a> {
+    pub annot: &'a str,
+    pub licenses: &'a str,
+    pub split: &'a str,
+    pub manifest: &'a str,
 }
 
 /// [`open_aux_annot`] against the given hashes (the tests give their own).
@@ -838,11 +902,16 @@ pub fn open_aux_annot_checked(
     annot: &Path,
     split_file: &Path,
     manifest: &Path,
-    annot_sha: &str,
-    split_sha: &str,
-    manifest_sha: &str,
+    hashes: AnnotHashes,
 ) -> Result<AuxAnnot> {
+    let AnnotHashes {
+        annot: annot_sha,
+        licenses: licenses_sha,
+        split: split_sha,
+        manifest: manifest_sha,
+    } = hashes;
     check_hash(annot, annot_sha, "aux annotation file")?;
+    let licenses = read_aux_licenses(&annot.with_file_name("aux-licenses.json"), licenses_sha)?;
     let doc: Value = serde_json::from_slice(&fs::read(annot)?)?;
     require_aux_corpus(&doc, "the aux annotation file")?;
     let excluded = doc["excluded_test"]
@@ -886,6 +955,18 @@ pub fn open_aux_annot_checked(
         if ![AUX_DEV, AUX_HOLDOUT].contains(&entry_split.as_str()) {
             bail!("{key}: the split {entry_split:?} is not an aux split");
         }
+        // R4: every entry says its tier, and it is L1 (or its dataset is whitelisted); its dataset
+        // is in the licence file with the same licence.
+        let tier = text("license_tier")?;
+        if tier != "L1" && !AUX_L2_WHITELIST.contains(&dataset.as_str()) {
+            bail!("{key}: licence tier {tier:?} is refused (R4: L1 only)");
+        }
+        let Some((_, spdx)) = licenses.get(&dataset) else {
+            bail!("{key}: its dataset {dataset} is not in the aux licence file");
+        };
+        if text("license")? != *spdx {
+            bail!("{key}: its licence is not the {spdx} of the aux licence file");
+        }
         // No surviving annotation is of a test track: counted, never named.
         if let Some((_, name)) = key.split_once(':')
             && test_keys
@@ -899,6 +980,7 @@ pub fn open_aux_annot_checked(
                 key,
                 dataset,
                 group,
+                license_tier: tier,
                 body: e.clone(),
             });
         }
@@ -1649,7 +1731,7 @@ mod aux_guard_tests {
     }
 
     fn annot_entry(key: &str, split: &str) -> Value {
-        json!({"key": key, "dataset": key.split_once(':').unwrap().0, "group": key, "split": split, "beats": [0.5, 1.0]})
+        json!({"key": key, "dataset": key.split_once(':').unwrap().0, "group": key, "split": split, "license_tier": "L1", "license": "CC0-1.0", "beats": [0.5, 1.0]})
     }
 
     fn open_annot(
@@ -1661,16 +1743,103 @@ mod aux_guard_tests {
         let (manifest, split) = frozen(&dir);
         let annot = dir.join("aux-annot.json");
         fs::write(&annot, doc.to_string()).unwrap();
+        let licenses = dir.join("aux-licenses.json");
+        let datasets: serde_json::Map<String, Value> = ["gtzan", "ballroom", "salami"]
+            .iter()
+            .map(|d| {
+                (
+                    (*d).to_string(),
+                    json!({"tier": "L1", "license": "CC0-1.0"}),
+                )
+            })
+            .collect();
+        fs::write(
+            &licenses,
+            json!({"approved_l2": [], "datasets": datasets}).to_string(),
+        )
+        .unwrap();
         let r = open_aux_annot_checked(
             target,
             &annot,
             &split,
             &manifest,
-            &sha256_file(&annot).unwrap(),
-            &sha256_file(&split).unwrap(),
-            &sha256_file(&manifest).unwrap(),
+            AnnotHashes {
+                annot: &sha256_file(&annot).unwrap(),
+                licenses: &sha256_file(&licenses).unwrap(),
+                split: &sha256_file(&split).unwrap(),
+                manifest: &sha256_file(&manifest).unwrap(),
+            },
         );
         (r, dir)
+    }
+
+    #[test]
+    fn an_annotation_of_another_tier_or_licence_is_refused() {
+        let mut entry = annot_entry("salami:s1", "aux-dev");
+        entry["license_tier"] = json!("L2");
+        let (r, dir) = open_annot(
+            "annot-l2",
+            &annot_doc(json!({"salami": 0}), vec![entry]),
+            AUX_DEV,
+        );
+        assert!(r.unwrap_err().to_string().contains("R4"));
+        let _ = fs::remove_dir_all(&dir);
+        // No tier at all, another licence than the file's, a dataset the file does not know.
+        let mut no_tier = annot_entry("salami:s1", "aux-dev");
+        no_tier.as_object_mut().unwrap().remove("license_tier");
+        let mut other = annot_entry("salami:s1", "aux-dev");
+        other["license"] = json!("CC-BY-NC-4.0");
+        let unknown = annot_entry("rwc:r1", "aux-dev");
+        for (entry, ds, what) in [
+            (no_tier, "salami", "license_tier"),
+            (other, "salami", "CC0-1.0"),
+            (unknown, "rwc", "licence file"),
+        ] {
+            let (r, dir) = open_annot(
+                "annot-lic",
+                &annot_doc(json!({ds: 0}), vec![entry]),
+                AUX_DEV,
+            );
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains(what), "{what}: {e}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // The licence file is the pinned one, and has no L2 dataset and no approved L2 list.
+        let (r, dir) = open_annot(
+            "annot-lic-ok",
+            &annot_doc(json!({"salami": 0}), vec![]),
+            AUX_DEV,
+        );
+        assert!(r.is_ok());
+        let licenses = dir.join("aux-licenses.json");
+        let annot = dir.join("aux-annot.json");
+        let (manifest, split) = (dir.join("manifest.json"), dir.join("split.json"));
+        let open = |sha: &str| {
+            open_aux_annot_checked(
+                AUX_DEV,
+                &annot,
+                &split,
+                &manifest,
+                AnnotHashes {
+                    annot: &sha256_file(&annot).unwrap(),
+                    licenses: sha,
+                    split: &sha256_file(&split).unwrap(),
+                    manifest: &sha256_file(&manifest).unwrap(),
+                },
+            )
+        };
+        assert!(open("0").unwrap_err().to_string().contains("licence file"));
+        for bad in [
+            json!({"approved_l2": ["rwc"], "datasets": {"salami": {"tier": "L1", "license": "CC0-1.0"}}}),
+            json!({"approved_l2": [], "datasets": {"rwc": {"tier": "L2", "license": "unclear"}}}),
+        ] {
+            fs::write(&licenses, bad.to_string()).unwrap();
+            let e = open(&sha256_file(&licenses).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("L2") || e.contains("R4"), "{e}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
