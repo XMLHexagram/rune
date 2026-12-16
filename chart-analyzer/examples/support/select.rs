@@ -6,8 +6,16 @@
 //!             [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR]
 //!             [--waive TEXT]... [--plan-eval BIN [--plan-when beats|always]]
 //!             [--subset dev] [--out FILE] --split dev --split-file FILE --manifest FILE
-//!             --folds P5-FOLDS.json
+//!             --folds P5-FOLDS.json [--power all|fit-oof] [--reps N] [--export-oof FILE]
 //! ```
+//!
+//! Wave B adds three switches, all off by default, so that a P5 run gives the same bytes:
+//! `--power fit-oof` judges the power of a `D (fit)` outcome on the out-of-fold estimate of the
+//! final choice alone (its own 90 % half-width at most δ) where the default asks it of every
+//! screened run; `--reps N` sets the group-bootstrap draws of the nested block (default
+//! [`P5_BOOTSTRAP_REPS`]); `--export-oof FILE` writes that estimate and its draws as JSON for
+//! `eval holm` (`support/holm.rs`). `Plateau` and `IncumbentConfirmed` always ask the power of
+//! every run.
 //!
 //! `--split dev --split-file --manifest` are always needed (none has a default): the files must be the
 //! frozen ones, BASE, CUR and every RUN must have each dev track at most once and nothing else
@@ -581,6 +589,17 @@ pub fn oof_procedure(rows: &[&[Value]], subset: &str, key: &str, reps: usize) ->
 
 /// Draws of the group bootstrap (design §5.1.1).
 pub const P5_BOOTSTRAP_REPS: usize = 2000;
+
+/// How the power of a group is judged for a `D (fit)` outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PowerMode {
+    /// P5: every screened run's out-of-fold 90 % half-width is at most δ (`--power all`).
+    #[default]
+    All,
+    /// Wave B: the out-of-fold estimate of the final choice has a 90 % half-width of at most δ
+    /// (`--power fit-oof`). `Plateau` and `IncumbentConfirmed` still ask [`PowerMode::All`].
+    FitOof,
+}
 /// The share of the scored tracks that must change for a factor to have a response (design §5.1.3a).
 pub const MIN_RESPONSE_SHARE: f64 = 0.05;
 /// The level of the TOST (design §5.1.5).
@@ -1332,8 +1351,11 @@ impl Outcome {
 pub struct DInputs {
     /// Precondition (a) holds.
     pub response: bool,
-    /// Precondition (b) holds.
+    /// Precondition (b) holds for every screened run (`Plateau`, `IncumbentConfirmed`).
     pub power: bool,
+    /// Precondition (b) as a `D (fit)` outcome needs it: the out-of-fold estimate of the final
+    /// choice has a 90 % half-width of at most δ (`--power fit-oof`); `power` itself by default.
+    pub power_fit: bool,
     /// All five of design §5.1.7 (i) to (v) hold for a changed value.
     pub fit_accepted: bool,
     /// The outer folds in which the incumbent is strictly best of the screened candidates.
@@ -1347,18 +1369,25 @@ pub struct DInputs {
 }
 
 /// The outcome of a D group, in the strict precedence of design §5.1.7, after the preconditions
-/// of §5.1.3 (no response, then underpowered): fit; incumbent confirmed (best in every fold and the
+/// of §5.1.3 (no response, then underpowered): fit (powered by `power_fit`; an accepted fit that is
+/// not is underpowered); then `power` for what is left; incumbent confirmed (best in every fold and the
 /// lower bound over every neighbour above 0, ahead of the plateau); plateau (TOST); else swept,
 /// unstable. `detail` is the text after the colon of a `none (...)` label.
 pub fn d_outcome(i: &DInputs, detail: &str) -> Outcome {
     if !i.response {
         return Outcome::NoResponse(detail.into());
     }
+    // An accepted fit stands or falls on its own power: it must not slip into `SweptUnstable`
+    // when only the grid as a whole is underpowered.
+    if i.fit_accepted {
+        return if i.power_fit {
+            Outcome::Fit
+        } else {
+            Outcome::Underpowered(detail.into())
+        };
+    }
     if !i.power {
         return Outcome::Underpowered(detail.into());
-    }
-    if i.fit_accepted {
-        return Outcome::Fit;
     }
     if i.folds > 0
         && i.incumbent_best_folds == i.folds
@@ -2332,7 +2361,10 @@ pub fn table_markdown(
 #[derive(Clone, Debug)]
 pub struct NestedFacts {
     pub responds: bool,
+    /// Every screened run's out-of-fold 90 % half-width is at most δ.
     pub powered: bool,
+    /// The out-of-fold estimate of the final choice has a 90 % half-width of at most δ.
+    pub powered_fit: bool,
     /// The out-of-fold paired bootstrap of each candidate (RUN) against CUR; `None` when it failed.
     pub boots: Vec<Option<Boot>>,
     /// Per candidate: the TOST within ±δ.
@@ -2356,6 +2388,7 @@ pub fn incumbent_lower_bounds(boots: &[Option<Boot>]) -> Vec<f64> {
 /// with a zero width whenever CUR wins every fold). A candidate whose bootstrap fails is not
 /// powered, not equivalent and gives an incumbent lower bound of −∞. `accepted` is the index of the
 /// RUN the decision accepted, if any.
+#[cfg(test)]
 pub fn nested_facts(
     o: &Objective,
     recs: &[Rec],
@@ -2364,6 +2397,21 @@ pub fn nested_facts(
     seed: u64,
     reps: usize,
     accepted: Option<usize>,
+) -> NestedFacts {
+    nested_facts_with(o, recs, n, labels, seed, reps, accepted, PowerMode::All)
+}
+
+/// [`nested_facts`] with the power of a `D (fit)` outcome judged by `mode`.
+#[allow(clippy::too_many_arguments)]
+pub fn nested_facts_with(
+    o: &Objective,
+    recs: &[Rec],
+    n: &Nested,
+    labels: &[String],
+    seed: u64,
+    reps: usize,
+    accepted: Option<usize>,
+    mode: PowerMode,
 ) -> NestedFacts {
     let delta = delta_for(o.name);
     let responds =
@@ -2378,6 +2426,11 @@ pub fn nested_facts(
         && boots
             .iter()
             .all(|b| b.as_ref().is_some_and(|b| power((b.lo90, b.hi90), delta)));
+    // The estimate of the choices themselves (what a fit is accepted on), judged alone.
+    let powered_fit = n
+        .oof
+        .as_ref()
+        .is_some_and(|b| power((b.lo90, b.hi90), delta));
     let tost: Vec<bool> = boots
         .iter()
         .map(|b| {
@@ -2390,6 +2443,10 @@ pub fn nested_facts(
         &DInputs {
             response: responds,
             power: powered,
+            power_fit: match mode {
+                PowerMode::All => powered,
+                PowerMode::FitOof => powered_fit,
+            },
             fit_accepted: accepted.is_some_and(|i| nested_eligibility(n, i + 1, "").is_ok()),
             incumbent_best_folds: n.cur_best_folds,
             folds: OUTER_FOLDS,
@@ -2401,6 +2458,7 @@ pub fn nested_facts(
     NestedFacts {
         responds,
         powered,
+        powered_fit,
         boots,
         tost,
         outcome,
@@ -2420,11 +2478,12 @@ fn gate_on_preconditions(
     labels: &[String],
     seed: u64,
     reps: usize,
+    mode: PowerMode,
 ) -> Decision {
     let Some(i) = decision.accepted else {
         return decision;
     };
-    let f = nested_facts(o, recs, n, labels, seed, reps, Some(i));
+    let f = nested_facts_with(o, recs, n, labels, seed, reps, Some(i), mode);
     match &f.outcome {
         Outcome::NoResponse(_) | Outcome::Underpowered(_) => Decision {
             accepted: None,
@@ -2440,6 +2499,7 @@ fn gate_on_preconditions(
 /// The nested-selection block of the table: coverage, the fold choices and their stability, the
 /// preconditions, the TOST of each screened point and the outcome of the group (the part of it that
 /// this command can know: the perf, plan, P3b and drum-cell gates are other commands').
+#[allow(clippy::too_many_arguments)]
 fn nested_report(
     o: &Objective,
     folds: &Folds,
@@ -2448,6 +2508,8 @@ fn nested_report(
     n: &Nested,
     labels: &[String],
     accepted: Option<usize>,
+    reps: usize,
+    mode: PowerMode,
 ) -> String {
     let name = |c: usize| {
         if c == 0 {
@@ -2462,7 +2524,7 @@ fn nested_report(
         &folds.hash[..12],
         folds.folds.iter().map(Vec::len).collect::<Vec<_>>(),
         folds.seed,
-        P5_BOOTSTRAP_REPS,
+        reps,
         cov.scored,
         cov.corpus,
         folds.excluded_corpus.len(),
@@ -2483,7 +2545,7 @@ fn nested_report(
         folds_choosing_final(n),
     ));
     let delta = delta_for(o.name);
-    let f = nested_facts(o, recs, n, labels, folds.seed, P5_BOOTSTRAP_REPS, accepted);
+    let f = nested_facts_with(o, recs, n, labels, folds.seed, reps, accepted, mode);
     t.push_str(&format!(
         "Response (>= {:.0} % of the tracks change, any run): {} ({:.1} % of the out-of-fold tracks change with the chosen runs); power (every run's out-of-fold 90 % half-width <= {delta}): {}{}.\n",
         MIN_RESPONSE_SHARE * 100.0,
@@ -2496,6 +2558,12 @@ fn nested_report(
             b.groups, b.cells
         )),
     ));
+    if mode == PowerMode::FitOof {
+        t.push_str(&format!(
+            "Power of the fit (--power fit-oof: the final choice's out-of-fold 90 % half-width <= {delta}): {}.\n",
+            f.powered_fit
+        ));
+    }
     for (i, b) in f.boots.iter().enumerate() {
         t.push_str(&format!(
             "TOST {} vs current within +-{delta}: {}{}\n",
@@ -2516,6 +2584,31 @@ fn nested_report(
         f.outcome.label()
     ));
     t
+}
+
+/// The out-of-fold estimate of the final choice of a group, as `eval holm` reads it: `factor` (the
+/// group's name), `objective`, `final_choice` (0 is the current run), `folds_choosing`, the 95 %
+/// and 90 % bounds, `draws` (the gain of each group-bootstrap draw, sorted) and `outcome` (the
+/// label of the nested protocol, `D (fit)` only when the final choice is a stable, powered fit).
+/// A group without an estimate has `null` bounds and no draws.
+pub fn export_oof_json(param: &str, o: &Objective, n: &Nested, f: &NestedFacts) -> Value {
+    let (b, draws): (Option<&Boot>, &[f64]) = match &n.oof {
+        Some(b) => (Some(b), &b.diffs),
+        None => (None, &[]),
+    };
+    let bound = |pick: fn(&Boot) -> f64| b.map(pick);
+    json!({
+        "factor": param,
+        "objective": o.name,
+        "final_choice": n.final_choice,
+        "folds_choosing": folds_choosing_final(n),
+        "lo95": bound(|b| b.lo),
+        "hi95": bound(|b| b.hi),
+        "lo90": bound(|b| b.lo90),
+        "hi90": bound(|b| b.hi90),
+        "draws": draws,
+        "outcome": f.outcome.label(),
+    })
 }
 
 // ---- the command ---------------------------------------------------------------------------------
@@ -2540,6 +2633,12 @@ struct Args {
     out: Option<PathBuf>,
     /// `--folds P5-FOLDS.json`: the nested selection on the committed outer folds.
     folds: Option<PathBuf>,
+    /// `--power all|fit-oof`: how the power of a `D (fit)` outcome is judged.
+    power: PowerMode,
+    /// `--reps N`: the group-bootstrap draws of the nested block.
+    reps: usize,
+    /// `--export-oof FILE`: the out-of-fold estimate of the final choice, for `eval holm`.
+    export_oof: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
@@ -2560,6 +2659,9 @@ fn parse(args: &[String]) -> Result<Args> {
         subset: "dev".into(),
         out: None,
         folds: None,
+        power: PowerMode::All,
+        reps: P5_BOOTSTRAP_REPS,
+        export_oof: None,
     };
     let mut it = args.iter();
     while let Some(k) = it.next() {
@@ -2599,6 +2701,20 @@ fn parse(args: &[String]) -> Result<Args> {
             "--subset" => a.subset = val("dev, test or all")?,
             "--out" => a.out = Some(val("a file")?.into()),
             "--folds" => a.folds = Some(val("a file")?.into()),
+            "--power" => {
+                a.power = match val("all or fit-oof")?.as_str() {
+                    "all" => PowerMode::All,
+                    "fit-oof" => PowerMode::FitOof,
+                    other => bail!("--power is all or fit-oof, not {other}"),
+                }
+            }
+            "--reps" => {
+                a.reps = val("a number")?.parse()?;
+                if a.reps == 0 {
+                    bail!("--reps is at least 1");
+                }
+            }
+            "--export-oof" => a.export_oof = Some(val("a file")?.into()),
             "--drum-truth" => compare::DRUM_TRUTH.store(true, Ordering::Relaxed),
             "--split-file" => a.split_file = Some(val("a file")?.into()),
             other => bail!("unknown argument {other}"),
@@ -2609,7 +2725,8 @@ fn parse(args: &[String]) -> Result<Args> {
             "usage: eval select BASE CUR RUN... --objective NAME [--rung 1|3] [--min-gain X] \
              [--constraint same_beat_presence]... [--param NAME] [--table-dir DIR] [--waive TEXT]... \
              [--plan-eval BIN [--manifest FILE] [--plan-when beats|always]] [--subset dev] [--out FILE] \
-             --split dev --split-file FILE --manifest FILE [--folds P5-FOLDS.json]"
+             --split dev --split-file FILE --manifest FILE [--folds P5-FOLDS.json] \
+             [--power all|fit-oof] [--reps N] [--export-oof FILE]"
         );
     }
     // The guard (design §2.1): select reads dev and nothing else, and always through the pinned files.
@@ -2626,6 +2743,9 @@ fn parse(args: &[String]) -> Result<Args> {
     }
     if a.subset != "dev" {
         bail!("--subset {} is refused: select reads dev only", a.subset);
+    }
+    if a.export_oof.is_some() && a.folds.is_none() {
+        bail!("--export-oof needs --folds P5-FOLDS.json: it exports the out-of-fold estimate");
     }
     if a.objective.is_empty() {
         bail!(
@@ -2771,14 +2891,7 @@ pub fn run(args: &[String]) -> Result<bool> {
             all.extend(run_rows.iter().map(Vec::as_slice));
             let (recs, cov) = build_recs(&objective, &all, &folds, &a.subset)?;
             let key = format!("select/{}/nested", objective.name);
-            let n = nested_select(
-                &objective,
-                &recs,
-                all.len(),
-                folds.seed,
-                &key,
-                P5_BOOTSTRAP_REPS,
-            );
+            let n = nested_select(&objective, &recs, all.len(), folds.seed, &key, a.reps);
             Some((folds, recs, cov, n))
         }
     };
@@ -2802,8 +2915,7 @@ pub fn run(args: &[String]) -> Result<bool> {
             // of the folds and with its out-of-fold estimate, can be accepted: the same rule the
             // report of the nested block reads.
             objective_interval =
-                oof_boot(&objective, recs, k + 1, folds.seed, &key, P5_BOOTSTRAP_REPS)
-                    .map(|b| b.interval());
+                oof_boot(&objective, recs, k + 1, folds.seed, &key, a.reps).map(|b| b.interval());
             let final_name = if n.final_choice == 0 {
                 "the current run".to_string()
             } else {
@@ -2905,14 +3017,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     if let Some((folds, recs, _, n)) = &nested {
         let labels: Vec<String> = runs.iter().map(|d| label_of(cur, d).1).collect();
         decision = gate_on_preconditions(
-            decision,
-            &param,
-            &objective,
-            recs,
-            n,
-            &labels,
-            folds.seed,
-            P5_BOOTSTRAP_REPS,
+            decision, &param, &objective, recs, n, &labels, folds.seed, a.reps, a.power,
         );
     }
     let mut text = table_markdown(&param, &objective, a.rung, a.min_gain, &cands, &decision);
@@ -2937,7 +3042,27 @@ pub fn run(args: &[String]) -> Result<bool> {
             n,
             &labels,
             decision.accepted,
+            a.reps,
+            a.power,
         ));
+    }
+    if let (Some(path), Some((folds, recs, _, n))) = (&a.export_oof, &nested) {
+        let labels: Vec<String> = runs.iter().map(|d| label_of(cur, d).1).collect();
+        // The inference of the final choice itself: its outcome ignores the gates of the other
+        // commands, which a factor passes or fails apart from its significance.
+        let facts = nested_facts_with(
+            &objective,
+            recs,
+            n,
+            &labels,
+            folds.seed,
+            a.reps,
+            n.final_choice.checked_sub(1),
+            a.power,
+        );
+        let doc = export_oof_json(&param, &objective, n, &facts);
+        fs::write(path, serde_json::to_string_pretty(&doc)? + "\n")
+            .with_context(|| format!("--export-oof {}", path.display()))?;
     }
     for c in &cands {
         for g in [&c.step, &c.cumulative] {
@@ -4134,6 +4259,7 @@ mod tests {
         DInputs {
             response: true,
             power: true,
+            power_fit: true,
             fit_accepted: false,
             incumbent_best_folds: 0,
             folds: 5,
@@ -4156,6 +4282,7 @@ mod tests {
             &DInputs {
                 response: false,
                 power: false,
+                power_fit: false,
                 ..all.clone()
             },
             d,
@@ -4165,6 +4292,7 @@ mod tests {
         let o = d_outcome(
             &DInputs {
                 power: false,
+                power_fit: false,
                 ..all.clone()
             },
             d,
@@ -4630,7 +4758,8 @@ mod tests {
             MIN_GAIN,
         );
         assert_eq!(before.accepted, Some(0), "{}", before.line);
-        let after = gate_on_preconditions(before, "p", &o, &recs, &n, &labels, 7, 300);
+        let after =
+            gate_on_preconditions(before, "p", &o, &recs, &n, &labels, 7, 300, PowerMode::All);
         assert!(after.accepted.is_none(), "{}", after.line);
         assert!(
             after.line.contains("REJECT") && after.line.contains("underpowered"),
@@ -4641,7 +4770,17 @@ mod tests {
         let (recs1, _) = recs_of(&o, &[&cur, &win]);
         let n1 = nested_select(&o, &recs1, 2, 7, "k", 300);
         let ok = decide("p", &[c("win", 0.05)], Rung::Three, MIN_GAIN);
-        let kept = gate_on_preconditions(ok, "p", &o, &recs1, &n1, &labels[..1], 7, 300);
+        let kept = gate_on_preconditions(
+            ok,
+            "p",
+            &o,
+            &recs1,
+            &n1,
+            &labels[..1],
+            7,
+            300,
+            PowerMode::All,
+        );
         assert_eq!(kept.accepted, Some(0), "{}", kept.line);
     }
 
@@ -5033,5 +5172,216 @@ echo '{{}}' > "$out/plan.jsonl"
         fs::write(&path, [bytes.as_slice(), b"\n"].concat()).unwrap();
         assert!(load_folds(&path, &p5_pinned(), &pin).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- Wave B: `--power fit-oof`, `--reps`, `--export-oof` ---------------------------------------
+
+    /// The inputs of a fit whose estimate is powered, beside a grid that is not.
+    fn fit_inputs(power: bool, power_fit: bool) -> DInputs {
+        DInputs {
+            fit_accepted: true,
+            power,
+            power_fit,
+            incumbent_best_folds: 5,
+            tost_all: true,
+            ..inputs()
+        }
+    }
+
+    #[test]
+    fn an_accepted_fit_stands_or_falls_on_its_own_power() {
+        let d = "acc1, 4 candidates";
+        // (a) The grid is not powered (a noisy bad point), the estimate is: a fit.
+        assert_eq!(d_outcome(&fit_inputs(false, true), d), Outcome::Fit);
+        // (b) The grid is powered and the estimate is not: underpowered, never `SweptUnstable`
+        // (and not the incumbent, nor a plateau, which the same facts would otherwise give).
+        let o = d_outcome(&fit_inputs(true, false), d);
+        assert_eq!(o, Outcome::Underpowered(d.into()));
+        // Neither is powered: underpowered.
+        assert_eq!(
+            d_outcome(&fit_inputs(false, false), d),
+            Outcome::Underpowered(d.into())
+        );
+        // Both: a fit.
+        assert_eq!(d_outcome(&fit_inputs(true, true), d), Outcome::Fit);
+        // No response comes first, whatever the power.
+        let none = DInputs {
+            response: false,
+            ..fit_inputs(true, true)
+        };
+        assert_eq!(d_outcome(&none, d), Outcome::NoResponse(d.into()));
+    }
+
+    #[test]
+    fn plateau_and_the_confirmed_incumbent_still_ask_every_run_to_be_powered() {
+        let d = "acc1, 4 candidates";
+        let not_fit = |power: bool, power_fit: bool, folds: usize| DInputs {
+            fit_accepted: false,
+            power,
+            power_fit,
+            incumbent_best_folds: folds,
+            tost_all: true,
+            ..inputs()
+        };
+        // The estimate of a fit being powered does not power a plateau or a confirmation.
+        assert_eq!(
+            d_outcome(&not_fit(false, true, 5), d),
+            Outcome::Underpowered(d.into())
+        );
+        assert_eq!(
+            d_outcome(&not_fit(false, true, 3), d),
+            Outcome::Underpowered(d.into())
+        );
+        // With every run powered they stand.
+        assert_eq!(
+            d_outcome(&not_fit(true, false, 5), d),
+            Outcome::IncumbentConfirmed
+        );
+        assert_eq!(d_outcome(&not_fit(true, false, 3), d), Outcome::Plateau);
+    }
+
+    #[test]
+    fn a_bad_noisy_grid_point_does_not_stop_the_stable_winner_from_being_a_fit() {
+        // Candidate 1 gains +0.05 on every track; candidate 2 is +0.3 / -0.3 by parity (a wide
+        // interval). Judged on every run (P5) the group is underpowered; judged on the estimate of
+        // the winner (Wave B) it is a fit.
+        let o = objective_named("beat_f").unwrap();
+        let cur = p5_rows("beat_f", |_| 0.5);
+        let win = p5_rows("beat_f", |_| 0.55);
+        let noisy = p5_rows("beat_f", |i| if i % 2 == 0 { 0.8 } else { 0.2 });
+        let (recs, _) = recs_of(&o, &[&cur, &win, &noisy]);
+        let labels = ["win".to_string(), "noisy".to_string()];
+        let n = nested_select(&o, &recs, 3, 7, "k", 300);
+        assert_eq!(n.final_choice, 1, "{:?}", n.chosen);
+        let all = nested_facts_with(&o, &recs, &n, &labels, 7, 300, Some(0), PowerMode::All);
+        let fit = nested_facts_with(&o, &recs, &n, &labels, 7, 300, Some(0), PowerMode::FitOof);
+        // The facts are the same; only the reading of them differs.
+        assert!(!all.powered && !fit.powered);
+        assert!(all.powered_fit && fit.powered_fit);
+        assert!(
+            matches!(all.outcome, Outcome::Underpowered(_)),
+            "{:?}",
+            all.outcome
+        );
+        assert_eq!(fit.outcome, Outcome::Fit);
+        // `nested_facts` is `--power all`.
+        let plain = nested_facts(&o, &recs, &n, &labels, 7, 300, Some(0));
+        assert_eq!(plain.outcome, all.outcome);
+        // The decision: rejected by default, kept with `--power fit-oof`.
+        let c = |l: &str, p: f64| cand(l, interval(p, 0.004, 0.06), true, true);
+        let accepted = || {
+            decide(
+                "p",
+                &[c("win", 0.05), c("noisy", 0.0)],
+                Rung::Three,
+                MIN_GAIN,
+            )
+        };
+        let before = accepted();
+        assert_eq!(before.accepted, Some(0));
+        let strict =
+            gate_on_preconditions(before, "p", &o, &recs, &n, &labels, 7, 300, PowerMode::All);
+        assert!(strict.accepted.is_none(), "{}", strict.line);
+        let wave_b = gate_on_preconditions(
+            accepted(),
+            "p",
+            &o,
+            &recs,
+            &n,
+            &labels,
+            7,
+            300,
+            PowerMode::FitOof,
+        );
+        assert_eq!(wave_b.accepted, Some(0), "{}", wave_b.line);
+    }
+
+    #[test]
+    fn the_wave_b_switches_parse_and_default_to_the_p5_run() {
+        let f = fixture("wave-b-args");
+        let a = parse(&f.args).unwrap();
+        assert_eq!(a.power, PowerMode::All);
+        assert_eq!(a.reps, P5_BOOTSTRAP_REPS);
+        assert!(a.export_oof.is_none());
+        let mut more = f.args.clone();
+        more.extend(
+            [
+                "--power",
+                "fit-oof",
+                "--reps",
+                "10000",
+                "--export-oof",
+                "x.json",
+            ]
+            .map(String::from),
+        );
+        let a = parse(&more).unwrap();
+        assert_eq!(a.power, PowerMode::FitOof);
+        assert_eq!(a.reps, 10_000);
+        assert_eq!(a.export_oof, Some(PathBuf::from("x.json")));
+        for bad in [["--power", "some"], ["--reps", "0"], ["--reps", "x"]] {
+            let mut args = f.args.clone();
+            args.extend(bad.map(String::from));
+            assert!(parse(&args).is_err(), "{bad:?}");
+        }
+        // The export needs the nested block it exports.
+        let mut args: Vec<String> = f.args.clone();
+        let at = args.iter().position(|a| a == "--folds").unwrap();
+        args.drain(at..at + 2);
+        args.extend(["--export-oof", "x.json"].map(String::from));
+        assert!(parse(&args).unwrap_err().to_string().contains("--folds"));
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn the_export_has_the_estimate_its_bounds_and_every_draw() {
+        let f = fixture("wave-b-export");
+        let out = f.dir.join("oof.json");
+        let mut args = f.args.clone();
+        args.extend(
+            [
+                "--reps",
+                "64",
+                "--power",
+                "fit-oof",
+                "--param",
+                "compression",
+            ]
+            .map(String::from),
+        );
+        args.extend(["--export-oof".to_string(), out.display().to_string()]);
+        run(&args).unwrap();
+        let doc: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+        for key in [
+            "factor",
+            "objective",
+            "final_choice",
+            "folds_choosing",
+            "lo95",
+            "hi95",
+            "lo90",
+            "hi90",
+            "draws",
+            "outcome",
+        ] {
+            assert!(doc.get(key).is_some(), "{key} is in the export: {doc}");
+        }
+        assert_eq!(doc["factor"], "compression");
+        assert_eq!(doc["objective"], "beat_f");
+        let draws = doc["draws"].as_array().unwrap();
+        assert_eq!(draws.len(), 64, "one gain per draw (--reps)");
+        let ds: Vec<f64> = draws.iter().map(|d| d.as_f64().unwrap()).collect();
+        assert!(ds.windows(2).all(|w| w[0] <= w[1]), "sorted");
+        // The bounds are points of the draws, at the places the 95 % and 90 % intervals take them.
+        let at = |q: f64| ds[((q * (ds.len() - 1) as f64).round() as usize).min(ds.len() - 1)];
+        assert_eq!(doc["lo95"].as_f64().unwrap(), at(0.025));
+        assert_eq!(doc["hi95"].as_f64().unwrap(), at(0.975));
+        assert_eq!(doc["lo90"].as_f64().unwrap(), at(0.05));
+        assert_eq!(doc["hi90"].as_f64().unwrap(), at(0.95));
+        // The same run twice gives the same bytes (the seed is the folds file's).
+        let first = fs::read(&out).unwrap();
+        run(&args).unwrap();
+        assert_eq!(first, fs::read(&out).unwrap());
+        let _ = fs::remove_dir_all(&f.dir);
     }
 }

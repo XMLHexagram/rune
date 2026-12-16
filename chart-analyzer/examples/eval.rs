@@ -13,6 +13,9 @@
 //!                       # the stage P decision rule (the three guard flags are always needed), and
 //!                       # with --folds the nested selection of Phase 5 on the committed outer
 //!                       # folds (the file must hash to select::FOLDS_SHA256), see support/select.rs
+//! eval holm --family 4 --min-gain 0.002 --alpha 0.025 [--excluded FACTOR]... FILE...
+//!                       # the Holm step-down of Wave B over the exports of `select --export-oof`
+//!                       # (support/holm.rs; `P5-PARAMS.md#wave-b`)
 //! eval make-folds --split-file S --manifest M --corpus DIR --out P5-FOLDS.json [--seed N]
 //!                       # the generator of the committed outer folds (dev only, corpus left out)
 //! ```
@@ -87,6 +90,8 @@ mod front_cache;
 #[path = "support/guard.rs"]
 #[allow(dead_code)]
 mod guard;
+#[path = "support/holm.rs"]
+mod holm;
 #[path = "support/metrics.rs"]
 mod metrics;
 #[path = "support/params_set.rs"]
@@ -1498,6 +1503,7 @@ fn main() -> Result<()> {
         }
         Some("one") => return runtime::one(&argv[1..]),
         Some("ab") => return runtime::ab(&argv[1..]),
+        Some("holm") => return holm::run(&argv[1..]),
         Some("make-folds") => return make_folds_command(&argv[1..]),
         Some("select") => {
             if !select::run(&argv[1..])? {
