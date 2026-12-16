@@ -13,6 +13,12 @@ output is a function of `aux-annot.json` (pinned by `AUX_ANNOT_SHA256`) and the 
   half_second        the median over the tracks of their median inter-beat interval
   seconds_per_section the median length of a section of the large-scale SALAMI annotation
 
+Stability (R1): a 5-fold cross-validation grouped by `group` (the groups, in a fixed shuffle, go to
+five folds). For each fold the value is estimated without that fold (the other four, `held_in`) and on
+that fold alone (`alone`); the drift of an estimate is `|x / full - 1|` against the value on all of
+aux-dev. The pre-registered tolerance is TOLERANCE (`P5-PARAMS.md#wc-c1d`), read of the `held_in`
+estimates; `alone` is reported, not gated.
+
 usage: python3 -I annot_stats.py --annot FILE --split aux-dev [--out FILE]
        python3 -I annot_stats.py --selftest
 
@@ -39,6 +45,8 @@ IOI_NEIGHBOUR = 8  # the local beat period is the median IBI of the beats this f
 BOOTSTRAP = 10000
 SEED = 20261216
 NO_SECTION = ("Silence", "End")
+FOLDS = 5
+TOLERANCE = 0.10  # the pre-registered relative drift of a held-in estimate against the full aux-dev
 
 
 def median(v):
@@ -251,6 +259,42 @@ def bootstrap(entries, seed=SEED, reps=BOOTSTRAP):
     return out
 
 
+def fold_of(entries):
+    """`{group: fold}`: the groups, sorted then shuffled with a fixed seed, dealt to FOLDS folds."""
+    keys = sorted({e["group"] for e in entries})
+    random.Random(SEED).shuffle(keys)
+    return {k: i % FOLDS for i, k in enumerate(keys)}
+
+
+def stability(entries):
+    """The grouped FOLDS-fold cross-validation of the seven values: per value the estimate of each
+    fold held in (without it) and alone, their min and max, and the largest relative drift of a
+    held-in estimate from the value on all of `entries`."""
+    fold = fold_of(entries)
+    full, _ = all_values(entries)
+    held, alone = [], []
+    for f in range(FOLDS):
+        held.append(all_values([e for e in entries if fold[e["group"]] != f])[0])
+        alone.append(all_values([e for e in entries if fold[e["group"]] == f])[0])
+    out = {}
+    for k, (value, _) in full.items():
+        h = [v[k][0] for v in held]
+        a = [v[k][0] for v in alone]
+        out[k] = {
+            "full": value,
+            "held_in": h,
+            "held_in_min": min(h),
+            "held_in_max": max(h),
+            "max_rel_drift": max(abs(x / value - 1.0) for x in h),
+            "alone": a,
+            "alone_min": min(a),
+            "alone_max": max(a),
+            "alone_max_rel_drift": max(abs(x / value - 1.0) for x in a),
+            "within_tolerance": max(abs(x / value - 1.0) for x in h) <= TOLERANCE,
+        }
+    return out
+
+
 def all_values_fast(entries):
     return combine([pieces(entries)]), None
 
@@ -280,6 +324,21 @@ def selftest():
     # Sections: Silence and End are no section.
     e = {"dataset": "salami", "group": "g", "a1_uppercase": [[0, "Silence"], [1, "A"], [11, "B"], [31, "End"]]}
     assert sections([e]) == [10, 20]
+    # Folds: every group in one fold, the five folds used, and the same deal twice.
+    es = [{"group": f"g{i}", "dataset": "x"} for i in range(50)]
+    fo = fold_of(es)
+    assert set(fo.values()) == set(range(FOLDS)) and fo == fold_of(es)
+    assert sorted(fo) == sorted(e["group"] for e in es)
+    # Stability of a homogeneous set: the half-second median and the section median do not move.
+    es = []
+    for i in range(25):
+        beats = [[j * 0.5 + 0.01 * math.sin(j * (i + 1))] for j in range(60)]
+        es.append({"group": f"g{i}", "dataset": "salami", "beats": beats,
+                   "a1_uppercase": [[0, "A"], [10, "B"], [20, "End"]]})
+    st = stability(es)
+    for k in ("half_second", "seconds_per_section"):
+        assert st[k]["within_tolerance"] and st[k]["max_rel_drift"] < 0.01, (k, st[k])
+    assert st["seconds_per_section"]["held_in_min"] == st["seconds_per_section"]["held_in_max"] == 10.0
     print("selftest ok")
 
 
@@ -305,6 +364,7 @@ def main(argv):
         "ci95": ci,
         "counts": counts,
         "by_dataset": {},
+        "cv": {"folds": FOLDS, "tolerance": TOLERANCE, "seed": SEED, "values": stability(entries)},
     }
     for ds in sorted({e["dataset"] for e in entries}):
         sub = [e for e in entries if e["dataset"] == ds]

@@ -8,10 +8,11 @@ use chart_analyzer::front::{CFPS, SR};
 use chart_analyzer::sections::{FEATURES, Feature, phrase_starts};
 use chart_analyzer::{Params, analyze};
 
-/// `phrase_min_loudness` is deleted: a phrase starts only where the loudness curve is over its
-/// floor (`loud01 > 0`), the same floor the lead stream uses.
+/// `phrase_min_loudness` is deleted: a phrase starts only where the song has sound, that is where
+/// the K-weighted momentary loudness is over the EBU Tech 3342 relative gate (the `voiced` of
+/// `SongLoudness`, handed in as 1 and 0), the same sound the lead stream uses.
 #[test]
-fn a_phrase_starts_only_over_the_floor_of_the_loudness_curve() {
+fn a_phrase_starts_only_where_the_song_has_sound() {
     let p = Params::default();
     let mut stack: Vec<Feature> = vec![[0.0; FEATURES]; 400];
     for f in &mut stack[200..] {
@@ -23,15 +24,15 @@ fn a_phrase_starts_only_over_the_floor_of_the_loudness_curve() {
     let floor = phrase_starts(&stack, &ctimes, &vec![0.0; stack.len()], &p);
     assert!(
         floor.is_empty(),
-        "phrase_min_loudness (0.05) is gone, the floor of the curve is the least: {floor:?}"
+        "phrase_min_loudness (0.05) is gone, no sound is no phrase: {floor:?}"
     );
 }
 
-/// `lead_sound` and `silence` are deleted: a stream leads only where the loudness curve is over
-/// its floor (`loud01 > 0`). A song of kicks over a tone with 8 s of digital silence in its
-/// middle has no leading stream there.
+/// `lead_sound` and `silence` are deleted: a stream leads only where the song has sound (over the
+/// Tech 3342 relative gate). A song of kicks over a tone with 8 s of digital silence in its middle
+/// has no leading stream there.
 #[test]
-fn nothing_leads_where_the_loudness_curve_is_at_its_floor() {
+fn nothing_leads_where_the_song_has_no_sound() {
     let mut samples = vec![0.0f32; 24 * SR];
     for (i, v) in samples.iter_mut().enumerate() {
         let t = i as f64 / SR as f64;
@@ -47,7 +48,7 @@ fn nothing_leads_where_the_loudness_curve_is_at_its_floor() {
             .lead
             .iter()
             .all(|l| l.stream.is_none() || l.end <= 9.0 || l.start >= 15.0),
-        "lead_sound (0.1) and silence (0.05) are gone, the floor of the curve is the least: {:?}",
+        "lead_sound (0.1) and silence (0.05) are gone, the gate decides: {:?}",
         chart.lead
     );
     assert!(

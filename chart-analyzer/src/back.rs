@@ -142,7 +142,7 @@ pub struct Rhythm {
     pub beats_t: Vec<f64>,
     /// The coarse frames' loudness curve, 0 to 1, and their times.
     pub loud01: Vec<f64>,
-    /// The song's loudness: `loud01` with its gate, the 10th percentile and the silent spans.
+    /// The song's loudness: its gate, the frames above it and the silent spans.
     pub loudness: SongLoudness,
     pub ctimes: Vec<f64>,
     pub meter: Meter,
@@ -166,14 +166,20 @@ fn loudness01(loud: &[f64], params: &Params) -> Vec<f64> {
         .collect()
 }
 
-/// The song's K-weighted loudness: the EBU Tech 3342 gate and top, the 10th percentile and the
-/// silent spans (the curve it carries is not the chart's `loud01`).
+/// The song's K-weighted loudness: the EBU Tech 3342 relative gate (and at least the absolute one),
+/// which frames are over it and the silent spans. What is sound is what this says, not what the
+/// chart's `loud01` (the older percentile curve) reads over 0.
 fn song_loudness(k_power: &[f64]) -> SongLoudness {
-    crate::loudness::song_loudness(
-        k_power,
-        crate::loudness::LRA_HIGH_PERCENTILE,
-        -crate::loudness::LRA_RELATIVE_GATE_LU,
-    )
+    crate::loudness::song_loudness(k_power, -crate::loudness::LRA_RELATIVE_GATE_LU)
+}
+
+/// The sound of each coarse frame as 1 or 0, for the readers of "is there sound here".
+fn voiced01(loudness: &SongLoudness) -> Vec<f64> {
+    loudness
+        .voiced
+        .iter()
+        .map(|&v| f64::from(u8::from(v)))
+        .collect()
 }
 
 /// The beats (frame numbers) of the song: found by DP from the onset strength steered by kick
@@ -760,7 +766,8 @@ fn back_impl(
     chart.streams.mid.events = s.mid;
     chart.streams.high.events = s.high;
     chart.streams.harmonic.events = s.harmonic;
-    chart.streams.phrase.events = phrase_starts(&stack, &r.ctimes, &r.loud01, params);
+    let voiced = voiced01(&r.loudness);
+    chart.streams.phrase.events = phrase_starts(&stack, &r.ctimes, &voiced, params);
     chart.lead = lead_stream(
         f,
         nf,
@@ -770,7 +777,7 @@ fn back_impl(
             &chart.streams.high.events,
             &chart.streams.harmonic.events,
         ],
-        &r.loud01,
+        &voiced,
         &r.ctimes,
         duration,
         params,
@@ -834,7 +841,10 @@ fn back_impl(
     .iter()
     .map(|&v| round_to(v, 2))
     .collect();
-    chart.loudness_p10 = round_to(r.loudness.p10, 3);
+    chart.loudness_p10 = round_to(
+        crate::loudness::p10_of_voiced(&r.loud01, &r.loudness.voiced),
+        3,
+    );
     chart.silent_spans = r
         .loudness
         .silent_spans

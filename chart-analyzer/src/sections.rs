@@ -342,8 +342,8 @@ fn nearest(down: &[usize], to: usize) -> usize {
 }
 
 /// The phrase starts: the novelty (kernel half-width 8) of the features averaged over quarter
-/// seconds, its peaks (6 units either side, from 0.3) where the sound is not silent, as
-/// `[t, strength]`.
+/// seconds, its peaks (6 units either side, from 0.3) where there is sound (`voiced` is 1 at a coarse
+/// frame over the Tech 3342 gate, 0 under it), as `[t, strength]`.
 pub fn phrase_starts(
     stack: &[Feature],
     ctimes: &[f64],

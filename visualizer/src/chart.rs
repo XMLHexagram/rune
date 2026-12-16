@@ -43,15 +43,6 @@ const SEEK_THRESHOLD: f64 = 0.3;
 /// Share of the gap to the reported song time closed per 1/60 s, the same per second at any frame
 /// rate (a time constant of about 0.158 s), which smooths the 100 ms steps of the reports.
 const CLOCK_PULL: f64 = 0.1;
-/// The range (dB) of the `loudness` curve of a chart of version 4 and under: `loud01` was the
-/// loudness in dB over the song's floor, in 40 dB (`Params::loud_range_db` then). A chart of
-/// version 5 has the gate and the top of Tech 3342 instead; the frozen scale is what such an old
-/// chart's `section_loudness_lu`, `loudness_p10` and silent spans are made from.
-const FROZEN_LOUD_RANGE_DB: f64 = 40.0;
-/// The `loudness` under which a chart of version 4 and under counted as silent (`Params::silence`
-/// then).
-const FROZEN_SILENCE: f64 = 0.05;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Section {
     start: f64,
@@ -149,8 +140,8 @@ pub struct Chart {
     /// for a chart with no curves.
     anticipation: Vec<f64>,
     /// For each section, how far its loudness is over the song's gate, in LU (version 5 of the
-    /// feed layout; a chart of an older one has the section's energy times the 40 dB of its
-    /// scale, see [`FROZEN_LOUD_RANGE_DB`]): what a lift is read from.
+    /// feed layout; a chart of an older one has 0 for each: nothing reads it yet, a cue lift that
+    /// reads it is deferred): what a lift is read from.
     section_loudness_lu: Vec<f64>,
     /// The loudness (on the scale of `curves.loudness`) from which the music counts as fully
     /// heard (version 5; of an older chart, the 10th percentile of its curve above 0).
@@ -661,9 +652,9 @@ pub struct ChartState {
     pub feel: f64,
     pub song_feel: f64,
     /// The sound is under the song's gate, as the S time weighting (one second) hears it: a song's
-    /// silent end or a gap of a second or more. The chart's
-    /// beats go on through it at the last tempo, but there is no beat there to follow, so
-    /// scenes are told of none (see [`crate::scene::inputs::music`]).
+    /// silent end or a gap of a second or more. The chart's beats go on through it at the last
+    /// tempo, but there is no beat there to follow, so scenes are told of none (see
+    /// [`crate::scene::inputs::music`]).
     pub silent: bool,
     /// The scene's motion speed is the beat's `bpm * 2^motion_octave`: 0 where they agree.
     pub motion_octave: i32,
@@ -783,9 +774,17 @@ impl Chart {
     /// The chart of an analysis, as the scenes look it up.
     pub fn from_analysis(chart: chart_analyzer::Chart) -> Self {
         // A chart of version 2 and under, or a bundle made before it, has no loudness of its
-        // sections, no percentile and no silent spans: they are made from what it has, on its
-        // frozen scale.
-        let legacy = chart.version < 3 || chart.section_loudness_lu.len() != chart.sections.len();
+        // sections, no percentile and no silent spans: they are made from what it has. A bundle
+        // with no sections cannot be told by the length of its section loudness, so a chart that
+        // has a curve and none of the three is one too (a measured song always has a percentile
+        // or a silent span).
+        let unmeasured = chart.section_loudness_lu.is_empty()
+            && chart.loudness_p10 == 0.0
+            && chart.silent_spans.is_empty()
+            && !chart.curves.loudness.is_empty();
+        let legacy = chart.version < 3
+            || chart.section_loudness_lu.len() != chart.sections.len()
+            || unmeasured;
         let streams = chart.streams;
         let streams = [
             streams.low,
@@ -1029,16 +1028,11 @@ impl Chart {
     }
 
     /// This chart of an older layout (version 4 and under) with what the version 5 layout adds,
-    /// made from what the chart has, on the frozen scale of its loudness curve: the 40 dB of
-    /// [`FROZEN_LOUD_RANGE_DB`] make a section's energy its loudness in LU, the percentile is that of
-    /// the curve over 0, and the silent spans are where the curve's power, S-weighted as the
-    /// analyzer weights the sound (a time constant of 1 s), is under [`FROZEN_SILENCE`].
+    /// made from what the chart has: no section loudness (0 LU, nothing reads it), the percentile
+    /// of its curve over the frames that are not 0 (the curve's own floor), and the silent spans
+    /// where the curve is 0.
     fn with_frozen_loudness(mut self) -> Self {
-        self.section_loudness_lu = self
-            .sections
-            .iter()
-            .map(|s| s.energy * FROZEN_LOUD_RANGE_DB)
-            .collect();
+        self.section_loudness_lu = vec![0.0; self.sections.len()];
         let mut heard: Vec<f64> = self
             .curves
             .loudness
@@ -1049,23 +1043,13 @@ impl Chart {
         heard.sort_by(f64::total_cmp);
         self.loudness_p10 = chart_analyzer::np::percentile(&heard, 10.0);
         let hop = self.curves.hop;
-        self.silent_spans = if hop > 0.0 && !self.curves.loudness.is_empty() {
-            let power: Vec<f64> = self
-                .curves
-                .loudness
-                .iter()
-                .map(|&v| 10f64.powf(v * FROZEN_LOUD_RANGE_DB / 10.0))
-                .collect();
+        self.silent_spans = if hop > 0.0 {
             let mut spans: Vec<[f64; 2]> = vec![];
             let mut start: Option<usize> = None;
-            for (i, m) in chart_analyzer::loudness::s_weighted_at(&power, hop)
-                .into_iter()
-                .enumerate()
-            {
-                let quiet = m.log10() * 10.0 / FROZEN_LOUD_RANGE_DB < FROZEN_SILENCE;
-                match (quiet, start) {
-                    (true, None) => start = Some(i),
-                    (false, Some(a)) => {
+            for (i, &v) in self.curves.loudness.iter().enumerate() {
+                match (v > 0.0, start) {
+                    (false, None) => start = Some(i),
+                    (true, Some(a)) => {
                         spans.push([a as f64 * hop, i as f64 * hop]);
                         start = None;
                     }
@@ -2289,7 +2273,7 @@ mod tests {
 
     use super::*;
     use crate::{Visualizer, VisualizerInputs};
-    use std::f64::consts::{LN_10, PI};
+    use std::f64::consts::PI;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
 
@@ -2563,7 +2547,7 @@ mod tests {
     #[test]
     fn the_version_4_layout_is_pinned_byte_by_byte() {
         // The frozen `ChartV4` writes the same bytes it reads, and `Chart` reads them with the
-        // loudness fields made from the chart's own curve and sections (the frozen scale).
+        // loudness fields made from the chart's own curve (no section loudness: 0 LU).
         let chart = announcing();
         let pinned = from_hex(V4_CHART);
         let v4: ChartV4 = decode_whole(&pinned[MAGIC.len() + 1..]).unwrap();
@@ -2573,7 +2557,7 @@ mod tests {
         assert!(again == pinned, "the layout of version 4 moved");
         let back = Chart::decode(&pinned).unwrap();
         assert!(back.encode().unwrap() == chart.encode().unwrap());
-        assert_eq!(back.section_loudness_lu, [12.0, 36.0]);
+        assert_eq!(back.section_loudness_lu, [0.0, 0.0]);
         assert_eq!(back.anticipation, [0.0, 0.25, 0.75]);
         assert_eq!(back.meter_segments, chart.meter_segments);
         for t in [0.0, 0.5, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
@@ -2589,7 +2573,7 @@ mod tests {
     /// and the loudness of the sections, the loudness percentile and the silent spans. A change to
     /// `Chart` or to anything it holds changes these bytes and needs a version bump with a frozen
     /// copy of this layout, as `ChartV4` is.
-    const V5_CHART: &str = "ff524348050c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f9a9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000f03f9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f00000000000016400202000000000000f03f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a400206000000000000f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a000000000000f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f00000000000021400400000000000000f03f9a9999999999e93f0000000000001040666666666666e63f02000000000000000000000000000020400000000000000000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f0100000000000000000100000000000000000100000000000000000200000000000010400000000000001840000000000000000000001440cdccccccccccec3f00000000000000f03f00000000000000000200000000000000000000000000001440040101000000000000e83f00000000000014400000000000003440070102000000000000e83f030000000000000000000000000000d03f000000000000e83f02000000000000284000000000000042409a9999999999e13f010000000000000000000000000000e03f";
+    const V5_CHART: &str = "ff524348050c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f9a9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000f03f9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f00000000000016400202000000000000f03f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a400206000000000000f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a000000000000f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f00000000000021400400000000000000f03f9a9999999999e93f0000000000001040666666666666e63f02000000000000000000000000000020400000000000000000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f0100000000000000000100000000000000000100000000000000000200000000000010400000000000001840000000000000000000001440cdccccccccccec3f00000000000000f03f00000000000000000200000000000000000000000000001440040101000000000000e83f00000000000014400000000000003440070102000000000000e83f030000000000000000000000000000d03f000000000000e83f02000000000000000000000000000000009a9999999999e13f010000000000000000000000000000e03f";
 
     #[test]
     fn the_version_5_layout_is_pinned_byte_by_byte() {
@@ -3479,6 +3463,47 @@ mod tests {
         assert_eq!((audible_of(0.0, 0.0), audible_of(0.01, 0.0)), (0.0, 1.0));
     }
 
+    /// The percentile is on the scale of the curve it is read against: a song whose loudness
+    /// never leaves a narrow band is heard in full from its own 10th percentile up, so the
+    /// loudness at the percentile is 1.0 and a frame under it is under 1.0, in a chart of the
+    /// version 5 layout and in one made from a chart of an older layout alike.
+    #[test]
+    fn the_audible_is_one_at_the_percentile_of_a_song_of_narrow_dynamics() {
+        let curve: Vec<f64> = (0..200).map(|i| 0.80 + 0.001 * i as f64).collect();
+        let mut heard = curve.clone();
+        heard.sort_by(f64::total_cmp);
+        let p10 = chart_analyzer::np::percentile(&heard, 10.0);
+        assert_eq!(audible_of(p10, p10), 1.0);
+        assert!(audible_of(p10 * 0.9, p10) < 1.0);
+        // V5: the analyzer's percentile of the same curve over its voiced frames.
+        let voiced = vec![true; curve.len()];
+        let v5 = chart_analyzer::loudness::p10_of_voiced(&curve, &voiced);
+        // V4: made from the curve over 0.
+        let mut c = chart();
+        c.curves.hop = 0.5;
+        c.curves.loudness = curve.clone();
+        let v4 = c.with_frozen_loudness().loudness_p10;
+        assert!((v4 - v5).abs() < 1e-12, "{v4} against {v5}");
+        assert_eq!(audible_of(v4, v4), 1.0);
+        assert!(audible_of(v4 * 0.9, v4) < 1.0);
+    }
+
+    /// A bundle with no section made before the loudness was measured is of the older layout,
+    /// though the lengths of its section loudness and its sections are the same (0).
+    #[test]
+    fn a_bundle_with_no_section_and_no_loudness_fields_is_made_from_its_curve() {
+        let mut a = chart_analyzer::Chart::empty(8.0);
+        a.sections.clear();
+        a.section_loudness_lu.clear();
+        a.loudness_p10 = 0.0;
+        a.silent_spans.clear();
+        a.curves.loudness = [vec![0.0; 4], vec![0.6; 4]].concat();
+        a.curves.hop = 1.0;
+        let c = Chart::from_analysis(a);
+        assert_eq!(c.silent_spans, vec![[0.0, 4.0]]);
+        assert!((c.loudness_p10 - 0.6).abs() < 1e-12);
+    }
+
     /// The chart's own silent spans decide what is silent, to the frame: no hold time of the
     /// player's (`SILENT_SPAN`, 1 s, of the row it replaces) comes in.
     #[test]
@@ -3493,24 +3518,21 @@ mod tests {
         );
     }
 
-    /// A chart of version 4 and under has the loudness of its own curve on the frozen scale:
-    /// `FROZEN_LOUD_RANGE_DB` (40 dB) is what `loud01` spans and `FROZEN_SILENCE` (0.05) what was
-    /// silent. A song of 5 s of sound and then 25 s of nothing has its silent span open when the
-    /// S-weighted power has fallen to the silence (4.34 dB/s from 32 dB down to 2 dB of 40: 7 s
-    /// after the cut), and the span runs to the end.
+    /// A chart of version 4 and under is silent where its own curve is 0 (its floor), and only there:
+    /// the floor of the curve is the one silence (the visualizer's own SILENT_LOUDNESS is the
+    /// analyzer's `Params::silence` of those charts no more, both are gone).
     #[test]
-    fn a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence()
-     {
+    fn the_silent_floor_is_the_analyzers_silence() {
         let mut c = chart();
         c.curves.hop = 1.0;
-        c.curves.loudness = [vec![0.8; 5], vec![0.0; 25]].concat();
+        c.curves.loudness = [vec![0.8; 5], vec![0.0; 25], vec![0.3; 5]].concat();
         let c = c.with_frozen_loudness();
-        assert_eq!(c.silent_spans.len(), 1, "{:?}", c.silent_spans);
-        let [start, end] = c.silent_spans[0];
-        // 10 log10(10^(0.8 * 40 / 10)) = 32 dB, down to FROZEN_SILENCE * FROZEN_LOUD_RANGE_DB = 2 dB.
-        let want = 5.0 + (0.8 - FROZEN_SILENCE) * FROZEN_LOUD_RANGE_DB / (10.0 / LN_10);
-        assert!((start - want).abs() < 1.5, "{start} against {want}");
-        assert_eq!(end, 30.0);
+        assert_eq!(
+            c.silent_spans,
+            vec![[5.0, 30.0]],
+            "SILENT_LOUDNESS and Params::silence are gone: the curve's 0 is the silence"
+        );
+        assert_eq!(c.section_loudness_lu, vec![0.0; c.sections.len()]);
     }
 
     #[test]
@@ -3520,11 +3542,7 @@ mod tests {
         assert!(chart().at(0.0).silent);
         assert!(!chart().at(0.5).silent);
         assert!(!chart().at(1.0).silent);
-        // Its sections' loudness is their energy on the frozen 40 dB scale.
         let c = chart();
-        for (lu, s) in c.section_loudness_lu.iter().zip(&c.sections) {
-            assert_eq!(*lu, s.energy * FROZEN_LOUD_RANGE_DB);
-        }
         // Its percentile is that of the curve over 0.
         assert!((c.loudness_p10 - 0.55).abs() < 1e-9, "{}", c.loudness_p10);
     }

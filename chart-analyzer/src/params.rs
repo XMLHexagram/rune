@@ -335,7 +335,7 @@ impl Default for Params {
             drum_merge: 0.03,
 
             multiples: vec![(0.5, 0.5), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0)],
-            min_bpm: 49.793,
+            min_bpm: 50.0,
             max_bpm: 220.0,
             prior_bpm: 140.0,
             tempo_win: DEFAULT_WINDOW,
@@ -661,6 +661,13 @@ impl Params {
             "max_bpm",
             "must be at most one beat per frame",
         )?;
+        // The meter looks at a bar of at least `MIN_LAG_BEATS` beats and `MIN_LAG_S` seconds: a
+        // tempo for which that many beats are shorter is not one it can read a bar from.
+        ensure(
+            p.max_bpm <= 60.0 * crate::meter::MIN_LAG_BEATS / crate::meter::MIN_LAG_S,
+            "max_bpm",
+            "must be at most the tempo whose least bar is the meter's least lag",
+        )?;
         positive(p.prior_bpm, "prior_bpm")?;
         ensure(
             p.tempo_win.is_finite() && p.tempo_win * FPS >= 1.0,
@@ -871,13 +878,14 @@ mod tests {
 
     #[test]
     fn what_a_sweep_could_get_wrong_is_refused() {
-        let bad: [Mistake; 21] = [
+        let bad: [Mistake; 22] = [
             ("median_size", |p| p.median_size = 16),
             ("median_size", |p| p.median_size = 0),
             ("median_bins", |p| p.median_bins = 16),
             ("median_bins", |p| p.median_bins = 0),
             ("min_bpm", |p| p.min_bpm = p.max_bpm),
             ("max_bpm", |p| p.max_bpm = 7000.0),
+            ("max_bpm", |p| p.max_bpm = 270.0),
             ("chroma_range", |p| p.chroma_range = (5000.0, 80.0)),
             ("feel_band", |p| p.feel_band = (0.0, 12.0)),
             ("raw_mid", |p| p.raw_mid.lag = 0),

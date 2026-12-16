@@ -36,8 +36,8 @@ pub const LEAD_NAMES: [&str; 4] = ["low", "mid", "high", "harmonic"];
 
 /// `lead_stream(...)`: the stream that leads, per `lead_step` seconds, as contiguous spans with
 /// the short ones (under `min_lead`) and the repeated ones merged. `events` are the four
-/// streams' events as the chart has them, `nf` the fine frames, `loud01` the loudness of the
-/// coarse frames at `ctimes`.
+/// streams' events as the chart has them, `nf` the fine frames, `loud01` 1 where the coarse frames at
+/// `ctimes` have sound (over the Tech 3342 gate) and 0 where they have none.
 pub fn lead_stream(
     f: &Front,
     nf: usize,

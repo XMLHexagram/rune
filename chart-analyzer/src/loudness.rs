@@ -246,36 +246,30 @@ pub fn momentary(k_power: &[f64]) -> Vec<f64> {
     windowed(k_power, half_of(MOMENTARY_S))
 }
 
-/// What the song's loudness says about the song itself: its gate, the curve `loud01` that the
-/// analysis reads and the writes the chart carries (version 5 of the wire).
+/// What the song's loudness says about the song itself: its gate, which frames are above it, and
+/// the silent spans (the chart's version 5 of the wire carries the spans).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongLoudness {
     /// The lowest loudness (LUFS) that counts as sound: the Tech 3342 relative gate of the gated
     /// short-term loudness, and at least the absolute gate ([`FLOOR_LUFS`]).
     pub gate: f64,
-    /// The momentary loudness against the gate and the top percentile of the short-term loudness
-    /// above it, 0 to 1: 0 at and under the gate. 0 throughout where no frame is above the
-    /// absolute gate.
-    pub loud01: Vec<f64>,
-    /// The 10th percentile of the gated short-term loudness on the scale of `loud01`, 0 to 1:
-    /// what `audible` reads as fully heard. 0 where nothing is above the gate.
-    pub p10: f64,
+    /// Whether the momentary loudness of each frame is at or over the gate (and over the absolute
+    /// gate): what is sound. All false where no frame is above the absolute gate.
+    pub voiced: Vec<bool>,
     /// The spans of time, `[start, end)` in seconds, where the S-weighted power is at or under the gate.
     pub silent_spans: Vec<[f64; 2]>,
 }
 
-/// The song's loudness from the K-weighted mean squares of its coarse frames: `top_percentile` is
-/// the percentile of the gated short-term loudness that is 1 (Tech 3342 reads the 95th) and
-/// `range_db` how far under the gated mean the gate lies (20 LU).
-pub fn song_loudness(k_power: &[f64], top_percentile: f64, range_db: f64) -> SongLoudness {
+/// The song's loudness from the K-weighted mean squares of its coarse frames: `range_db` is how far
+/// under the gated mean the gate lies (20 LU, Tech 3342).
+pub fn song_loudness(k_power: &[f64], range_db: f64) -> SongLoudness {
     let n = k_power.len();
     let momentary = momentary(k_power);
     let st = short_term(k_power);
-    let Some((relative, kept)) = crate::operators::ebu_gated(&st, range_db) else {
+    let Some((relative, _)) = crate::operators::ebu_gated(&st, range_db) else {
         return SongLoudness {
             gate: FLOOR_LUFS,
-            loud01: vec![0.0; n],
-            p10: 0.0,
+            voiced: vec![false; n],
             silent_spans: if n == 0 {
                 vec![]
             } else {
@@ -284,18 +278,29 @@ pub fn song_loudness(k_power: &[f64], top_percentile: f64, range_db: f64) -> Son
         };
     };
     let gate = relative.max(FLOOR_LUFS);
-    let top = crate::np::percentile(&kept, top_percentile);
-    let range = (top - gate).max(crate::front::EPS);
-    let unit = |l: f64| ((l - gate) / range).clamp(0.0, 1.0);
-    let loud01: Vec<f64> = momentary
-        .iter()
-        .map(|&l| if l > FLOOR_LUFS { unit(l) } else { 0.0 })
-        .collect();
     SongLoudness {
         gate,
-        loud01,
-        p10: unit(crate::np::percentile(&kept, LRA_LOW_PERCENTILE)),
+        voiced: momentary
+            .iter()
+            .map(|&l| l > FLOOR_LUFS && l >= gate)
+            .collect(),
         silent_spans: silent_spans(k_power, gate),
+    }
+}
+
+/// The 10th percentile (Tech 3342's low percentile) of `curve` over the frames that are `voiced`;
+/// 0 where none is. The chart's `loudness_p10`: on the scale of the curve the chart carries, so that
+/// `audible` divides a loudness of that curve by it.
+pub fn p10_of_voiced(curve: &[f64], voiced: &[bool]) -> f64 {
+    let kept: Vec<f64> = curve
+        .iter()
+        .zip(voiced)
+        .filter_map(|(&v, &on)| on.then_some(v))
+        .collect();
+    if kept.is_empty() {
+        0.0
+    } else {
+        crate::np::percentile(&kept, LRA_LOW_PERCENTILE)
     }
 }
 
@@ -360,7 +365,7 @@ pub fn section_loudness_lu(
         .iter()
         .map(|&[start, end]| {
             let (mut sum, mut count) = (0.0, 0usize);
-            for c in 0..k_power.len().min(ctimes.len()) {
+            for c in 0..k_power.len().min(ctimes.len()).min(momentary.len()) {
                 if ctimes[c] >= start && ctimes[c] < end && momentary[c] > FLOOR_LUFS {
                     sum += k_power[c];
                     count += 1;
@@ -421,6 +426,38 @@ mod tests {
         // Skip the first second: the filters settle.
         let from = SR / CHOP;
         p[from..].iter().sum::<f64>() / (p.len() - from) as f64
+    }
+
+    /// `add_squares` is `process` one sample at a time, to rounding: the same sum of squares over
+    /// a signal that is not a tone, cut into blocks of any size, and the same state after it.
+    #[test]
+    fn add_squares_is_process_one_sample_at_a_time_to_rounding() {
+        // A chirp and a burst of noise from a fixed generator: all the bands, a changing level.
+        let mut seed = 0x9e37_79b9_u32;
+        let x: Vec<f32> = (0..SR * 2)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (f64::from(seed >> 8) / f64::from(1u32 << 24) - 0.5) * 0.2;
+                let chirp = 0.4 * (TAU * (50.0 + 0.002 * i as f64) * i as f64 / SR as f64).sin();
+                (noise + chirp) as f32
+            })
+            .collect();
+        let mut one = KWeighting::new(SR as f64);
+        let want: f64 = x.iter().map(|&v| one.process(f64::from(v)).powi(2)).sum();
+        for block in [1, 7, 441, x.len()] {
+            let mut many = KWeighting::new(SR as f64);
+            let got = x.chunks(block).fold(0.0, |acc, c| many.add_squares(c, acc));
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "block {block}: {got} against {want}"
+            );
+            // The state carries on: the next sample is the same in both.
+            let next = (one.clone().process(0.3), many.process(0.3));
+            assert!(
+                (next.0 - next.1).abs() <= 1e-9 * next.0.abs().max(1e-3),
+                "{next:?}"
+            );
+        }
     }
 
     #[test]
@@ -509,33 +546,41 @@ mod tests {
 
     #[test]
     fn a_steady_song_reads_one_throughout_and_a_quiet_stretch_under_the_gate_reads_zero() {
-        let steady = song_loudness(&frames(&[(30.0, ms(-23.0))]), 95.0, 20.0);
-        assert!(steady.loud01.iter().all(|&v| (v - 1.0).abs() < 1e-9));
+        let steady = song_loudness(&frames(&[(30.0, ms(-23.0))]), 20.0);
+        assert!(steady.voiced.iter().all(|&v| v));
         assert!(steady.silent_spans.is_empty());
         // 20 s at -23 LUFS then 20 s at -60 LUFS: the quiet stretch is over 20 LU under the power
-        // mean of the two (-26), so it reads 0; the loud one reads 1 away from the join.
-        let two = song_loudness(&frames(&[(20.0, ms(-23.0)), (20.0, ms(-60.0))]), 95.0, 20.0);
-        let n = two.loud01.len();
-        assert!(two.loud01[40..n / 2 - 40].iter().all(|&v| v > 0.99));
-        assert!(two.loud01[n / 2 + 40..].iter().all(|&v| v == 0.0));
+        // mean of the two (-26), so it is not sound; the loud one is, away from the join.
+        let two = song_loudness(&frames(&[(20.0, ms(-23.0)), (20.0, ms(-60.0))]), 20.0);
+        let n = two.voiced.len();
+        assert!(two.voiced[40..n / 2 - 40].iter().all(|&v| v));
+        assert!(two.voiced[n / 2 + 40..].iter().all(|&v| !v));
         assert!(two.gate > -50.0 && two.gate < -40.0, "{}", two.gate);
-        // A quiet stretch inside the gate keeps a value between.
-        let three = song_loudness(&frames(&[(20.0, ms(-23.0)), (20.0, ms(-33.0))]), 95.0, 20.0);
-        let mid = three.loud01[three.loud01.len() - 60];
-        assert!(mid > 0.2 && mid < 0.8, "{mid}");
+        // A quiet stretch inside the gate is still sound.
+        let three = song_loudness(&frames(&[(20.0, ms(-23.0)), (20.0, ms(-33.0))]), 20.0);
+        assert!(three.voiced[three.voiced.len() - 60]);
     }
 
     #[test]
     fn no_frame_above_the_absolute_gate_reads_zero_and_is_one_silent_span() {
-        let silent = song_loudness(&frames(&[(10.0, 0.0)]), 95.0, 20.0);
-        assert!(silent.loud01.iter().all(|&v| v == 0.0));
-        assert_eq!((silent.gate, silent.p10), (FLOOR_LUFS, 0.0));
+        let silent = song_loudness(&frames(&[(10.0, 0.0)]), 20.0);
+        assert!(silent.voiced.iter().all(|&v| !v));
+        assert_eq!(silent.gate, FLOOR_LUFS);
         assert_eq!(
             silent.silent_spans,
-            vec![[0.0, silent.loud01.len() as f64 / CFPS]]
+            vec![[0.0, silent.voiced.len() as f64 / CFPS]]
         );
-        let empty = song_loudness(&[], 95.0, 20.0);
-        assert!(empty.loud01.is_empty() && empty.silent_spans.is_empty());
+        let empty = song_loudness(&[], 20.0);
+        assert!(empty.voiced.is_empty() && empty.silent_spans.is_empty());
+    }
+
+    #[test]
+    fn the_tenth_percentile_is_taken_over_the_voiced_frames_of_the_curve() {
+        let curve = [0.0, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 0.0];
+        let voiced = [false, false, true, true, true, true, true, false];
+        // Percentile 10 of 0.2..1.0 (5 values, linear): 0.2 + 0.4 * 0.2.
+        assert!((p10_of_voiced(&curve, &voiced) - 0.28).abs() < 1e-12);
+        assert_eq!(p10_of_voiced(&curve, &[false; 8]), 0.0);
     }
 
     #[test]
@@ -571,7 +616,7 @@ mod tests {
         // frames above -70 LUFS (here -23), so -43 LUFS, and the span opens as the weighting has
         // fallen 20 dB, 20 / 4.34 = 4.6 s after the sound stops; it runs to the end.
         let k = frames(&[(30.0, ms(-23.0)), (20.0, 0.0)]);
-        let loudness = song_loudness(&k, 95.0, 20.0);
+        let loudness = song_loudness(&k, 20.0);
         let [start, end] = loudness.silent_spans[0];
         assert_eq!(loudness.silent_spans.len(), 1);
         assert!((start - 30.0 - 4.6).abs() < 0.3, "{start}");
@@ -583,7 +628,7 @@ mod tests {
     #[test]
     fn a_sections_loudness_is_its_gated_power_over_the_song_gate() {
         let k = frames(&[(20.0, ms(-23.0)), (20.0, ms(-33.0)), (10.0, 0.0)]);
-        let loudness = song_loudness(&k, 95.0, 20.0);
+        let loudness = song_loudness(&k, 20.0);
         let ctimes: Vec<f64> = (0..k.len()).map(|i| i as f64 / CFPS).collect();
         let m = momentary(&k);
         let lu = section_loudness_lu(

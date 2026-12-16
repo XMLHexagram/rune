@@ -1198,10 +1198,8 @@ const WAVE_A: [WaveA; 2] = [
         kind: WaveKind::Dedup,
         dest: Dest::Delete,
         value: "",
-        // Wave C C1c deleted `Params::silence`: the number it was, 0.05, is now `FROZEN_SILENCE`,
-        // the silence of a chart of version 4 and under, and the dedup folds into that row.
-        parent: "FROZEN_SILENCE",
-        evidence: "test:a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence",
+        parent: "Params::silence",
+        evidence: "test:the_silent_floor_is_the_analyzers_silence",
         commit: "60f0c667d",
     },
     WaveA {
@@ -1219,7 +1217,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 25] = [
+const WAVE_C: [WaveC; 23] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1405,37 +1403,13 @@ const WAVE_C: [WaveC; 25] = [
     WaveC {
         // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
         id: "ENERGY_SHORT_SECONDS",
-        kind: WaveCKind::NewEvidence,
-        dest: Dest::Class(
-            "C (derivation: the S time weighting is an exponential average of time constant 1 s (IEC 61672-1); the clause is not read)",
-        ),
-        value: "1.0",
+        kind: WaveCKind::Mirror {
+            target: "chart_analyzer::loudness::S_WEIGHTING_S",
+        },
+        dest: Dest::Class("C (mirror: chart_analyzer::loudness::S_WEIGHTING_S)"),
+        value: "chart_analyzer::loudness::S_WEIGHTING_S",
         parent: "",
-        evidence: "test:the_short_energy_is_the_s_weighting_with_the_exact_discrete_step;anchor:P5-PARAMS.md#wc-c1c",
-        commit: "c0ae77750",
-    },
-    WaveC {
-        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
-        id: "FROZEN_LOUD_RANGE_DB",
-        kind: WaveCKind::NewRow,
-        dest: Dest::Class(
-            "C (derivation: the dB range `loud01` of a chart of version 4 and under spans, the `Params::loud_range_db` that made it)",
-        ),
-        value: "40.0",
-        parent: "",
-        evidence: "test:a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence;anchor:P5-PARAMS.md#wc-c1c",
-        commit: "c0ae77750",
-    },
-    WaveC {
-        // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
-        id: "FROZEN_SILENCE",
-        kind: WaveCKind::NewRow,
-        dest: Dest::Class(
-            "C (derivation: the `Params::silence` that a chart of version 4 and under was made with, its own 0.05 of the loudness curve)",
-        ),
-        value: "0.05",
-        parent: "",
-        evidence: "test:a_chart_of_an_older_layout_is_silent_where_its_curve_s_weighted_falls_under_the_frozen_silence;anchor:P5-PARAMS.md#wc-c1c",
+        evidence: "test:the_live_constants_mirror_the_analyzer_s;test:the_short_energy_is_the_s_weighting_with_the_exact_discrete_step;anchor:P5-PARAMS.md#wc-c1c",
         commit: "c0ae77750",
     },
     WaveC {

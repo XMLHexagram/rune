@@ -1366,7 +1366,7 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 14] = [
+const WAVE_C: [WaveC; 13] = [
     // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
     // a commit cannot name itself.
     WaveC {
@@ -1409,38 +1409,38 @@ const WAVE_C: [WaveC; 14] = [
         evidence: "test:the_minimum_average_window_is_a_centred_mean_and_pick_never_meets_it;anchor:P5-PARAMS.md#wc-c1a",
         commit: "b35c79c93",
     },
-    // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`): what is sound is `loud01 > 0`.
+    // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`): what is sound is what the K-weighted gate says (`voiced`).
     WaveC {
         id: "Params::phrase_min_loudness",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "a_phrase_starts_only_over_the_floor_of_the_loudness_curve",
+            mechanism_test: "a_phrase_starts_only_where_the_song_has_sound",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:a_phrase_starts_only_over_the_floor_of_the_loudness_curve;anchor:P5-PARAMS.md#wc-c1c",
+        evidence: "test:a_phrase_starts_only_where_the_song_has_sound;anchor:P5-PARAMS.md#wc-c1c",
         commit: "c0ae77750",
     },
     WaveC {
         id: "Params::silence",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "nothing_leads_where_the_loudness_curve_is_at_its_floor",
+            mechanism_test: "nothing_leads_where_the_song_has_no_sound",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:nothing_leads_where_the_loudness_curve_is_at_its_floor;anchor:P5-PARAMS.md#wc-c1c",
+        evidence: "test:nothing_leads_where_the_song_has_no_sound;anchor:P5-PARAMS.md#wc-c1c",
         commit: "c0ae77750",
     },
     WaveC {
         id: "Params::lead_sound",
         kind: WaveCKind::StructuralDelete {
-            mechanism_test: "nothing_leads_where_the_loudness_curve_is_at_its_floor",
+            mechanism_test: "nothing_leads_where_the_song_has_no_sound",
         },
         dest: Dest::Delete,
         value: "",
         parent: "",
-        evidence: "test:nothing_leads_where_the_loudness_curve_is_at_its_floor;anchor:P5-PARAMS.md#wc-c1c",
+        evidence: "test:nothing_leads_where_the_song_has_no_sound;anchor:P5-PARAMS.md#wc-c1c",
         commit: "c0ae77750",
     },
     WaveC {
@@ -1485,15 +1485,6 @@ const WAVE_C: [WaveC; 14] = [
     },
     // C1d (annotation-only normalisation, `P5-PARAMS.md#wc-c1d`).
     WaveC {
-        id: "Params::min_bpm",
-        kind: WaveCKind::NewEvidence,
-        dest: Dest::Class("D (normalisation)"),
-        value: "49.793",
-        parent: "",
-        evidence: "test:the_annotation_normalised_rows_are_the_committed_estimates;anchor:P5-PARAMS.md#wc-c1d;aux:AUX_ANNOT_SHA256",
-        commit: "43120a3da",
-    },
-    WaveC {
         id: "Params::seconds_per_section",
         kind: WaveCKind::NewEvidence,
         dest: Dest::Class("D (normalisation)"),
@@ -1520,7 +1511,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 59;
+const NONE_CEILING_CA: usize = 60;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

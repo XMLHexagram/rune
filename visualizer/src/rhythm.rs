@@ -74,8 +74,9 @@ const PEAK_DECAY_SECONDS: f64 = 5.0;
 /// The least peak, in units of the band's average flux: steady music does not make every
 /// small change a full hit.
 const MIN_PEAK: f32 = 3.0;
-/// Time constants of the loudness averages, in seconds.
-const ENERGY_SHORT_SECONDS: f64 = 1.0;
+/// Time constants of the loudness averages, in seconds: the short one is the S time weighting of
+/// the chart's gate, one number in both crates.
+const ENERGY_SHORT_SECONDS: f64 = chart_analyzer::loudness::S_WEIGHTING_S;
 const ENERGY_LONG_SECONDS: f64 = 20.0;
 /// The momentary blocks overlap by this share (BS.1770-5): one starts every
 /// `(1 - BLOCK_OVERLAP) * MOMENTARY_S` seconds, 100 ms.
@@ -138,7 +139,6 @@ impl LiveLoudness {
         }
     }
 
-    /// One mono sample.
     /// Samples of the hop being filled.
     fn push(&mut self, x: &[f32]) {
         self.hop_sum = self.filter.add_squares(x, self.hop_sum);
@@ -731,8 +731,8 @@ mod tests {
     /// `energy` is 0 while the long power average is under it and `sqrt(short / long)` (at most
     /// 4) once it is over, so the series steps from exactly 0 to a positive value at the hop
     /// where the average crosses it: by about 0.2 in a 6 s fade-in and about 0.1 in a song that
-    /// starts at once (the energy of a steady song is about 1). The threshold changes the live output on normal audio, so it is not
-    /// a guard: the row is `none (no truth: silence)`.
+    /// starts at once (the energy of a steady song is about 1). The threshold changes the live
+    /// output on normal audio, so it is not a guard: the row is `none (no truth: silence)`.
     #[test]
     fn silent_power_decides_the_energy_at_a_fade_in() {
         let run = |fade: f64| {
@@ -782,6 +782,10 @@ mod tests {
         assert_eq!(HOPS_PER_SECOND, chart_analyzer::front::FPS);
         assert_eq!(FLUX_LAG, p.raw_low.lag);
         assert_eq!(COMPRESSION, p.compression);
+        assert_eq!(
+            ENERGY_SHORT_SECONDS,
+            chart_analyzer::loudness::S_WEIGHTING_S
+        );
     }
 
     /// The hops come at `HOPS_PER_SECOND`, whole samples apart: at 48 kHz a hop is 478.9 samples, so

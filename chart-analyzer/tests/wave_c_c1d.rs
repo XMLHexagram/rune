@@ -14,7 +14,6 @@ fn the_annotation_normalised_rows_are_the_committed_estimates() {
     assert_eq!(stats["split"], "aux-dev");
     let p = Params::default();
     for (name, value) in [
-        ("min_bpm", p.min_bpm),
         ("half_second", p.half_second),
         ("seconds_per_section", p.seconds_per_section),
     ] {
@@ -46,5 +45,32 @@ fn a_row_whose_estimate_failed_the_dev_gates_keeps_its_value() {
     assert_eq!(
         (p.max_bpm, p.tempo_change, p.anchor_width, p.beat_tightness),
         (220.0, 30.0, 0.75, 100.0)
+    );
+}
+
+/// The pre-registered stability (`P5-PARAMS.md#wc-c1d`): a grouped 5-fold cross-validation of aux-dev,
+/// a held-in estimate (the other four folds) within 10 % of the value on the whole of aux-dev. A
+/// row is applied only if it holds; `min_bpm` (a coverage extreme set by one group) does not, and
+/// keeps its value.
+#[test]
+fn an_applied_row_is_stable_under_the_grouped_cross_validation_and_min_bpm_is_not() {
+    let stats: Value = serde_json::from_str(STATS).unwrap();
+    let cv = &stats["cv"];
+    assert_eq!(cv["folds"], 5);
+    let tolerance = cv["tolerance"].as_f64().unwrap();
+    assert_eq!(tolerance, 0.10);
+    let drift = |name: &str| cv["values"][name]["max_rel_drift"].as_f64().unwrap();
+    for name in ["half_second", "seconds_per_section"] {
+        assert!(drift(name) <= tolerance, "{name}: drift {}", drift(name));
+    }
+    assert!(
+        drift("min_bpm") > tolerance,
+        "min_bpm drift {}",
+        drift("min_bpm")
+    );
+    assert_eq!(
+        Params::default().min_bpm,
+        50.0,
+        "min_bpm is unstable and stays none"
     );
 }
