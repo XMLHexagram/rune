@@ -56,7 +56,14 @@ if [ "$STAGE" = c0 ]; then
   run src-pathspec-sees-a-known-change test -n "$($GIT diff "${WC_SRC_PROBE:-1edd92fd865d77af83f265512d82abc0fc04c85d}".."$R_BASE" --stat -- "$SRC")"
   run src-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- "$SRC")"
 fi
-run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
+# C1c-0 made `compat_v1::onset_strength` `pub(crate)` (c0ae77750, the one line of its signature, pre-registered).
+if [ "$STAGE" = c0 ]; then
+  run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
+else
+  $GIT diff "$R_BASE"..HEAD -U0 -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/ | /usr/bin/grep -E '^[-+][^-+]' > "$G/compat-v1.changed"
+  run compat-v1-only-the-visibility-of-onset-strength test "$(/bin/cat "$G/compat-v1.changed")" = "-fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
++pub(crate) fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {"
+fi
 run weights-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- semantic-tone/weights)"
 if [ "$STAGE" = c0 ]; then
   run params-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/params.rs)"
@@ -131,7 +138,8 @@ if [ "$STAGE" != c0 ]; then
     run strict-eval-$mode "$BIN/eval" compare "$BR/$mode/eval/tracks.jsonl" "$O/eval/tracks.jsonl" ${strict[@]+"${strict[@]}"} "${common[@]}" --base-charts "$BR/$mode/eval/charts" --new-charts "$O/eval/charts" --base-bundles "$BR/$mode/eval/bundles" --new-bundles "$O/eval/bundles" --out "$H/strict-eval-$mode.md"
     # The report of the plan (its own gate is a tempo gate for analyzer changes: C1b moves `tempo` by design).
     run plan-report-$mode sh -c "'$BIN/plan_eval' compare '$BR/$mode/plan' '$O/plan' --base-charts '$BR/$mode/eval/charts' --new-charts '$O/eval/charts' --split dev --md '$H/plan-$mode.md'; echo \"compare rc=\$?\"; true"
-    run plan-structure-$mode python3 -I -B "$T/plan_structure.py" "$H/plan-$mode.md"
+    lm=(); [ "$STAGE" = c1cde ] && lm=(--live-moves)
+    run plan-structure-$mode python3 -I -B "$T/plan_structure.py" ${lm[@]+"${lm[@]}"} "$H/plan-$mode.md"
   done
   # I-compat-bit: the 285-D of every dev track is the base's, byte for byte.
   run head-features nice -n 10 "$BIN/dump_semantic_tone" --mode features "${common[@]}" --out "$H/features.jsonl" --threads 4

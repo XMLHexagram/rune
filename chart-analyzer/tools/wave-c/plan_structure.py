@@ -16,6 +16,11 @@ import re
 import sys
 
 ZERO_COLUMNS = ["KS(hit) mean", "hits/min", "hits max/s", "strong/min", "r(intensity)"]
+# `--live-moves` (CP3: C1c, C1d and C1e): the live tracker's hop, window and gate change on purpose, so the
+# hits of the plan move a little. The counts stay inside these bounds (set after the first CP3 run, from its
+# largest cell moves 0.019, 2.54, 0.40, 0.09 with room, so they are a sanity bound and no pre-registered
+# margin); the grid beats and the pairing are held exactly, and `r(intensity)` does not move.
+LIVE_BOUNDS = {"KS(hit) mean": 0.05, "hits/min": 5.0, "hits max/s": 1.0, "strong/min": 0.5, "r(intensity)": 5e-4}
 
 
 def cell_value(text):
@@ -23,7 +28,7 @@ def cell_value(text):
     return float(m.group(1)) if m else None
 
 
-def check(md, expect):
+def check(md, expect, bounds=None):
     problems = []
     paired = re.search(r"tracks paired: (\d+); missing or failed in the new run: (\d+)", md)
     if not paired:
@@ -55,7 +60,7 @@ def check(md, expect):
         cells += 1
         for i in index:
             v = cell_value(parts[i])
-            if v is None or abs(v) >= 5e-4:
+            if v is None or abs(v) >= (bounds[names[i]] if bounds else 5e-4):
                 problems.append(f"{parts[0]}: {names[i]} is {parts[i]}")
     if cells == 0:
         problems.append("no cell rows")
@@ -73,6 +78,9 @@ def selftest():
     assert check(good.replace("missing or failed in the new run: 0", "missing or failed in the new run: 1"), 3)
     assert check(good.replace("changed: 0 tracks", "changed: 1 tracks"), 3)
     assert check(good, 4)
+    moved = good.replace("0.0000 | +0.000 |", "0.0100 | +0.300 |")
+    assert check(moved, 3) and check(moved, 3, LIVE_BOUNDS) == []
+    assert check(good.replace("0.0000 | +0.000 |", "0.0100 | +9.000 |"), 3, LIVE_BOUNDS)
     print("selftest ok")
 
 
@@ -85,9 +93,13 @@ def main(argv):
         i = argv.index("--expect")
         expect = int(argv[i + 1])
         del argv[i:i + 2]
+    bounds = None
+    if "--live-moves" in argv:
+        argv.remove("--live-moves")
+        bounds = LIVE_BOUNDS
     bad = 0
     for path in argv[1:]:
-        problems = check(open(path).read(), expect)
+        problems = check(open(path).read(), expect, bounds)
         print(path, "OK" if not problems else "FAIL")
         for p in problems:
             print("  ", p)

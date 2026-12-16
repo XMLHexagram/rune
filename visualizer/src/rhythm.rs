@@ -57,9 +57,8 @@ pub struct Rhythm {
 /// Onset strengths per second: the chart analyzer's frame rate (`chart_analyzer::front::FPS`), so that
 /// a lag, a time constant or a window counted in hops is the same length of time here and there.
 const HOPS_PER_SECOND: f64 = chart_analyzer::front::FPS;
-/// The window of the spectrum, in seconds: 2048 samples at 44.1 kHz, the 46.44 ms frame (`frame_len`
-/// gives the samples at any rate).
-const WINDOW_SECONDS: f64 = 2048.0 / 44_100.0;
+/// The window of the spectrum, in seconds (rounded up to a power of two in samples).
+const WINDOW_SECONDS: f64 = 0.02;
 /// SuperFlux compares with the spectrum this many hops before: the analyzer's `raw_low` lag.
 const FLUX_LAG: usize = 2;
 /// Band edges in Hz.
@@ -140,9 +139,9 @@ impl LiveLoudness {
     }
 
     /// One mono sample.
-    fn push(&mut self, x: f32) {
-        let k = self.filter.process(f64::from(x));
-        self.hop_sum += k * k;
+    /// Samples of the hop being filled.
+    fn push(&mut self, x: &[f32]) {
+        self.hop_sum = self.filter.add_squares(x, self.hop_sum);
     }
 
     /// A hop of `samples` samples is over: its mean square goes into the momentary block, and
@@ -210,15 +209,6 @@ impl LiveLoudness {
     }
 }
 
-/// The samples of the spectrum's window at `sample_rate`: the power of two nearest (in the log) to
-/// `WINDOW_SECONDS` of them. 2048 at 44.1 kHz (the exact frame) and at 48 kHz, where the exact 2229
-/// and the 2250 above it cost 2 to 5 times the p99 of a frame in `rhythm_bench` (`P5-PARAMS.md#wc-c1e`)
-/// and 4096 is twice the frame.
-pub fn frame_len(sample_rate: u32) -> usize {
-    let exact = f64::from(sample_rate.max(8_000)) * WINDOW_SECONDS;
-    1usize << (exact.log2().round() as u32)
-}
-
 pub struct BeatTracker {
     sample_rate: u32,
     /// Samples per hop, as a fraction (`sample_rate / HOPS_PER_SECOND`): the hops are cut where the
@@ -240,6 +230,8 @@ pub struct BeatTracker {
     ring_pos: usize,
     /// Samples since the last hop.
     pending: usize,
+    /// The mono samples of the run being pushed (kept to not allocate per push).
+    mono: Vec<f32>,
     frame: Vec<f32>,
     spectrum: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
@@ -270,7 +262,7 @@ impl BeatTracker {
         let hop_exact = f64::from(sample_rate) / HOPS_PER_SECOND;
         let edge_exact = hop_exact;
         let edge_samples = edge_exact.round() as usize;
-        let size = frame_len(sample_rate);
+        let size = ((f64::from(sample_rate) * WINDOW_SECONDS) as usize).next_power_of_two();
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(size);
         let window = (0..size)
             .map(|i| {
@@ -300,6 +292,7 @@ impl BeatTracker {
             ring: vec![0.0; size],
             ring_pos: 0,
             pending: 0,
+            mono: Vec::new(),
             spectra: vec![vec![0.0; nyquist_bin + 1]; FLUX_LAG + 1],
             spectra_pos: 0,
             window,
@@ -323,16 +316,27 @@ impl BeatTracker {
     /// Feed interleaved samples.
     pub fn push(&mut self, interleaved: &[f32], channels: usize) {
         let channels = channels.max(1);
-        for frame in interleaved.chunks_exact(channels) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            self.ring[self.ring_pos] = mono;
-            self.ring_pos = (self.ring_pos + 1) % self.ring.len();
-            self.pending += 1;
-            self.loud.push(mono);
+        let mut frames = interleaved.chunks_exact(channels);
+        let mut mono = std::mem::take(&mut self.mono);
+        loop {
+            // Up to the end of the hop: the filter takes the run in one call.
+            mono.clear();
+            for frame in frames.by_ref().take(self.hop - self.pending) {
+                let m = frame.iter().sum::<f32>() / channels as f32;
+                self.ring[self.ring_pos] = m;
+                self.ring_pos = (self.ring_pos + 1) % self.ring.len();
+                mono.push(m);
+            }
+            if mono.is_empty() {
+                break;
+            }
+            self.pending += mono.len();
+            self.loud.push(&mono);
             if self.pending == self.hop {
                 self.step();
             }
         }
+        self.mono = mono;
     }
 
     /// The rhythm at the last sample pushed: the onsets and the energy; `bpm`, `beat` and
@@ -521,7 +525,7 @@ mod tests {
     use super::tests_support::*;
     use super::{
         BIN_LU, BINS, BeatTracker, COMPRESSION, ENERGY_SHORT_SECONDS, FLUX_LAG, HOPS_PER_SECOND,
-        LiveLoudness, WINDOW_SECONDS, frame_len,
+        LiveLoudness,
     };
     use chart_analyzer::loudness::{FLOOR_LUFS, lufs};
     use std::f64::consts::TAU;
@@ -656,7 +660,7 @@ mod tests {
         for n in 0..1500usize {
             for i in 0..441 {
                 let t = (n * 441 + i) as f64 / 44_100.0;
-                live.push((0.1 * (TAU * 997.0 * t).sin()) as f32);
+                live.push(&[(0.1 * (TAU * 997.0 * t).sin()) as f32]);
             }
             live.hop(441);
         }
@@ -778,23 +782,6 @@ mod tests {
         assert_eq!(HOPS_PER_SECOND, chart_analyzer::front::FPS);
         assert_eq!(FLUX_LAG, p.raw_low.lag);
         assert_eq!(COMPRESSION, p.compression);
-    }
-
-    /// The window is a power of two and the nearest to `WINDOW_SECONDS`: exact at 44.1 kHz, 2048 at
-    /// 48 kHz (never the 4096 the old round-up gives for 46.44 ms), twice it at 96 kHz.
-    #[test]
-    fn the_window_is_the_power_of_two_nearest_the_frame_at_every_rate() {
-        assert_eq!(frame_len(44_100), 2048);
-        assert_eq!(frame_len(48_000), 2048);
-        assert_eq!(frame_len(96_000), 4096);
-        for rate in [
-            8_000, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000,
-        ] {
-            let n = frame_len(rate);
-            assert!(n.is_power_of_two(), "FFT_SIZE is gone: {rate} Hz gives {n}");
-            let ratio = n as f64 / (f64::from(rate) * WINDOW_SECONDS);
-            assert!((0.7..=1.42).contains(&ratio), "{rate} Hz: {ratio}");
-        }
     }
 
     /// The hops come at `HOPS_PER_SECOND`, whole samples apart: at 48 kHz a hop is 478.9 samples, so

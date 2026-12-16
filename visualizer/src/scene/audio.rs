@@ -7,7 +7,6 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 
 use super::inputs::Levels;
-use crate::rhythm::frame_len;
 use crate::sweep::{Knob, knob32};
 use realfft::num_complex as realfft_num_complex;
 
@@ -16,6 +15,7 @@ pub const SPECTRUM_WIDTH: usize = 256;
 /// Spectrum rows: the newest first, one per frame.
 pub const SPECTRUM_ROWS: usize = 128;
 pub const WAVEFORM_WIDTH: usize = 1024;
+const FFT_SIZE: usize = 2048;
 const LOW_HZ: f32 = 30.0;
 const HIGH_HZ: f32 = 16_000.0;
 /// The range of decibels shown, under the recent peak.
@@ -165,8 +165,6 @@ impl FeelMeter {
 
 pub struct Analyzer {
     sample_rate: f32,
-    /// The FFT's length: `rhythm::frame_len` of the rate (46.44 ms), 2048 at 44.1 kHz.
-    size: usize,
     /// The latest stereo frames, oldest first.
     recent: VecDeque<[f32; 2]>,
     fft: Arc<dyn RealToComplex<f32>>,
@@ -185,12 +183,13 @@ pub struct Analyzer {
 
 impl Analyzer {
     pub fn new(sample_rate: u32) -> Self {
-        let size = frame_len(sample_rate);
-        let (fft, window) = Self::plan(size);
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
+        let window = (0..FFT_SIZE)
+            .map(|i| 0.5 - 0.5 * (TAU * i as f32 / FFT_SIZE as f32).cos())
+            .collect();
         Self {
             sample_rate: sample_rate.max(1) as f32,
-            size,
-            recent: VecDeque::with_capacity(size),
+            recent: VecDeque::with_capacity(FFT_SIZE),
             input: fft.make_input_vec(),
             output: fft.make_output_vec(),
             fft,
@@ -205,22 +204,8 @@ impl Analyzer {
         }
     }
 
-    fn plan(size: usize) -> (Arc<dyn RealToComplex<f32>>, Vec<f32>) {
-        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(size);
-        let window = (0..size)
-            .map(|i| 0.5 - 0.5 * (TAU * i as f32 / size as f32).cos())
-            .collect();
-        (fft, window)
-    }
-
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate as u32
-    }
-
-    /// The length of the FFT, in samples.
-    #[cfg(test)]
-    pub fn fft_size(&self) -> usize {
-        self.size
     }
 
     /// The samples that arrive are at `sample_rate` from now on (the track changed its format):
@@ -235,15 +220,6 @@ impl Analyzer {
         }
         self.sample_rate = sample_rate;
         self.recent.clear();
-        let size = frame_len(sample_rate as u32);
-        if size != self.size {
-            self.size = size;
-            let (fft, window) = Self::plan(size);
-            self.input = fft.make_input_vec();
-            self.output = fft.make_output_vec();
-            self.fft = fft;
-            self.window = window;
-        }
     }
 
     /// A new song began (or the song went back): its perceived speed is measured afresh.
@@ -256,7 +232,7 @@ impl Analyzer {
         for frame in interleaved.chunks_exact(channels) {
             let left = frame[0];
             let right = if channels > 1 { frame[1] } else { left };
-            if self.recent.len() == self.size {
+            if self.recent.len() == FFT_SIZE {
                 self.recent.pop_front();
             }
             self.recent.push_back([left, right]);
@@ -285,7 +261,7 @@ impl Analyzer {
 
     /// One frame `dt` seconds after the last: a new spectrum row, the waveform and the levels.
     pub fn update(&mut self, dt: f32) -> Levels {
-        let pad = self.size - self.recent.len();
+        let pad = FFT_SIZE - self.recent.len();
         for (i, x) in self.input.iter_mut().enumerate() {
             let s = if i < pad {
                 0.0
@@ -297,12 +273,12 @@ impl Analyzer {
         }
         let _ = self.fft.process(&mut self.input, &mut self.output);
         // Power per bin, scaled so a full-scale sine is about 0 dB.
-        let norm = 4.0 / (self.size as f32 * self.size as f32 * 0.25);
+        let norm = 4.0 / (FFT_SIZE as f32 * FFT_SIZE as f32 * 0.25);
         let power: Vec<f32> = self.output.iter().map(|c| c.norm_sqr() * norm).collect();
-        let hz_per_bin = self.sample_rate / self.size as f32;
+        let hz_per_bin = self.sample_rate / FFT_SIZE as f32;
         let top = ((FEEL_TOP_HZ / hz_per_bin) as usize).min(self.output.len());
         // Magnitudes on the chart analyzer's scale: a full-scale sine is about 1.
-        let scale = 4.0 / self.size as f32;
+        let scale = 4.0 / FFT_SIZE as f32;
         self.feel
             .push(self.output[..top].iter().map(|c| c.norm() * scale), dt);
 
@@ -656,19 +632,12 @@ mod tests {
         );
     }
 
-    /// `FEEL_RATE` is the analyzer's frame rate (`C (mirror: chart_analyzer::front::FPS)`), and the
-    /// FFT is `frame_len` samples at every rate, rebuilt when the rate changes.
+    /// `FEEL_RATE` is the analyzer's frame rate (`C (mirror: chart_analyzer::front::FPS)`).
     #[test]
-    fn the_feel_rate_mirrors_the_analyzer_and_the_fft_follows_the_rate() {
+    fn the_feel_rate_mirrors_the_analyzer() {
         assert_eq!(
             f64::from(FEEL_RATE),
             chart_analyzer::front::FPS as f32 as f64
         );
-        let mut a = Analyzer::new(44_100);
-        assert_eq!(a.fft_size(), 2048);
-        a.set_sample_rate(48_000);
-        assert_eq!(a.fft_size(), frame_len(48_000));
-        a.push(&sine(80.0, 48_000.0, 5_000), 2);
-        let _ = a.update(1.0 / 60.0);
     }
 }

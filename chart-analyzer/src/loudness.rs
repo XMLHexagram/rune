@@ -103,6 +103,27 @@ impl KWeighting {
     pub fn process(&mut self, x: f64) -> f64 {
         self.high_pass.process(self.shelf.process(x))
     }
+
+    /// `acc` plus the squares of the K-weighted `x`, in order: the numbers of `process` one sample at a
+    /// time (to rounding: the sums of a state update are grouped so that the one that waits for the
+    /// output is last), with the state held in registers over the block (the live tracker's hot loop).
+    pub fn add_squares(&mut self, x: &[f32], mut acc: f64) -> f64 {
+        let (sb, sa, mut sz) = (self.shelf.b, self.shelf.a, self.shelf.z);
+        let (hb, ha, mut hz) = (self.high_pass.b, self.high_pass.a, self.high_pass.z);
+        for &v in x {
+            let v = f64::from(v);
+            let y = sb[0] * v + sz[0];
+            sz[0] = (sb[1] * v + sz[1]) - sa[0] * y;
+            sz[1] = sb[2] * v - sa[1] * y;
+            let k = hb[0] * y + hz[0];
+            hz[0] = (hb[1] * y + hz[1]) - ha[0] * k;
+            hz[1] = hb[2] * y - ha[1] * k;
+            acc += k * k;
+        }
+        self.shelf.z = sz;
+        self.high_pass.z = hz;
+        acc
+    }
 }
 
 /// The K-weighted mean square of each coarse frame, made as the samples come: frame `t` is the
