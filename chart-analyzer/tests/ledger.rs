@@ -1285,9 +1285,9 @@ const COMPAT_FILES: [&str; 5] = [
     "np.rs",
 ];
 
-/// The 19 front fields of `Params::default()` that are `C (policy-frozen: v1_frozen)`: they reach
+/// The 18 front fields of `Params::default()` that are `C (policy-frozen: v1_frozen)`: they reach
 /// the Semantic Tone model only through the literal `Params::v1_frozen()`.
-const POLICY_FROZEN: [&str; 19] = [
+const POLICY_FROZEN: [&str; 18] = [
     "median_size",
     "median_bins",
     "compression",
@@ -1299,7 +1299,6 @@ const POLICY_FROZEN: [&str; 19] = [
     "raw_low",
     "raw_mid",
     "raw_high",
-    "raw_harmonic",
     "band_low",
     "band_mid",
     "band_high",
@@ -1351,7 +1350,15 @@ const WAVE_A: [WaveA; 3] = [
 /// The moves of Wave B (TASK-4.39): a `C (policy-frozen: v1_frozen)` field that the pre-registered
 /// protocol of `P5-PARAMS.md#wave-b` gives a fitted default, so that it becomes `D (fit)`. Empty
 /// until Wave B B2 fills it; a Wave B move never reduces `none`.
-const WAVE_B: [WaveB; 0] = [];
+const WAVE_B: [WaveB; 1] = [WaveB {
+    id: "Params::raw_harmonic",
+    from: "C (policy-frozen: v1_frozen)",
+    dest: Dest::Class("D (fit)"),
+    value: "FluxBand { lo: 250.0, hi: 5000.0, lag: 1 }",
+    evidence: "anchor:P5-PARAMS.md#wave-b-raw_harmonic;test:wave_b_default_raw_harmonic_is_the_fit_and_v1_frozen_is_unchanged",
+    // The commit that makes the move: `Params::default().raw_harmonic.lag` goes from 4 to 1.
+    commit: "05b108e31",
+}];
 
 /// The P5 table with the Wave A and Wave B moves laid over it: what the code and `PARAMS.md` are
 /// held to.
@@ -1482,7 +1489,7 @@ fn inline_file_line_cells_hold_their_values() {
     }
 }
 
-/// The values of the 19 policy-frozen front fields are the ones `Params::v1_frozen()` writes out,
+/// The values of the 18 policy-frozen front fields are the ones `Params::v1_frozen()` writes out,
 /// bit for bit: `compat_v1` builds its front end with `v1_frozen()`, so a default that moved would
 /// no longer be the model's input but would stay under this class.
 trait SameBits {
@@ -1542,7 +1549,6 @@ fn policy_frozen_fields_equal_v1_frozen() {
         raw_low,
         raw_mid,
         raw_high,
-        raw_harmonic,
         band_low,
         band_mid,
         band_high,
@@ -1552,6 +1558,18 @@ fn policy_frozen_fields_equal_v1_frozen() {
         energy_high_start,
     );
     assert_eq!(checked, POLICY_FROZEN, "the checked fields are the list");
+}
+
+/// Wave B: `raw_harmonic.lag` is the fitted 1 in `Params::default()` (the chart path), and the
+/// literal `Params::v1_frozen()` keeps the 4 the Semantic Tone model was trained on.
+#[test]
+fn wave_b_default_raw_harmonic_is_the_fit_and_v1_frozen_is_unchanged() {
+    let (default, frozen) = (Params::default(), Params::v1_frozen());
+    assert_eq!(default.raw_harmonic.lag, 1, "the fitted default");
+    assert_eq!(frozen.raw_harmonic.lag, 4, "the v1_frozen literal");
+    // Only the lag moves: the band edges stay the same in both.
+    assert!(default.raw_harmonic.lo.same_bits(&frozen.raw_harmonic.lo));
+    assert!(default.raw_harmonic.hi.same_bits(&frozen.raw_harmonic.hi));
 }
 
 /// Whether `candidate` adds nothing to `frozen`: every `none` row is a frozen one, by name and by
