@@ -16,6 +16,15 @@ GUARD_RS = os.path.join(REPO, "chart-analyzer", "examples", "support", "guard.rs
 
 AUX_DEV = "aux-dev"
 AUX_HOLDOUT = "aux-holdout"
+# The annotation-only datasets of the aux corpus and their SPDX licences (design R4: L1 only). A
+# dataset that is not here is never read: its upstream licence is non-commercial, or not clear.
+ANNOT_L1 = {
+    "salami": "CC0-1.0",
+    "harmonix": "MIT",
+    "filosax": "CC0-1.0",
+    "groove_midi": "CC-BY-4.0",
+    "guitarset": "CC-BY-4.0",
+}
 HOLDOUT_SHARE = 0.3
 FOLDS = 5
 
@@ -117,6 +126,15 @@ def _vlq(b, i):
             return v, i
 
 
+def collapse_ticks(events):
+    """The events `(tick, ...)` sorted stably by tick, one per tick: of several at one tick the last
+    in the order given (the file's order) is kept."""
+    out = {}
+    for e in sorted(events, key=lambda e: e[0]):
+        out[e[0]] = e
+    return list(out.values())
+
+
 def parse_smf(data):
     """`{'division', 'tempo': [(tick, us_per_quarter)], 'timesig': [(tick, num, den)], 'notes':
     [(on_tick, off_tick, channel, pitch, velocity)], 'end': tick}`. Format 0 and 1; SMPTE division
@@ -176,8 +194,10 @@ def parse_smf(data):
                 notes.append((t0, tick, ch, a, v0))
         end = max(end, tick)
         i = stop
-    tempo.sort()
-    timesig.sort()
+    # In file order (a stable sort by tick only): two events at one tick are not ordered by their
+    # values, and the later one in the file is the one that holds (`collapse_ticks`).
+    tempo = collapse_ticks(tempo)
+    timesig = collapse_ticks(timesig)
     notes.sort()
     return {"division": division, "tempo": tempo, "timesig": timesig, "notes": notes, "end": end}
 
@@ -193,7 +213,7 @@ class Clock:
                 pts[0] = (0, us)
             else:
                 pts.append((t, us))
-        pts.sort()
+        pts.sort(key=lambda p: p[0])
         self.pts, self.secs = [], []
         s = 0.0
         for k, (t, us) in enumerate(pts):
@@ -259,14 +279,21 @@ for _p in (41, 43, 45, 47, 48, 50):
 for _p in (49, 51, 52, 53, 55, 57, 59):
     GM_DRUM_CLASS[_p] = "cymbal"
 DRUM_CLASSES = ("kick", "snare", "hat", "tom", "cymbal", "other")
+# The Roland TD-11 pitches that General MIDI has no drum for (Groove MIDI README, "Drum mapping"):
+# 22 and 26 are the hi-hat edge (closed and open), 58 is the third tom's rim. The other TD-11
+# pitches (36, 37, 38, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 55, 57, 59) are General
+# MIDI's. Only a Groove file is read with these (58 is the vibraslap in General MIDI).
+TD11_EXTRA = {22: "hat", 26: "hat", 58: "tom"}
 
 
-def drum_onsets(smf, notes=None):
-    """`{class: [seconds]}` of the percussion notes (any channel) of a parsed file."""
+def drum_onsets(smf, notes=None, extra=None):
+    """`{class: [seconds]}` of the percussion notes (any channel) of a parsed file; `extra` is a
+    dataset's own pitches on top of General MIDI's (`TD11_EXTRA`)."""
     clock = Clock(smf["tempo"], smf["division"])
+    table = {**GM_DRUM_CLASS, **(extra or {})}
     out = {c: [] for c in DRUM_CLASSES}
     for on, _off, _ch, pitch, _vel in smf["notes"] if notes is None else notes:
-        out[GM_DRUM_CLASS.get(pitch, "other")].append(round(clock(on), 4))
+        out[table.get(pitch, "other")].append(round(clock(on), 4))
     return {c: sorted(set(v)) for c, v in out.items()}
 
 
@@ -402,6 +429,15 @@ def selftest():
     assert tempo_bpm([(0.0, 1), (0.5, 2), (1.0, 3)]) == 120.0
     cut, _ = beat_grid(smf, end_tick=3360, until=1.1)
     assert [t for t, _ in cut] == [0.0, 0.5, 1.0]
+    # Two events at one tick: the later in the file holds, not the one with the smaller value.
+    dup = parse_smf(make_smf(480, [(0, "on", 36), (10, "off", 36)], tempo=[(0, 500000), (0, 437956)], timesig=[(0, 2, 2), (0, 4, 2)]))
+    assert dup["tempo"] == [(0, 437956)] and dup["timesig"] == [(0, 4, 4)], dup
+    assert Clock(dup["tempo"], 480)(480) == 437956 / 1e6
+    assert beat_grid(dup, end_tick=1920)[1] == [4]
+    # The TD-11 pitches are Groove's only.
+    td = parse_smf(make_smf(480, [(0, "on", 22), (10, "off", 22), (480, "on", 58), (490, "off", 58)]))
+    assert drum_onsets(td, extra=TD11_EXTRA)["hat"] == [0.0] and drum_onsets(td, extra=TD11_EXTRA)["tom"] == [0.5]
+    assert drum_onsets(td)["other"] == [0.0, 0.5]
     # The Slakh metadata reader.
     y = parse_yaml_map("UUID: abc\naudio_dir: stems\nstems:\n  S00:\n    inst_class: Piano\n    is_drum: false\n    program_num: 0\n  S01:\n    is_drum: true\n")
     assert y["stems"]["S01"]["is_drum"] is True and y["stems"]["S00"]["program_num"] == 0

@@ -33,8 +33,8 @@ LICENSES = {
         "name": "Slakh2100 (redux)",
         "url": "https://zenodo.org/records/4599666",
         "doi": "10.5281/zenodo.4599666",
-        "version": "slack2100-redux (flac)",
-        "license": "CC BY 4.0",
+        "version": "slakh2100-redux (flac)",
+        "license": "CC-BY-4.0",
         "license_text": "licenses/CC-BY-4.0.txt",
         "archive": "slakh2100_flac_redux.tar.gz",
         "archive_md5": "f4b71b6c45ac9b506f59788456b3f0c4",
@@ -45,7 +45,7 @@ LICENSES = {
         "url": "https://magenta.tensorflow.org/datasets/groove",
         "doi": "",
         "version": "groove-v1.0.0",
-        "license": "CC BY 4.0",
+        "license": "CC-BY-4.0",
         "license_text": "licenses/groove-LICENSE.txt",
         "archive": "groove-v1.0.0.zip",
         "note": "the 1090 performances that have audio (the MIDI rendered); E-GMD (96.4 GB, Zenodo 4300943, CC BY 4.0) is not downloaded: more than the 80 GB budget of C0.",
@@ -55,7 +55,7 @@ LICENSES = {
         "url": "https://zenodo.org/records/3371780",
         "doi": "10.5281/zenodo.3371780",
         "version": "1.1.0",
-        "license": "CC BY 4.0",
+        "license": "CC-BY-4.0",
         "license_text": "licenses/CC-BY-4.0.txt",
         "archive": "annotation.zip, audio_mono-pickup_mix.zip, audio_mono-mic.zip",
         "archive_md5": {
@@ -69,9 +69,33 @@ LICENSES = {
         "name": "SALAMI annotations",
         "url": "https://github.com/DDMAL/salami-data-public",
         "version": "git 8e4f95d18a3ab628c53011fa5a43e9d3be27965d",
-        "license": "CC0 1.0",
+        "license": "CC0-1.0",
         "license_text": "licenses/CC0-1.0.txt",
         "note": "annotations only (aux-annot.json).",
+    },
+    "harmonix": {
+        "name": "Harmonix Set annotations",
+        "url": "https://github.com/urinieto/harmonixset",
+        "version": "main (LICENSE text of the repository)",
+        "license": "MIT",
+        "license_text": "licenses/harmonixset-MIT.txt",
+        "note": "annotations only (aux-annot.json); read through the Beat This! compilation; no audio.",
+    },
+    "filosax": {
+        "name": "Filosax annotations",
+        "url": "https://github.com/dave-foster/filosax",
+        "version": "main (LICENSE text of the repository)",
+        "license": "CC0-1.0",
+        "license_text": "licenses/filosax-CC0-1.0.txt",
+        "note": "annotations only (aux-annot.json); read through the Beat This! compilation; no audio.",
+    },
+    "groove_midi": {
+        "name": "Groove MIDI Dataset annotations (the Beat This! beats of the recordings that are aux tracks)",
+        "url": "https://magenta.tensorflow.org/datasets/groove",
+        "version": "groove-v1.0.0",
+        "license": "CC-BY-4.0",
+        "license_text": "licenses/groove-LICENSE.txt",
+        "note": "annotations only (aux-annot.json), with the split of the aux manifest; the audio tracks are `groove`.",
     },
     "beat_this": {
         "name": "Beat This! annotations",
@@ -84,12 +108,18 @@ LICENSES = {
 }
 
 
+# The annotation-only datasets of `aux-annot.json` that have no audio track of their own.
+ANNOT_ONLY = ["salami", "harmonix", "filosax", "groove_midi"]
+
+
 def frozen_keys(manifest_path):
     return {wc.track_key(r["audio"]) for r in json.load(open(manifest_path))}
 
 
-def assemble(rows, frozen):
-    """The manifest and split documents of `rows` (each a dict as `extract_*.rows` makes it)."""
+def assemble(rows, frozen, root=None):
+    """The manifest and split documents of `rows` (each a dict as `extract_*.rows` makes it). With
+    `root`, each row also carries `truth_sha256`, the SHA-256 of each of its truth files (so the
+    pinned manifest pins what the truth says)."""
     keys = set()
     for r in rows:
         if r["key"] in keys:
@@ -101,6 +131,8 @@ def assemble(rows, frozen):
         if wc.track_key(name) in frozen or wc.track_key(r["audio"]) in frozen:
             wc.die(f"{r['key']}: a track of the frozen manifest")
     rows = sorted(rows, key=lambda r: r["key"])
+    if root is not None:
+        rows = [dict(r, truth_sha256={k: wc.sha256_file(os.path.join(root, p)) for k, p in sorted(r["truth"].items())}) for r in rows]
     groups = {}
     for r in rows:
         groups.setdefault(r["dataset"], []).append(r["group"])
@@ -129,7 +161,7 @@ def stats(manifest, split):
 
 def licenses_doc(root, datasets):
     doc = {}
-    for ds in datasets + ["salami", "beat_this"]:
+    for ds in datasets + ANNOT_ONLY + ["beat_this"]:
         e = dict(LICENSES[ds])
         text = os.path.join(root, e["license_text"])
         e["license_text_sha256"] = wc.sha256_file(text) if os.path.isfile(text) else None
@@ -149,11 +181,11 @@ def main(argv):
     rows = extract_guitarset.rows(root) + extract_groove.rows(root)
     datasets = ["guitarset", "groove"]
     if "--no-slakh" not in argv:
-        s, dropped = extract_slakh.rows(root)
+        s, left_out = extract_slakh.rows(root)
         rows += s
         datasets.append("slakh2100")
-        print(f"slakh2100: {len(s)} tracks, {dropped} dropped as the source MIDI of one seen before")
-    manifest, split = assemble(rows, frozen)
+        print(f"slakh2100: {len(s)} tracks; left out: {left_out}")
+    manifest, split = assemble(rows, frozen, root)
     wc.dump(manifest, os.path.join(root, "aux-manifest.json"))
     wc.dump(split, os.path.join(root, "aux-split.json"))
     json.dump(licenses_doc(root, datasets), open(os.path.join(root, "aux-licenses.json"), "w"), indent=1, sort_keys=True)
@@ -178,6 +210,12 @@ def selftest():
     seen = {}
     for k, g in s["groups"].items():
         assert seen.setdefault(g, s["assignments"][k]) == s["assignments"][k]
+    # With a root the rows carry the hash of each truth file.
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, "t.beats"), "wb").write(b"0.5\t1\n")
+        one = dict(row("groove", "z", "g"), truth={"beats": "t.beats"})
+        mh, _ = assemble([one], set(), d)
+        assert mh["rows"][0]["truth_sha256"] == {"beats": wc.sha256_bytes(b"0.5\t1\n")}
     # Same rows in another order: the same documents.
     m2, s2 = assemble(list(reversed(rows)), {"genre_00001"})
     assert (m, s) == (m2, s2)
@@ -202,6 +240,10 @@ def selftest():
         doc = licenses_doc(d, ["guitarset"])
         assert doc["approved_l2"] == [] and doc["datasets"]["guitarset"]["license_text_sha256"] == wc.sha256_bytes(b"x")
         assert all(v["tier"] == "L1" for v in doc["datasets"].values())
+    # The SPDX licence of every annotation dataset is the one `wc_common.ANNOT_L1` gives it.
+    for ds, spdx in wc.ANNOT_L1.items():
+        assert LICENSES[ds]["license"] == spdx, ds
+    assert all(LICENSES[d]["license"] in ("CC-BY-4.0", "CC0-1.0", "MIT") for d in LICENSES), "L1 licences only"
     print("build_aux_manifest selftest ok")
 
 

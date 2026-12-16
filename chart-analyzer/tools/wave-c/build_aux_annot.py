@@ -1,19 +1,28 @@
-"""`aux-annot.json`: the annotation-only corpus of Wave C (S5 and S7 normalisations), 70/30 by group.
+"""`aux-annot.json`: the annotation-only corpus of Wave C (S5 and S7 normalisations).
 
-Sources (both licences are L1, design R4): the Beat This! annotations (MIT; `.beats` files of 16
-datasets) and the SALAMI annotations (CC0; `DDMAL/salami-data-public`). Only annotations are used;
-no audio is read or needed.
+Only the datasets of `wc_common.ANNOT_L1` are read, each with its own SPDX licence (design R4: L1
+only, no non-commercial or unclear licence):
 
-Leak guard (design 5.2): every annotation whose recording is a test track of the frozen split is
-dropped. Both sides are put in one track key (`wc_common.track_key`: the file name without its
-kind of extension, lower case, runs of other characters one `_`; the Beat This! names are first
-stripped of their `<dataset>_` prefix). The generator counts the dropped annotations of each
-dataset it shares with the frozen manifest and **asserts that the count is the number of test
-tracks of that dataset** (a mapping that missed or matched too much fails the whole run). Only
-integers are printed or written: no test track name leaves this program. The Rust guard
-(`open_aux_annot`) repeats the comparison with its own count whenever the file is opened.
+- SALAMI (CC0-1.0, `DDMAL/salami-data-public`), Harmonix Set (MIT, `urinieto/harmonixset`) and
+  Filosax (CC0-1.0, `dave-foster/filosax`): their own 70/30 split by group;
+- Groove MIDI and GuitarSet (CC-BY-4.0): the annotation of a recording that is also an audio track
+  of the aux manifest takes **that track's group and split** (no recording is `aux-dev` here and
+  `aux-holdout` there); the annotations that match no aux track are dropped, counted.
 
-usage: python3 -I build_aux_annot.py --beat-this DIR --salami DIR --manifest FILE --split-file FILE --out FILE
+The Beat This! annotations (MIT compilation) are the source of the three Beat This! datasets above;
+every other dataset in them (RWC, ASAP, Ballroom, Beatles, GTZAN, Hainsworth, HJDB, SIMAC, SMC,
+TapCorrect, JAAH, Candombe) is left out whole. Only annotations are used; no audio is read.
+
+Every entry says `license_tier: "L1"` and its SPDX `license`. The frozen test split: the entries
+that remain are checked against it; the generator counts, per dataset, the entries whose track key
+is a frozen test track and **asserts the count is the number of test tracks the dataset has in the
+frozen manifest** (0 for every dataset kept here), and that no kept entry of any dataset has the
+track key of a frozen test track. Only integers are printed or written: no test track name leaves
+this program. The Rust guard (`open_aux_annot`) repeats the comparison whenever the file is opened.
+
+usage: python3 -I build_aux_annot.py --beat-this DIR --salami DIR --manifest FILE --split-file FILE
+           --aux-manifest FILE --aux-split FILE --out FILE
+       python3 -I build_aux_annot.py --check-consistency --annot FILE --aux-manifest FILE --aux-split FILE
        python3 -I build_aux_annot.py --selftest
 """
 import csv
@@ -133,46 +142,115 @@ def check_excluded(dropped, counts, datasets):
             wc.die(f"dataset {ds}: dropped {dropped.get(ds, 0)} annotations, the frozen split has {want} test tracks")
 
 
-def build(beat_this_root, salami_root, manifest_path, split_path, pinned=None):
+# The aux manifest dataset and the key of the recording an annotation of these datasets belongs to.
+AUDIO_DATASET = {"groove_midi": "groove", "guitarset": "guitarset"}
+
+
+def audio_key_of(ds, name):
+    """The aux manifest key of the recording an annotation is of (`None` for a dataset without
+    audio in the aux corpus). GuitarSet annotations are of the mix: `<track>_mix`."""
+    if ds not in AUDIO_DATASET:
+        return None
+    base = name[: -len("_mix")] if ds == "guitarset" and name.endswith("_mix") else name
+    return f"{AUDIO_DATASET[ds]}:{base}"
+
+
+def load_aux(aux_manifest_path, aux_split_path):
+    """`({key: group}, {key: split}, {key: fold})` of the aux corpus."""
+    manifest = json.load(open(aux_manifest_path))
+    split = json.load(open(aux_split_path))
+    for doc, what in ((manifest, "aux manifest"), (split, "aux split")):
+        if doc.get("corpus") != "aux":
+            wc.die(f"the {what} is not corpus aux")
+    groups = {r["key"]: r["group"] for r in manifest["rows"]}
+    return groups, split["assignments"], split.get("folds", {})
+
+
+def build(beat_this_root, salami_root, manifest_path, split_path, aux_manifest_path, aux_split_path, pinned=None):
     manifest = json.load(open(manifest_path))
     split = json.load(open(split_path))
     pinned = pinned or (wc.guard_const("MANIFEST_SHA256"), wc.guard_const("SPLIT_SHA256"))
     tests = test_keys(manifest, split, wc.sha256_file(manifest_path), wc.sha256_file(split_path), pinned)
     frozen_datasets = {r["dataset"] for r in manifest}
+    aux_group, aux_split, aux_fold = load_aux(aux_manifest_path, aux_split_path)
     raw = [(ds, name, body, beat_this_group(ds, name), BEAT_THIS) for ds, name, body in beat_this_entries(beat_this_root)]
     raw += [(ds, name, body, group, SALAMI) for ds, name, body, group in salami_entries(salami_root)]
-    dropped, kept = {}, []
+    # R4: only the L1 datasets; the others are counted by dataset and never looked at again.
+    excluded_license, unmatched, dropped, kept = {}, {}, {}, []
     seen_ds = set()
     for ds, name, body, group, src in raw:
+        if ds not in wc.ANNOT_L1:
+            excluded_license[ds] = excluded_license.get(ds, 0) + 1
+            continue
         seen_ds.add(ds)
         if wc.track_key(name) in tests.get(ds, ()):
             dropped[ds] = dropped.get(ds, 0) + 1
-        else:
-            kept.append((ds, name, body, group, src))
+            continue
+        akey = audio_key_of(ds, name)
+        if akey is not None:
+            if akey not in aux_group:
+                unmatched[ds] = unmatched.get(ds, 0) + 1
+                continue
+            body = dict(body, audio_key=akey)
+            group = aux_group[akey]
+        kept.append((ds, name, body, group, src))
     check_excluded(dropped, tests, seen_ds & frozen_datasets)
+    # No kept entry, of any dataset, has the track key of a frozen test track (a count, never a name).
+    all_test = set().union(*tests.values()) if tests else set()
+    leaked = sum(1 for ds, name, *_ in kept if wc.track_key(name) in all_test)
+    if leaked:
+        wc.die(f"{leaked} kept annotations have the track key of a frozen test track")
     groups = {}
-    for ds, _n, _b, g, _s in kept:
-        groups.setdefault(ds, []).append(g)
+    for ds, _n, body, g, _s in kept:
+        if "audio_key" not in body:
+            groups.setdefault(ds, []).append(g)
     split_of, fold_of = wc.split_groups(groups)
     entries = []
     for ds, name, body, g, src in sorted(kept, key=lambda k: (k[0], k[1])):
-        e = {"key": f"{ds}:{name}", "dataset": ds, "group": g, "split": split_of[(ds, g)], "source": src}
-        if (ds, g) in fold_of:
-            e["fold"] = fold_of[(ds, g)]
+        akey = body.get("audio_key")
+        if akey is not None:
+            sp, fold = aux_split[akey], aux_fold.get(akey)
+        else:
+            sp, fold = split_of[(ds, g)], fold_of.get((ds, g))
+        e = {"key": f"{ds}:{name}", "dataset": ds, "group": g, "split": sp, "source": src,
+             "license_tier": "L1", "license": wc.ANNOT_L1[ds]}
+        if fold is not None:
+            e["fold"] = fold
         e.update(body)
         entries.append(e)
     datasets = sorted(seen_ds)
     return {
         "corpus": "aux",
         "kind": "annot",
-        "version": 1,
+        "version": 2,
         "excluded_test": {ds: dropped.get(ds, 0) for ds in datasets},
+        "excluded_license": dict(sorted(excluded_license.items())),
+        "unmatched_audio": dict(sorted(unmatched.items())),
         "sources": {
-            BEAT_THIS: {"license": "MIT", "note": "a compilation: the source annotations are cited by Beat This!"},
+            BEAT_THIS: {"license": "MIT", "datasets": sorted(d for d in wc.ANNOT_L1 if d != SALAMI and d in seen_ds), "note": "a compilation: the source annotations are cited by Beat This!"},
             SALAMI: {"license": "CC0-1.0", "url": "https://github.com/DDMAL/salami-data-public"},
         },
         "entries": entries,
     }
+
+
+def check_consistency(doc, aux_group, aux_split):
+    """Every annotation of a recording that is a track of the aux manifest is in the split and the
+    group of that track: no recording is aux-dev in one file and aux-holdout in the other. Returns
+    how many annotations were compared (a count, 0 conflicts or the run dies)."""
+    seen, bad = 0, 0
+    for e in doc["entries"]:
+        akey = e.get("audio_key")
+        if akey is None:
+            if e["dataset"] in AUDIO_DATASET:
+                bad += 1
+            continue
+        seen += 1
+        if aux_split.get(akey) != e["split"] or aux_group.get(akey) != e["group"]:
+            bad += 1
+    if bad:
+        wc.die(f"{bad} annotations disagree with the aux manifest and split")
+    return seen
 
 
 def selftest():
@@ -189,9 +267,23 @@ def selftest():
         json.dump(rows, open(mp, "w"))
         json.dump({"assignments": asg}, open(sp, "w"))
         pinned = (wc.sha256_file(mp), wc.sha256_file(sp))
+        # The aux corpus: two Groove tracks (one dev, one holdout) and one GuitarSet track.
+        arows = [
+            {"key": "groove:d1_s1_a", "group": "groove:d1/s1"},
+            {"key": "groove:d2_s1_b", "group": "groove:d2/s1"},
+            {"key": "guitarset:00_BN1", "group": "guitarset:player00"},
+        ]
+        amp, asp = os.path.join(d, "aux-manifest.json"), os.path.join(d, "aux-split.json")
+        json.dump({"corpus": "aux", "rows": arows}, open(amp, "w"))
+        json.dump({"corpus": "aux", "assignments": {"groove:d1_s1_a": "aux-dev", "groove:d2_s1_b": "aux-holdout", "guitarset:00_BN1": "aux-dev"}, "folds": {"groove:d2_s1_b": 3}}, open(asp, "w"))
         bt = os.path.join(d, "bt")
-        for ds, names in (("gtzan", ["gtzan_blues_00001", "gtzan_blues_00002", "gtzan_jazz_00003", "gtzan_jazz_00004"]),
-                          ("ballroom", ["ballroom_Albums-Cafe_Paradiso-05", "ballroom_Albums-Other-01"]),
+        for ds, names in (("gtzan", ["gtzan_blues_00001", "gtzan_jazz_00004"]),
+                          ("ballroom", ["ballroom_Albums-Cafe_Paradiso-05"]),
+                          ("rwc", ["rwc_001"]),
+                          ("harmonix", ["harmonix_0001_a", "harmonix_0002_b"]),
+                          ("filosax", ["filosax_x"]),
+                          ("groove_midi", ["d1_s1_a", "d2_s1_b", "d9_s9_z"]),
+                          ("guitarset", ["00_BN1_mix", "01_unknown_mix"]),
                           ("smc", ["smc_001"])):
             os.makedirs(os.path.join(bt, ds, "annotations", "beats"))
             json.dump({"has_downbeats": ds != "smc"}, open(os.path.join(bt, ds, "info.json"), "w"))
@@ -204,35 +296,57 @@ def selftest():
             "SONG_ID,SOURCE,ARTIST,CLASS,GENRE,SONG_DURATION,SONG_WAS_DISCARDED_FLAG\n7,Codaich,Band,popular,Rock,200,FALSE\n8,Codaich,X,popular,Rock,100,TRUE\n"
         )
         open(os.path.join(sal, "annotations", "7", "parsed", "textfile1_functions.txt"), "w").write("0.0\tSilence\n2.5\tIntro\n40.0\tEnd\n")
-        doc = build(bt, sal, mp, sp, pinned)
+        doc = build(bt, sal, mp, sp, amp, asp, pinned)
         keys = {e["key"] for e in doc["entries"]}
-        assert "gtzan:blues_00001" not in keys and "gtzan:blues_00002" not in keys, "test annotations are dropped"
-        assert keys == {"gtzan:jazz_00003", "gtzan:jazz_00004", "ballroom:Albums-Other-01", "smc:001", "salami:7"}, keys
-        assert doc["excluded_test"] == {"ballroom": 1, "gtzan": 2, "salami": 0, "smc": 0}
-        sal7 = next(e for e in doc["entries"] if e["key"] == "salami:7")
+        # R4: gtzan, ballroom, rwc and smc are not L1 and are not here at all.
+        assert keys == {"harmonix:0001_a", "harmonix:0002_b", "filosax:x", "groove_midi:d1_s1_a", "groove_midi:d2_s1_b", "guitarset:00_BN1_mix", "salami:7"}, keys
+        assert doc["excluded_license"] == {"ballroom": 1, "gtzan": 2, "rwc": 1, "smc": 1}, doc["excluded_license"]
+        assert doc["unmatched_audio"] == {"groove_midi": 1, "guitarset": 1}
+        assert doc["excluded_test"] == {ds: 0 for ds in ("filosax", "groove_midi", "guitarset", "harmonix", "salami")}
+        assert all(e["license_tier"] == "L1" and e["license"] == wc.ANNOT_L1[e["dataset"]] for e in doc["entries"])
+        # The recordings of the aux manifest keep their split and group, whatever a group split would say.
+        by = {e["key"]: e for e in doc["entries"]}
+        assert by["groove_midi:d1_s1_a"]["split"] == "aux-dev" and by["groove_midi:d2_s1_b"]["split"] == "aux-holdout"
+        assert by["groove_midi:d2_s1_b"]["group"] == "groove:d2/s1" and by["groove_midi:d2_s1_b"]["fold"] == 3
+        assert by["guitarset:00_BN1_mix"]["audio_key"] == "guitarset:00_BN1" and by["guitarset:00_BN1_mix"]["split"] == "aux-dev"
+        sal7 = by["salami:7"]
         assert sal7["silence"] == [[0.0, 2.5]] and sal7["group"] == "salami:Band"
-        # A mapping that matches too much, or too little, fails the whole run, with integers only.
-        open(os.path.join(bt, "gtzan", "annotations", "beats", "gtzan_blues_00005.beats"), "w").write("0.5\t1\n")
-        rows2 = rows + [{"audio": "/d/gtzan/genres/blues/blues.00005.wav", "dataset": "gtzan"}]
+        ag, asplit, _f = load_aux(amp, asp)
+        assert check_consistency(doc, ag, asplit) == 3
+        # A conflict between the two files fails the check, by count.
+        bad = json.loads(json.dumps(doc))
+        next(e for e in bad["entries"] if e.get("audio_key") == "groove:d1_s1_a")["split"] = "aux-holdout"
+        try:
+            check_consistency(bad, ag, asplit)
+            raise AssertionError("a split conflict must fail")
+        except SystemExit as e:
+            assert e.code == 1
+        # A kept annotation that is a frozen test track (a dataset of the L1 list given a test track)
+        # fails the run: here Harmonix gets a test track of the same key.
+        rows2 = rows + [{"audio": "/d/harmonix/0001_a.wav", "dataset": "harmonix"}]
         asg2 = dict(asg)
         asg2[rows2[-1]["audio"]] = "test"
         mp2, sp2 = os.path.join(d, "m2.json"), os.path.join(d, "s2.json")
         json.dump(rows2, open(mp2, "w"))
         json.dump({"assignments": asg2}, open(sp2, "w"))
-        os.remove(os.path.join(bt, "gtzan", "annotations", "beats", "gtzan_blues_00005.beats"))
-        try:
-            build(bt, sal, mp2, sp2, (wc.sha256_file(mp2), wc.sha256_file(sp2)))
-            raise AssertionError("a missing annotation must fail the run")
-        except SystemExit as e:
-            assert e.code == 1
+        doc2 = build(bt, sal, mp2, sp2, amp, asp, (wc.sha256_file(mp2), wc.sha256_file(sp2)))
+        assert "harmonix:0001_a" not in {e["key"] for e in doc2["entries"]} and doc2["excluded_test"]["harmonix"] == 1
         # A frozen file that is not the pinned one is refused.
         try:
-            build(bt, sal, mp, sp, ("0", "0"))
+            build(bt, sal, mp, sp, amp, asp, ("0", "0"))
             raise AssertionError("an unpinned file must fail the run")
         except SystemExit as e:
             assert e.code == 1
+        # An aux file of another corpus is refused.
+        json.dump({"corpus": "frozen", "rows": []}, open(amp, "w"))
+        try:
+            build(bt, sal, mp, sp, amp, asp, pinned)
+            raise AssertionError("another corpus must fail the run")
+        except SystemExit as e:
+            assert e.code == 1
+        json.dump({"corpus": "aux", "rows": arows}, open(amp, "w"))
         # The split is deterministic.
-        assert doc == build(bt, sal, mp, sp, pinned)
+        assert doc == build(bt, sal, mp, sp, amp, asp, pinned)
     print("build_aux_annot selftest ok")
 
 
@@ -240,15 +354,25 @@ def main(argv):
     if "--selftest" in argv:
         return selftest()
     args = dict(zip(argv[::2], argv[1::2]))
-    need = ("--beat-this", "--salami", "--manifest", "--split-file", "--out")
+    if "--check-consistency" in argv:
+        args = dict(zip([a for a in argv if a != "--check-consistency"][::2], [a for a in argv if a != "--check-consistency"][1::2]))
+        for k in ("--annot", "--aux-manifest", "--aux-split"):
+            if k not in args:
+                wc.die("usage: build_aux_annot.py --check-consistency --annot FILE --aux-manifest FILE --aux-split FILE")
+        groups, split, _f = load_aux(args["--aux-manifest"], args["--aux-split"])
+        n = check_consistency(json.load(open(args["--annot"])), groups, split)
+        print(f"consistent: {n} annotations of aux recordings agree with the aux split")
+        return
+    need = ("--beat-this", "--salami", "--manifest", "--split-file", "--aux-manifest", "--aux-split", "--out")
     if any(k not in args for k in need):
-        wc.die("usage: build_aux_annot.py " + " ".join(f"{k} X" for k in need) + " | --selftest")
-    doc = build(args["--beat-this"], args["--salami"], args["--manifest"], args["--split-file"])
+        wc.die("usage: build_aux_annot.py " + " ".join(f"{k} X" for k in need) + " | --check-consistency ... | --selftest")
+    doc = build(args["--beat-this"], args["--salami"], args["--manifest"], args["--split-file"], args["--aux-manifest"], args["--aux-split"])
     wc.dump(doc, args["--out"])
     by = {}
     for e in doc["entries"]:
         by.setdefault(e["dataset"], {"aux-dev": 0, "aux-holdout": 0})[e["split"]] += 1
     print(f"aux-annot: {len(doc['entries'])} entries; dropped (frozen test tracks) per dataset: {doc['excluded_test']}")
+    print(f"left out for licence (L2 or unclear), per dataset: {doc['excluded_license']}; no aux recording: {doc['unmatched_audio']}")
     for ds, c in sorted(by.items()):
         print(f"  {ds}: dev {c['aux-dev']}, holdout {c['aux-holdout']}")
     print("sha256", wc.sha256_file(args["--out"]))

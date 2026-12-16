@@ -1,5 +1,5 @@
-"""Pins the SHA-256 of `aux-manifest.json`, `aux-split.json` and `aux-annot.json` into `guard.rs`
-(`AUX_MANIFEST_SHA256`, `AUX_SPLIT_SHA256`, `AUX_ANNOT_SHA256`), or checks that they are pinned.
+"""Pins the SHA-256 of `aux-manifest.json`, `aux-split.json`, `aux-annot.json` and `aux-licenses.json` into `guard.rs`
+(`AUX_MANIFEST_SHA256`, `AUX_SPLIT_SHA256`, `AUX_ANNOT_SHA256`, `AUX_LICENSES_SHA256`), or checks that they are pinned.
 
 usage: python3 -I pin_aux_hashes.py --root AUX_ROOT [--check]
        python3 -I pin_aux_hashes.py --selftest
@@ -16,6 +16,7 @@ FILES = {
     "AUX_MANIFEST_SHA256": "aux-manifest.json",
     "AUX_SPLIT_SHA256": "aux-split.json",
     "AUX_ANNOT_SHA256": "aux-annot.json",
+    "AUX_LICENSES_SHA256": "aux-licenses.json",
 }
 
 
@@ -29,9 +30,9 @@ def pin(guard_text, hashes):
 
 
 def selftest():
-    text = 'pub const AUX_MANIFEST_SHA256: &str = "x";\npub const AUX_SPLIT_SHA256: &str =\n    "y";\npub const AUX_ANNOT_SHA256: &str = "z";\n'
-    out = pin(text, {"AUX_MANIFEST_SHA256": "a" * 64, "AUX_SPLIT_SHA256": "b" * 64, "AUX_ANNOT_SHA256": "c" * 64})
-    assert out.count("a" * 64) == 1 and out.count("c" * 64) == 1 and out.endswith(";\n")
+    text = 'pub const AUX_MANIFEST_SHA256: &str = "x";\npub const AUX_SPLIT_SHA256: &str =\n    "y";\npub const AUX_ANNOT_SHA256: &str = "z";\npub const AUX_LICENSES_SHA256: &str = "w";\n'
+    out = pin(text, {"AUX_MANIFEST_SHA256": "a" * 64, "AUX_SPLIT_SHA256": "b" * 64, "AUX_ANNOT_SHA256": "c" * 64, "AUX_LICENSES_SHA256": "d" * 64})
+    assert out.count("a" * 64) == 1 and out.count("c" * 64) == 1 and out.count("d" * 64) == 1 and out.endswith(";\n")
     assert pin(out, {"AUX_MANIFEST_SHA256": "a" * 64}) == out
     print("pin_aux_hashes selftest ok")
 

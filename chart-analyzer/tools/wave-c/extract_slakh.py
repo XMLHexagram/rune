@@ -64,29 +64,75 @@ def midi_hash(tdir):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def convert_track(tdir):
-    """`(events, beats, meters)` of one track; the clock is the source MIDI's tempo map."""
-    src = wc.parse_smf(open(os.path.join(tdir, "all_src.mid"), "rb").read())
-    stems = read_stems(tdir)
-    drums = {c: [] for c in wc.DRUM_CLASSES}
-    pitched, drum_stems, pitched_stems = [], [], []
-    for sid, st in sorted(stems.items()):
+class ClockConflict(Exception):
+    """The rendered stems of a track do not share one tempo map or one set of time signatures."""
+
+
+def rendered_stems(tdir):
+    """`({sid: parsed MIDI}, unrendered)`: the stems whose MIDI went into `stems/<sid>.flac`
+    (`audio_rendered: true` in `metadata.yaml`), and how many stems have a MIDI file that did not.
+    The mix is made of the first only."""
+    out, unrendered = {}, 0
+    for sid, st in sorted(read_stems(tdir).items()):
         path = os.path.join(tdir, "MIDI", f"{sid}.mid")
         if not os.path.isfile(path):
             continue
-        smf = wc.parse_smf(open(path, "rb").read())
-        # A stem file may carry no tempo map of its own: it is read under the source's.
-        clock_smf = smf if smf["tempo"] else dict(smf, tempo=src["tempo"])
+        if st.get("audio_rendered") is True:
+            out[sid] = (st, wc.parse_smf(open(path, "rb").read()))
+        else:
+            unrendered += 1
+    return out, unrendered
+
+
+def shared_clock(stems, src):
+    """The clock of the audio, as `(smf, origin)`: the tempo map and the time signatures the rendered
+    stem files agree on (the renderer read those, not `all_src.mid`, whose duplicate events at one
+    tick can differ). A stem file without a tempo (or time signature) event says nothing about it; if
+    no stem has one, the source's is used (`origin` says which). Two stems that disagree raise
+    `ClockConflict`."""
+    division = {smf["division"] for _st, smf in stems.values()}
+    if len(division) != 1:
+        raise ClockConflict("ticks per quarter differ")
+    clock = {"division": division.pop(), "end": 0}
+    origin = {}
+    for field in ("tempo", "timesig"):
+        values = {tuple(smf[field]) for _st, smf in stems.values() if smf[field]}
+        if len(values) > 1:
+            raise ClockConflict(f"the {field} of the rendered stems differ")
+        if values:
+            clock[field], origin[field] = list(values.pop()), "stems"
+        else:
+            clock[field], origin[field] = src[field], "source"
+    return clock, origin
+
+
+def convert_track(tdir):
+    """`(events, beats, meters)` of one track (`None` if its rendered stems disagree on the clock
+    or none was rendered). The clock is the rendered stems' tempo map; only the stems that were
+    rendered make the onsets."""
+    src = wc.parse_smf(open(os.path.join(tdir, "all_src.mid"), "rb").read())
+    stems, unrendered = rendered_stems(tdir)
+    if not stems:
+        return None
+    if src["division"] not in {smf["division"] for _st, smf in stems.values()}:
+        src = dict(src, tempo=[], timesig=[])
+    try:
+        clock_smf, origin = shared_clock(stems, src)
+    except ClockConflict:
+        return None
+    drums = {c: [] for c in wc.DRUM_CLASSES}
+    pitched, drum_stems, pitched_stems = [], [], []
+    for sid, (st, smf) in stems.items():
+        smf = dict(smf, tempo=clock_smf["tempo"])
         if st.get("is_drum"):
             drum_stems.append(sid)
-            for c, v in wc.drum_onsets(clock_smf).items():
+            for c, v in wc.drum_onsets(smf).items():
                 drums[c].extend(v)
         else:
             pitched_stems.append(sid)
-            pitched.extend(wc.note_onsets(clock_smf))
-    mix = os.path.join(tdir, "mix.flac")
-    dur = flac_duration(mix)
-    beats, meters = wc.beat_grid(src, end_tick=10**9, until=dur)
+            pitched.extend(wc.note_onsets(smf))
+    dur = flac_duration(os.path.join(tdir, "mix.flac"))
+    beats, meters = wc.beat_grid(clock_smf, end_tick=10**9, until=dur)
     events = {
         "drum_onsets": {c: sorted(set(v)) for c, v in drums.items()},
         "note_onsets": sorted(set(pitched)),
@@ -94,24 +140,32 @@ def convert_track(tdir):
         "meters": meters,
         "tempo_bpm": wc.tempo_bpm(beats),
         "duration": round(dur, 3),
-        "stems": {"drum": drum_stems, "pitched": pitched_stems},
+        "stems": {"drum": drum_stems, "pitched": pitched_stems, "not_rendered": unrendered},
+        "clock_from": origin,
     }
     return events, beats, meters
 
 
 def rows(root):
+    """`(rows, stats)`: the manifest rows and how many tracks were left out (`dup_source`: a source
+    MIDI seen before; `clock_conflict`: the rendered stems disagree on the clock, or none rendered)."""
     out_dir = os.path.join(root, "truth", DATASET)
     os.makedirs(out_dir, exist_ok=True)
-    seen, result, dropped = {}, [], 0
+    seen, result = {}, []
+    stats = {"dup_source": 0, "clock_conflict": 0}
     for split, name, tdir in track_dirs(root):
         if not os.path.isfile(os.path.join(tdir, "all_src.mid")):
             continue
         h = midi_hash(tdir)
         if h in seen:
-            dropped += 1
+            stats["dup_source"] += 1
+            continue
+        converted = convert_track(tdir)
+        if converted is None:
+            stats["clock_conflict"] += 1
             continue
         seen[h] = name
-        events, beats, _ = convert_track(tdir)
+        events, beats, _ = converted
         wc.write_beats(os.path.join(out_dir, f"{name}.beats"), beats)
         events["source_split"] = split
         wc.dump(events, os.path.join(out_dir, f"{name}.json"))
@@ -126,7 +180,7 @@ def rows(root):
                 "truth_kind": "exact-synth",
             }
         )
-    return result, dropped
+    return result, stats
 
 
 # ---- R3: the General MIDI drum map and the tempo map, checked against the audio ----
@@ -226,6 +280,46 @@ def spotcheck(root, report, n_tracks=24, n_scan=300):
                     stem_has_tempo += 1
                     if smf["tempo"] == src["tempo"] and smf["division"] == src["division"]:
                         stem_tempo_equal += 1
+    # The clock the audio was rendered with, over every track: the rendered stems' tempo map and time
+    # signatures against `all_src.mid`'s, and the stems that were not rendered.
+    n_diff_tempo = n_diff_sig = n_conflict = n_unrendered = n_all = n_dup_tick = 0
+    probe = {}
+    for _split, name, tdir in tracks:
+        src = wc.parse_smf(open(os.path.join(tdir, "all_src.mid"), "rb").read())
+        stems, unrendered = rendered_stems(tdir)
+        n_all += 1
+        n_unrendered += unrendered > 0
+        if not stems:
+            n_conflict += 1
+            continue
+        try:
+            clock_smf, origin = shared_clock(stems, src)
+        except ClockConflict:
+            n_conflict += 1
+            continue
+        if origin["tempo"] == "stems" and clock_smf["tempo"] != src["tempo"]:
+            n_diff_tempo += 1
+        if origin["timesig"] == "stems" and clock_smf["timesig"] != src["timesig"]:
+            n_diff_sig += 1
+        if name in ("Track01972", "Track00649", "Track01930"):
+            probe[name] = (
+                [round(60e6 / us, 2) for _t, us in src["tempo"]][:3],
+                [round(60e6 / us, 2) for _t, us in clock_smf["tempo"]][:3],
+                src["timesig"][:3],
+                clock_smf["timesig"][:3],
+                unrendered,
+            )
+    L += [
+        "## The clock of the audio: rendered stems against `all_src.mid` (every track)",
+        "",
+        f"- tracks: {n_all}; with a stem whose MIDI was not rendered (`audio_rendered: false`, its notes are left out): {n_unrendered}",
+        f"- tracks whose rendered stems give a tempo map other than `all_src.mid`'s: {n_diff_tempo}; another time-signature set: {n_diff_sig}",
+        f"- tracks whose rendered stems disagree with each other (or none rendered): {n_conflict} (left out of the corpus)",
+        "- the tempo map and the time signatures are those of the rendered stems. Events at one tick keep the file order (the later one holds); sorting them by value, as an earlier version did, gave Track01972 120 bpm where the stems and the audio have 137. A stem whose MIDI was not rendered (Track01930 S14) adds no onsets.",
+    ]
+    for name, (st_src, st_clock, sg_src, sg_clock, un) in sorted(probe.items()):
+        L.append(f"- {name}: `all_src.mid` tempo {st_src} bpm, stems {st_clock} bpm; `all_src.mid` time signatures {sg_src}, stems {sg_clock}; not rendered: {un}")
+    L += [""]
     L += [
         f"## MIDI tempo map (scan of {len(scan)} tracks, every {step}th)",
         "",
@@ -261,7 +355,7 @@ def spotcheck(root, report, n_tracks=24, n_scan=300):
     L += [
         "## MIDI against the audio of the drum stems",
         "",
-        "For each class the mean energy-flux of its band under the MIDI onsets, as a multiple of the file mean, and the lag where it peaks (within +-100 ms), under the source clock. kick: below 150 Hz; snare: above 1.5 kHz; hat: above 6 kHz. `hit` is the share of onsets over 3 times the mean.",
+        "For each class the mean energy-flux of its band under the MIDI onsets, as a multiple of the file mean, and the lag where it peaks (within +-100 ms), under the clock of the rendered stems (`shared_clock`). kick: below 150 Hz; snare: above 1.5 kHz; hat: above 6 kHz. `hit` is the share of onsets over 3 times the mean.",
         "",
         "| track | class | onsets | best lag (ms) | flux ratio | hit |",
         "|---|---|---|---|---|---|",
@@ -270,14 +364,16 @@ def spotcheck(root, report, n_tracks=24, n_scan=300):
     summary = collections.defaultdict(list)
     first_offsets = []
     for _split, name, tdir in pick:
-        stems = read_stems(tdir)
-        drums = [s for s, st in sorted(stems.items()) if st.get("is_drum")]
+        stems, _unrendered = rendered_stems(tdir)
+        drums = [s for s, (st, _smf) in stems.items() if st.get("is_drum")]
         if not drums:
             continue
         src = wc.parse_smf(open(os.path.join(tdir, "all_src.mid"), "rb").read())
-        smf = wc.parse_smf(open(os.path.join(tdir, "MIDI", f"{drums[0]}.mid"), "rb").read())
-        smf = smf if smf["tempo"] else dict(smf, tempo=src["tempo"])
-        ons = wc.drum_onsets(smf)
+        try:
+            clock_smf, _o = shared_clock(stems, src)
+        except ClockConflict:
+            continue
+        ons = wc.drum_onsets(dict(stems[drums[0]][1], tempo=clock_smf["tempo"]))
         x = decode_f32(os.path.join(tdir, "stems", f"{drums[0]}.flac"))
         for cls, band in (("kick", "low"), ("snare", "mid"), ("hat", "high")):
             r = align(band_flux(x, band), ons[cls])
@@ -311,7 +407,7 @@ def spotcheck(root, report, n_tracks=24, n_scan=300):
         "## Verdict",
         "",
         "- General MIDI drum map: " + ("the pitches the stems use are in the map (see the share outside it)" if not unmapped or sum(unmapped.values()) / total < 0.01 else "pitches outside the map carry more than 1 % of the notes: the class `other` is reported, not scored as a drum class"),
-        "- clock: " + ("the source MIDI tempo map puts kick and snare onsets on the audio within 20 ms (median) with a flux over 3 times the mean" if aligned else "NOT confirmed: the kick or snare alignment is outside 20 ms or weak; see the table"),
+        "- clock: " + ("the rendered stems' tempo map puts kick and snare onsets on the audio within 20 ms (median) with a flux over 3 times the mean" if aligned else "NOT confirmed: the kick or snare alignment is outside 20 ms or weak; see the table"),
         "",
     ]
     os.makedirs(os.path.dirname(report), exist_ok=True)
@@ -338,7 +434,18 @@ def selftest():
         open(os.path.join(tdir, "all_src.mid"), "wb").write(src)
         open(os.path.join(tdir, "MIDI", "S00.mid"), "wb").write(wc.make_smf(480, [(0, "on", 36), (10, "off", 36), (480, "on", 38), (490, "off", 38)]))
         open(os.path.join(tdir, "MIDI", "S01.mid"), "wb").write(wc.make_smf(480, [(960, "on", 60), (1000, "off", 60)]))
-        open(os.path.join(tdir, "metadata.yaml"), "w").write("stems:\n  S00:\n    is_drum: true\n  S01:\n    is_drum: false\n")
+        # A stem whose MIDI was not rendered (`audio_rendered: false`) adds no onsets; the source MIDI
+        # has two tempos at tick 0 (137 and 120 bpm) where the rendered stem files have one.
+        open(os.path.join(tdir, "MIDI", "S02.mid"), "wb").write(wc.make_smf(480, [(1440, "on", 62), (1450, "off", 62)]))
+        open(os.path.join(tdir, "all_src.mid"), "wb").write(wc.make_smf(480, [(0, "on", 60), (10, "off", 60)], tempo=[(0, 437956), (0, 500000)], timesig=[(0, 4, 2)]))
+        for sid in ("S00", "S01"):
+            path = os.path.join(tdir, "MIDI", f"{sid}.mid")
+            smf = wc.parse_smf(open(path, "rb").read())
+            ev = [(a, "on", p) for a, _b, _c, p, _v in smf["notes"]] + [(b, "off", p) for _a, b, _c, p, _v in smf["notes"]]
+            open(path, "wb").write(wc.make_smf(480, sorted(ev), tempo=[(0, 437956)], timesig=[(0, 4, 2)]))
+        open(os.path.join(tdir, "metadata.yaml"), "w").write(
+            "stems:\n  S00:\n    is_drum: true\n    audio_rendered: true\n  S01:\n    is_drum: false\n    audio_rendered: true\n  S02:\n    is_drum: false\n    audio_rendered: false\n"
+        )
         open(os.path.join(tdir, "mix.flac"), "wb").write(b"fLaC" + b"\x00\x00\x00\x22" + info)
         # The same source in another track, and the omitted folder, which is never read.
         t2 = os.path.join(d, DATASET, TOP, "validation", "Track00002")
@@ -347,14 +454,29 @@ def selftest():
             open(os.path.join(t2, f), "wb").write(open(os.path.join(tdir, f), "rb").read())
         om = os.path.join(d, DATASET, TOP, "omitted", "Track00003")
         os.makedirs(om)
-        r, dropped = rows(d)
-        assert len(r) == 1 and dropped == 1 and r[0]["key"] == "slakh2100:Track00001"
+        # The source MIDI of the second track is the same file (the metadata is copied below).
+        open(os.path.join(t2, "all_src.mid"), "wb").write(open(os.path.join(tdir, "all_src.mid"), "rb").read())
+        r, stats = rows(d)
+        assert len(r) == 1 and stats == {"dup_source": 1, "clock_conflict": 0} and r[0]["key"] == "slakh2100:Track00001"
         assert r[0]["group"].startswith("slakh2100:") and len(r[0]["group"]) == len("slakh2100:") + 16
         ev = json.load(open(os.path.join(d, "truth", DATASET, "Track00001.json")))
-        assert ev["drum_onsets"]["kick"] == [0.0] and ev["drum_onsets"]["snare"] == [0.5]
-        assert ev["note_onsets"] == [1.0] and ev["meter"] == 4 and ev["tempo_bpm"] == 120.0
+        assert ev["drum_onsets"]["kick"] == [0.0] and ev["drum_onsets"]["snare"] == [round(0.437956, 4)]
+        # 437956 us per quarter is 137 bpm: the rendered stems' tempo, not the source's last event.
+        assert ev["meter"] == 4 and abs(ev["tempo_bpm"] - 137.0) < 0.1, ev["tempo_bpm"]
+        assert ev["note_onsets"] == [round(960 * 437956 / 480e6, 4)], "the un-rendered stem has no onsets"
+        assert ev["stems"]["not_rendered"] == 1 and ev["clock_from"] == {"tempo": "stems", "timesig": "stems"}
         beats = open(os.path.join(d, "truth", DATASET, "Track00001.beats")).read().split("\n")
-        assert beats[0] == "0.0000\t1" and beats[4] == "2.0000\t1"
+        assert beats[0] == "0.0000\t1" and beats[1] == f"{437956 / 1e6:.4f}\t2"
+        # Two rendered stems that disagree on the tempo: the track is left out and counted.
+        t4 = os.path.join(d, DATASET, TOP, "test", "Track00004")
+        os.makedirs(os.path.join(t4, "MIDI"))
+        open(os.path.join(t4, "all_src.mid"), "wb").write(wc.make_smf(480, [(0, "on", 61), (10, "off", 61)], tempo=[(0, 500000)]))
+        open(os.path.join(t4, "mix.flac"), "wb").write(b"fLaC" + b"\x00\x00\x00\x22" + info)
+        for sid, us in (("S00", 500000), ("S01", 400000)):
+            open(os.path.join(t4, "MIDI", f"{sid}.mid"), "wb").write(wc.make_smf(480, [(0, "on", 36), (10, "off", 36)], tempo=[(0, us)]))
+        open(os.path.join(t4, "metadata.yaml"), "w").write("stems:\n  S00:\n    is_drum: true\n    audio_rendered: true\n  S01:\n    is_drum: false\n    audio_rendered: true\n")
+        r, stats = rows(d)
+        assert len(r) == 1 and stats["clock_conflict"] == 1
     # The alignment score finds a lag and a ratio on a synthetic flux.
     flux = [0.0] * 2000
     on = [1.0, 2.0, 3.0, 4.0]
@@ -375,8 +497,8 @@ def main(argv):
         ok = spotcheck(root, argv[argv.index("--report") + 1])
         print("spot check:", "aligned" if ok else "NOT aligned")
         return
-    r, dropped = rows(root)
-    print(f"slakh2100: {len(r)} tracks kept, {dropped} with a source MIDI seen before, {len({x['group'] for x in r})} groups")
+    r, stats = rows(root)
+    print(f"slakh2100: {len(r)} tracks kept, {stats}, {len({x['group'] for x in r})} groups")
 
 
 if __name__ == "__main__":
