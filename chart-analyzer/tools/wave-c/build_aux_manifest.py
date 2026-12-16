@@ -81,14 +81,6 @@ LICENSES = {
         "license_text": "licenses/harmonixset-MIT.txt",
         "note": "annotations only (aux-annot.json); read through the Beat This! compilation; no audio.",
     },
-    "filosax": {
-        "name": "Filosax annotations",
-        "url": "https://github.com/dave-foster/filosax",
-        "version": "main (LICENSE text of the repository)",
-        "license": "CC0-1.0",
-        "license_text": "licenses/filosax-CC0-1.0.txt",
-        "note": "annotations only (aux-annot.json); read through the Beat This! compilation; no audio.",
-    },
     "groove_midi": {
         "name": "Groove MIDI Dataset annotations (the Beat This! beats of the recordings that are aux tracks)",
         "url": "https://magenta.tensorflow.org/datasets/groove",
@@ -109,7 +101,7 @@ LICENSES = {
 
 
 # The annotation-only datasets of `aux-annot.json` that have no audio track of their own.
-ANNOT_ONLY = ["salami", "harmonix", "filosax", "groove_midi"]
+ANNOT_ONLY = ["salami", "harmonix", "groove_midi"]
 
 
 def frozen_keys(manifest_path):

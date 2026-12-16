@@ -3,14 +3,14 @@
 Only the datasets of `wc_common.ANNOT_L1` are read, each with its own SPDX licence (design R4: L1
 only, no non-commercial or unclear licence):
 
-- SALAMI (CC0-1.0, `DDMAL/salami-data-public`), Harmonix Set (MIT, `urinieto/harmonixset`) and
-  Filosax (CC0-1.0, `dave-foster/filosax`): their own 70/30 split by group;
+- SALAMI (CC0-1.0, `DDMAL/salami-data-public`) and Harmonix Set (MIT, `urinieto/harmonixset`):
+  their own 70/30 split by group;
 - Groove MIDI and GuitarSet (CC-BY-4.0): the annotation of a recording that is also an audio track
   of the aux manifest takes **that track's group and split** (no recording is `aux-dev` here and
   `aux-holdout` there); the annotations that match no aux track are dropped, counted.
 
-The Beat This! annotations (MIT compilation) are the source of the three Beat This! datasets above;
-every other dataset in them (RWC, ASAP, Ballroom, Beatles, GTZAN, Hainsworth, HJDB, SIMAC, SMC,
+The Beat This! annotations (MIT compilation) are the source of the Beat This! datasets above;
+every other dataset in them (Filosax: non-commercial research only in its README; RWC, ASAP, Ballroom, Beatles, GTZAN, Hainsworth, HJDB, SIMAC, SMC,
 TapCorrect, JAAH, Candombe) is left out whole. Only annotations are used; no audio is read.
 
 Every entry says `license_tier: "L1"` and its SPDX `license`. The frozen test split: the entries
@@ -281,7 +281,7 @@ def selftest():
                           ("ballroom", ["ballroom_Albums-Cafe_Paradiso-05"]),
                           ("rwc", ["rwc_001"]),
                           ("harmonix", ["harmonix_0001_a", "harmonix_0002_b"]),
-                          ("filosax", ["filosax_x"]),
+                          ("filosax", ["filosax_x"]),  # NC in its README: left out
                           ("groove_midi", ["d1_s1_a", "d2_s1_b", "d9_s9_z"]),
                           ("guitarset", ["00_BN1_mix", "01_unknown_mix"]),
                           ("smc", ["smc_001"])):
@@ -299,10 +299,10 @@ def selftest():
         doc = build(bt, sal, mp, sp, amp, asp, pinned)
         keys = {e["key"] for e in doc["entries"]}
         # R4: gtzan, ballroom, rwc and smc are not L1 and are not here at all.
-        assert keys == {"harmonix:0001_a", "harmonix:0002_b", "filosax:x", "groove_midi:d1_s1_a", "groove_midi:d2_s1_b", "guitarset:00_BN1_mix", "salami:7"}, keys
-        assert doc["excluded_license"] == {"ballroom": 1, "gtzan": 2, "rwc": 1, "smc": 1}, doc["excluded_license"]
+        assert keys == {"harmonix:0001_a", "harmonix:0002_b", "groove_midi:d1_s1_a", "groove_midi:d2_s1_b", "guitarset:00_BN1_mix", "salami:7"}, keys
+        assert doc["excluded_license"] == {"ballroom": 1, "filosax": 1, "gtzan": 2, "rwc": 1, "smc": 1}, doc["excluded_license"]
         assert doc["unmatched_audio"] == {"groove_midi": 1, "guitarset": 1}
-        assert doc["excluded_test"] == {ds: 0 for ds in ("filosax", "groove_midi", "guitarset", "harmonix", "salami")}
+        assert doc["excluded_test"] == {ds: 0 for ds in ("groove_midi", "guitarset", "harmonix", "salami")}
         assert all(e["license_tier"] == "L1" and e["license"] == wc.ANNOT_L1[e["dataset"]] for e in doc["entries"])
         # The recordings of the aux manifest keep their split and group, whatever a group split would say.
         by = {e["key"]: e for e in doc["entries"]}

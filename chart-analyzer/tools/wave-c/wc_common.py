@@ -18,10 +18,10 @@ AUX_DEV = "aux-dev"
 AUX_HOLDOUT = "aux-holdout"
 # The annotation-only datasets of the aux corpus and their SPDX licences (design R4: L1 only). A
 # dataset that is not here is never read: its upstream licence is non-commercial, or not clear.
+# (Filosax: the repository says CC0-1.0, the dataset's README says non-commercial research only: out.)
 ANNOT_L1 = {
     "salami": "CC0-1.0",
     "harmonix": "MIT",
-    "filosax": "CC0-1.0",
     "groove_midi": "CC-BY-4.0",
     "guitarset": "CC-BY-4.0",
 }

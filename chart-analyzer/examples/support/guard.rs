@@ -339,11 +339,11 @@ pub const AUX_SPLIT_SHA256: &str =
     "d26b5c9aaac41317cd9ff895ce6ee94bc914dffd4e20a7d15cea80dfe671a3a1";
 /// SHA-256 of `aux-annot.json` (the annotation-only corpus of S5 and S7), pinned with the others.
 pub const AUX_ANNOT_SHA256: &str =
-    "695bbc1c0f6f964f0074793dfbcfeb69b46224da80dfd06c85bfbd6458de6745";
+    "4a5ebdb4de4b3a2ddccea7b701db986c7eab818b4ec760b023d29d36db7b3f4e";
 /// SHA-256 of `aux-licenses.json` (the licence of each dataset, with its tier and SPDX name),
 /// pinned with the others; the annotation corpus is read only with it.
 pub const AUX_LICENSES_SHA256: &str =
-    "d8cac51b24e2dc7d130e99ee94b92e60a8d89e771e05f75099e9f44a59624a98";
+    "067a3f27d46921dda431e64b721b77061b2a4d530da314811312a14745db70b9";
 /// The datasets of licence tier L2 (non-commercial, or no clear licence) that the owner has
 /// approved (design R4). Empty: R4 is "L1 only", and a row of any other tier is refused.
 pub const AUX_L2_WHITELIST: [&str; 0] = [];
