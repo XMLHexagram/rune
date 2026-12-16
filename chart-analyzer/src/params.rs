@@ -296,7 +296,7 @@ impl Default for Params {
             raw_low: flux(30.0, 160.0, 2),
             raw_mid: flux(160.0, 4000.0, 2),
             raw_high: flux(5000.0, 11000.0, 2),
-            raw_harmonic: flux(250.0, 5000.0, 4),
+            raw_harmonic: flux(250.0, 5000.0, 1),
             band_low: flux(30.0, 160.0, 2),
             band_mid: flux(160.0, 4000.0, 2),
             band_high: flux(5000.0, 11000.0, 2),
