@@ -26,7 +26,7 @@ use std::path::Path;
 mod p5_ledger;
 use p5_ledger::{
     Dest, Disk, Env, Migration, WaveA, WaveC, WaveCKind, WaveKind, audit_holds,
-    check_wave_c_new_rows, cited_lines, class, covers_every_frozen_id_once, delete, dest_of,
+    check_wave_c_new_rows_staged, cited_lines, class, covers_every_frozen_id_once, delete, dest_of,
     destinations_hold, effective_migrations, effective_migrations_wave_c, evidence_and_labels_hold,
     inline_cell_holds, is_class_for, is_inline, keep_none, literals, mirrors_hold,
     none_ratchet_holds, table_rows, wave_a_none_values, wave_a_table_holds, wave_c_table_holds,
@@ -1210,7 +1210,19 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 0] = [];
+const WAVE_C: [WaveC; 1] = [WaveC {
+    // The live `feel` band, a row that was missed before Wave C: the literal at
+    // `scene/audio.rs:150` is the analyzer's `Params::feel_band`. It becomes a defined mirror at
+    // C1e; until then the test holds the two literals equal, and W-C3 holds the analyzer's row not
+    // to be `none` at C3.
+    id: "live feel band",
+    kind: WaveCKind::NewRow,
+    dest: Dest::Class("C (mirror: Params::feel_band)"),
+    value: "(0.5..=12.0)",
+    parent: "",
+    evidence: "test:the_live_feel_band_is_the_analyzers_feel_band",
+    commit: "4dafbe944",
+}];
 
 /// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
 /// starts (C0).
@@ -1270,6 +1282,39 @@ fn wave_c_left_by_scope() -> (usize, usize) {
 }
 
 #[test]
+fn the_live_feel_band_is_the_analyzers_feel_band() {
+    // `scene/audio.rs:150` reads `(0.5..=12.0).contains(&f)`: the band of `Params::feel_band`.
+    let (low, high) = chart_analyzer::Params::default().feel_band;
+    let text = read("src/scene/audio.rs");
+    let line = text.lines().nth(149).expect("scene/audio.rs has line 150");
+    // The line is in `measure`, the function the row names.
+    let function = "measure";
+    assert!(
+        text.lines()
+            .take(149)
+            .any(|l| l.contains(&format!("fn {function}("))),
+        "no `fn {function}` before scene/audio.rs:150"
+    );
+    assert!(
+        line.contains(&format!("({low:?}..={high:?}).contains(&f)")),
+        "the band at scene/audio.rs:150 is not the analyzer's feel_band ({low:?}, {high:?}): {line}"
+    );
+}
+
+#[test]
+fn the_ledger_of_this_crate_reads_the_aux_guard_of_the_analyzer() {
+    // The aux hashes are declared in `chart-analyzer/examples/support/guard.rs`; a ledger of
+    // another crate finds it from the repository root.
+    let guard = p5_ledger::aux_guard_text(&Disk::here());
+    for name in p5_ledger::AUX_HASH_NAMES {
+        assert!(
+            guard.contains(&format!("pub const {name}")),
+            "{name} is not declared"
+        );
+    }
+}
+
+#[test]
 fn wave_c_moves_are_declared_and_evidenced() {
     let disk = Disk::here();
     let before = effective_before_wave_c();
@@ -1284,7 +1329,7 @@ fn wave_c_moves_are_declared_and_evidenced() {
                 .zip(FROZEN_NONE_INLINE_VALUES.iter().copied()),
         )
         .collect();
-    check_wave_c_new_rows(&WAVE_C, &before, &frozen, &env(&disk)).unwrap();
+    check_wave_c_new_rows_staged(&WAVE_C, &before, &frozen, &env(&disk), WAVE_C_FINAL).unwrap();
 }
 
 #[test]

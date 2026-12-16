@@ -1977,6 +1977,18 @@ pub const AUX_HASH_NAMES: [&str; 3] = [
 /// The file that declares the aux hashes.
 pub const AUX_GUARD_FILE: &str = "examples/support/guard.rs";
 
+/// Where the guard is from another crate of the workspace (the visualizer ledger reads it too).
+pub const AUX_GUARD_FILE_FROM_ROOT: &str = "chart-analyzer/examples/support/guard.rs";
+
+/// The text of the file that declares the aux hashes: `examples/support/guard.rs` of this crate, or
+/// else the one of `chart-analyzer`, read from the repository root.
+pub fn aux_guard_text(files: &dyn Files) -> String {
+    files
+        .read(AUX_GUARD_FILE)
+        .or_else(|| files.read(AUX_GUARD_FILE_FROM_ROOT))
+        .unwrap_or_default()
+}
+
 fn commit_ok(hash: &str) -> bool {
     (7..=40).contains(&hash.len()) && hash.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -2000,6 +2012,7 @@ fn wave_c_class_holds(
     w: &WaveC,
     label: &'static str,
     base_place: &'static str,
+    inline_mirror: bool,
     env: &Env,
 ) -> Result<(), String> {
     let id = w.id;
@@ -2045,7 +2058,7 @@ fn wave_c_class_holds(
             ));
         }
         // Declared in code, as a `const`: a comment that names the hash does not count.
-        let guard = scan(&env.files.read(AUX_GUARD_FILE).unwrap_or_default()).0;
+        let guard = scan(&aux_guard_text(env.files)).0;
         if !aux
             .iter()
             .any(|h| AUX_HASH_NAMES.contains(h) && guard.contains(&format!("const {h}")))
@@ -2074,8 +2087,13 @@ fn wave_c_class_holds(
                 .any(|k| p.starts_with(k))
         })
         .collect();
+    // A mirror of an inline literal has no `const` that the code defines as the target, so the
+    // mirror check of the P5 labels cannot read it; its target is resolved by
+    // [`new_row_mirror_holds`], and a test must pin it like a derivation.
     let dest_label: &'static str = if label == WAVE_C_PROXY_LABEL {
         "D (fit)"
+    } else if inline_mirror {
+        "C (derivation: mirror of an inline literal)"
     } else {
         label
     };
@@ -2138,7 +2156,7 @@ pub fn wave_c_table_holds(
                 if w.value.is_empty() || !w.parent.is_empty() {
                     return Err(format!("{id}: new evidence has a value and no parent"));
                 }
-                wave_c_class_holds(w, label, base.place, env)?;
+                wave_c_class_holds(w, label, base.place, false, env)?;
             }
             (WaveCKind::Mirror { target }, Dest::Class(label)) => {
                 if target.trim().is_empty() {
@@ -2169,7 +2187,7 @@ pub fn wave_c_table_holds(
                         "W-C3: {id}: the target {target} is still `none` at C3"
                     ));
                 }
-                wave_c_class_holds(w, label, base.place, env)?;
+                wave_c_class_holds(w, label, base.place, false, env)?;
             }
             (WaveCKind::StructuralDelete { mechanism_test }, Dest::Delete) => {
                 if mechanism_test.trim().is_empty() {
@@ -2252,6 +2270,58 @@ pub fn check_wave_c_new_rows(
     frozen: &[(&str, &str)],
     env: &Env,
 ) -> Result<(), String> {
+    check_wave_c_new_rows_staged(wave, effective, frozen, env, false)
+}
+
+/// The mirror target of a `C (mirror: T)` label, `""` for any other label.
+fn mirror_target(label: &str) -> &str {
+    split_label(label)
+        .1
+        .and_then(|n| n.strip_prefix("mirror:"))
+        .map_or("", str::trim)
+}
+
+/// The target of a mirror row born in Wave C: a row of the crate's `PARAMS.md`, or, for
+/// `Params::...`, a row of `chart-analyzer/PARAMS.md` (the analyzer is the other crate). It exists,
+/// and at C3 (`final_stage`, W-C3) its class is not `none`.
+fn new_row_mirror_holds(
+    id: &str,
+    target: &str,
+    final_stage: bool,
+    env: &Env,
+) -> Result<(), String> {
+    if target.is_empty() {
+        return Err(format!("{id}: a mirror names its target"));
+    }
+    let class = if target.starts_with("Params::") {
+        let md = env.files.read("chart-analyzer/PARAMS.md").ok_or_else(|| {
+            format!("{id}: the target {target} is in chart-analyzer/PARAMS.md, which is not found")
+        })?;
+        table_rows(&md)
+            .into_iter()
+            .find(|r| r.name == target)
+            .map(|r| r.class)
+    } else {
+        row_of(&env.rows, target)?.map(|r| r.class.clone())
+    };
+    let class = class.ok_or_else(|| format!("{id}: the mirror target {target} is not a row"))?;
+    if final_stage && class_word_of(&class) == "none" {
+        return Err(format!(
+            "W-C3: {id}: the target {target} is still `none` at C3"
+        ));
+    }
+    Ok(())
+}
+
+/// [`check_wave_c_new_rows`] at a stage: `final_stage` is the C3 check (W-C3), where the target of
+/// a mirror row, in this crate or in `chart-analyzer`, must not be `none`.
+pub fn check_wave_c_new_rows_staged(
+    wave: &[WaveC],
+    effective: &[Migration],
+    frozen: &[(&str, &str)],
+    env: &Env,
+    final_stage: bool,
+) -> Result<(), String> {
     fn norm(s: &str) -> String {
         symbol(s)
             .chars()
@@ -2306,7 +2376,12 @@ pub fn check_wave_c_new_rows(
                 return Err(format!("{id}: is the old row {} under a new name", m.id));
             }
         }
-        wave_c_class_holds(w, label, "", env)?;
+        let target = mirror_target(label);
+        let inline_mirror = class_word_of(label) == "C" && label.contains("mirror:");
+        if inline_mirror {
+            new_row_mirror_holds(id, target, final_stage, env)?;
+        }
+        wave_c_class_holds(w, label, "", inline_mirror, env)?;
     }
     Ok(())
 }
@@ -3711,6 +3786,7 @@ fn pins_mirror() { assert_eq!(MIRROR, 0.5); }
 | name | where | value | unit | class | source | note |
 |---|---|---|---|---|---|---|
 | renamed lag | a.rs:`pick` | 2 frames back |  | C (structural: pins_newc) | t | n |
+| mirror band | a.rs:`pick` | (0.5..=12.0) |  | C (mirror: Params::feel_band) | t | n |
 ";
 
     const WC_TESTS_RS: &str = "\
@@ -3723,7 +3799,7 @@ fn mechanism() { replacement(); let _ = PARENT; }
 #[test]
 fn pins_newc() { assert_eq!(NEWC, 1); let _ = NEWD; let _ = NEWN; let _ = NEWE; let _ = OLDNAME; }
 #[test]
-fn pins_mir() { assert_eq!(MIR, 0.5); }
+fn pins_mir() { assert_eq!(MIR, 0.5); pick(); }
 #[test]
 fn pins_target() { assert_eq!(TARGET, 7); }
 ";
@@ -4122,6 +4198,59 @@ fn pins_target() { assert_eq!(TARGET, 7); }
         let eff = effective_migrations_wave_c(&wc_table(), &[del]);
         assert_eq!(dest_of(&eff, "CLS"), Some(Dest::Delete));
         assert_eq!(eff[0].value, "6", "the literal that must be gone");
+    }
+
+    const WC_OTHER_PARAMS_MD: &str = "\
+| name | file:line | value | unit | class | source | note |
+|---|---|---|---|---|---|---|
+| `Params::feel_band` | `p.rs:1` | `(0.5, 12.0)` |  | none (underpowered) | none | n |
+| `Params::lag` | `p.rs:2` | `2` |  | C (structural: pins_target) | t | n |
+";
+
+    #[test]
+    fn rule_wc3_a_new_mirror_row_resolves_its_target_in_the_other_crate() {
+        let mut files = wc_files(WC_GUARD);
+        files
+            .0
+            .insert("chart-analyzer/PARAMS.md".into(), WC_OTHER_PARAMS_MD.into());
+        let env = wc_env(&files);
+        let mut row = wc(
+            "mirror band",
+            WaveCKind::NewRow,
+            Dest::Class("C (mirror: Params::feel_band)"),
+            "test:pins_mir",
+        );
+        row.value = "(0.5..=12.0)";
+        let run = |w: WaveC, fin: bool, env: &Env| {
+            check_wave_c_new_rows_staged(&[w], &wc_table(), &[], env, fin)
+        };
+        // Before C3 the target may still be `none`; at C3 it may not (W-C3).
+        assert_eq!(run(row, false, &env), Ok(()));
+        let e = run(row, true, &env).unwrap_err();
+        assert!(e.contains("W-C3") && e.contains("still `none`"), "{e}");
+        // A target that is not `none` passes at C3, and a target that is no row never does.
+        files.0.insert(
+            "chart-analyzer/PARAMS.md".into(),
+            WC_OTHER_PARAMS_MD.replace("none (underpowered)", "C (structural: pins_target)"),
+        );
+        assert_eq!(run(row, true, &wc_env(&files)), Ok(()));
+        let mut ghost = row;
+        ghost.dest = Dest::Class("C (mirror: Params::ghost)");
+        let e = run(ghost, false, &wc_env(&files)).unwrap_err();
+        assert!(e.contains("not a row") || e.contains("class cell"), "{e}");
+        // The analyzer's file is not found: refused, not skipped.
+        files.0.remove("chart-analyzer/PARAMS.md");
+        let e = run(row, false, &wc_env(&files)).unwrap_err();
+        assert!(e.contains("not found"), "{e}");
+    }
+
+    #[test]
+    fn the_aux_guard_is_read_from_this_crate_or_from_the_analyzer() {
+        let own = Mem::new(&[("examples/support/guard.rs", "own")]);
+        assert_eq!(aux_guard_text(&own), "own");
+        let other = Mem::new(&[(AUX_GUARD_FILE_FROM_ROOT, "analyzer")]);
+        assert_eq!(aux_guard_text(&other), "analyzer");
+        assert_eq!(aux_guard_text(&Mem::new(&[])), "");
     }
 
     #[test]

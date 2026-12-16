@@ -21,9 +21,9 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, WaveB, WaveC, WaveKind, audit_holds, check_wave_c_new_rows,
-    class, compat_v1_file_rows, covers_every_frozen_id_once, delete, deletes, dest_of,
-    destinations_hold, effective_migrations, effective_migrations_wave_c,
+    Dest, Disk, Env, Migration, WaveA, WaveB, WaveC, WaveKind, audit_holds,
+    check_wave_c_new_rows_staged, class, compat_v1_file_rows, covers_every_frozen_id_once, delete,
+    deletes, dest_of, destinations_hold, effective_migrations, effective_migrations_wave_c,
     effective_migrations_waves, evidence_and_labels_hold, inline_cell_holds, inline_rows,
     is_class_for, is_inline, keep_none, mirrors_hold, none_ratchet_holds, relocate, table_rows,
     wave_a_left_none, wave_a_none_values, wave_a_table_holds, wave_b_table_holds, wave_c_left_none,
@@ -1458,7 +1458,8 @@ fn wave_c_moves_are_declared_and_evidenced() {
     let disk = Disk::here();
     let before = effective_before_wave_c();
     wave_c_table_holds(&WAVE_C, &before, &env(&disk), WAVE_C_FINAL).unwrap();
-    check_wave_c_new_rows(&WAVE_C, &before, &FROZEN_NONE, &env(&disk)).unwrap();
+    check_wave_c_new_rows_staged(&WAVE_C, &before, &FROZEN_NONE, &env(&disk), WAVE_C_FINAL)
+        .unwrap();
 }
 
 #[test]
