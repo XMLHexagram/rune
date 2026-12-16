@@ -57,7 +57,7 @@ How the trace was made. For each value: every use in `src/` (by name), the field
 | `AUDIBLE_FULL` | 0.25 | `audible` (`bind/sources.rs:25`) → the `audible` input of `armillary`, `crt-wall`, `emoji-tunnel`, `growth`, `neon-street`, `paperclip` and `torii-sea` | `heard = audible > 0.3` (`armillary.rs:756`, `crt_wall.rs:758`, `emoji_tunnel.rs:782`, `neon_street.rs:729`): a discrete move or a beat step is made only while it holds. So the value decides at which loudness the scenes treat the music as silent | fails: it decides silence, so the row is `none (no truth: silence)` |
 | `director.cadence.below` | 0.35 | `Decider::tier_at` (`bind/runtime.rs:710`) → `tier` (`runtime.rs:700`) | the tier: `seconds`, `sizes`, `suits` (class E rows of this file) | passes: the cut interval and the look are the director's own scheduling; the tier emits none of the events of the criterion |
 | `director.cadence.above` | 0.71 | as `below` | as `below` | passes |
-| `section accent strength` | clamp(0.5, 1.0) | `Chart::events_in` (`chart.rs:1158`), the accent events of the three scenes above | the strength of a section start's accent. No shipped scene filters an accent by its strength (`.max(0.1)` or `clamp(0.1, 1.0)` only). The section itself is emitted by the chart, not by this clamp | passes |
+| `section accent strength` | clamp(0.5, 1.0) | `Chart::events_in` (`chart.rs:1167`), the accent events of the three scenes above | the strength of a section start's accent. No shipped scene filters an accent by its strength (`.max(0.1)` or `clamp(0.1, 1.0)` only). The section itself is emitted by the chart, not by this clamp | passes |
 
 The cadence rows `seconds`, `gap` and `lead` of the same file are already class E (Phase 4); the two thresholds here are the ones that choose the tier they apply to.
 
@@ -136,8 +136,8 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 
 | ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
 |---|---|---|---|---|
-| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1677` (tick +1) | no |
-| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1682` (tick) | no |
+| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1686` (tick +1) | no |
+| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1691` (tick) | no |
 | `SILENT_LOUDNESS` | visualizer | deleted (was `src/chart.rs:48` at `60f0c667d`) | at that commit: loudness under which a span counts as silent: `src/chart.rs:1305` (silent); deleted in Wave A A2a (a dedup): `silent` reads `chart_analyzer::SILENCE`, the default of `Params::silence` | no |
 | `SILENT_SPAN` | visualizer | deleted (was `src/chart.rs:51` at `c0ae77750`) | at that commit: the span of loudness under the silence that made the song silent; deleted in Wave C C1c (`P5-PARAMS.md#wc-c1c`): the chart carries its silent spans | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:70` | weight of a section's rank against its energy in the section level: `src/chart.rs:75` (section_level) | no |
@@ -236,7 +236,7 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 | `ENERGY_LONG_SECONDS` | visualizer | `src/rhythm.rs:80` | time constant of the long live power average (energy): `src/rhythm.rs:372` (step) | no: kick/snare/hat/energy pass through `trusted_rhythm` unchanged |
 | `SILENT_POWER` | visualizer | deleted (was `src/rhythm.rs:71` at `c0ae77750`) | at that commit: power under which the live energy was 0; deleted in Wave C C1c (`P5-PARAMS.md#wc-c1c`): the K-weighted absolute gate `silent_power()` | no |
 | `onset event strength` | visualizer | deleted (was `src/chart.rs:1019` at `b35c79c93`) | at that commit: the strength a scene gets for a low, mid or high chart onset event, clamped to 0.05..1: `src/chart.rs:1019` (events_in); deleted in Wave C C1a (bytes-identical): the chart's own event strength is at least `pick_floor` (0.2), so the 0.05 never bound; `events_in` clamps to 0..1 as it does a beat's (`P5-PARAMS.md#wc-c1a`) | no |
-| `section accent strength` | visualizer | `src/chart.rs:1203` | the strength a scene gets for a section-start accent event: `src/chart.rs:1203` (events_in: a section start's accent strength is the section energy clamped to 0.5..1), read as `ev.strength` by the same three scenes for the `Accent` kind (EV_ACCENT) | no |
+| `section accent strength` | visualizer | `src/chart.rs:1212` | the strength a scene gets for a section-start accent event: `src/chart.rs:1212` (events_in: a section start's accent strength is the section energy clamped to 0.5..1), read as `ev.strength` by the same three scenes for the `Accent` kind (EV_ACCENT) | no |
 | `feel to tempo, 3 Hz and 7 Hz` | visualizer | `src/scene/signals.rs:456` | the feel values that stand for the slowest and the fastest tempo when no beat is trusted: `src/scene/signals.rs:456` (tempo_from_feel: (feel - 3) / 4 clamped to 0..1; called from `follow` at line 546) | no |
 
 ## Live CPU
