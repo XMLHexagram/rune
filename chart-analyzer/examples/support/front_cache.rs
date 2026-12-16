@@ -590,6 +590,19 @@ mod tests {
         let mut b = Params::default();
         b.raw_low.lag += 1;
         assert_ne!(cache_key(&a), cache_key(&b));
+        // The four fields of Wave B (`P5-PARAMS.md#wave-b`) each move the key on their own.
+        type Set = fn(&mut Params);
+        let moves: [(&str, Set); 4] = [
+            ("compression", |p| p.compression += 1.0),
+            ("raw_mid.lag", |p| p.raw_mid.lag += 1),
+            ("raw_harmonic.lag", |p| p.raw_harmonic.lag += 1),
+            ("chroma_compression", |p| p.chroma_compression += 1.0),
+        ];
+        for (name, set) in moves {
+            let mut d = Params::default();
+            set(&mut d);
+            assert_ne!(cache_key(&a), cache_key(&d), "{name} is in the key");
+        }
         let mut c = Params::default();
         c.prior_bpm += 1.0;
         assert_eq!(
