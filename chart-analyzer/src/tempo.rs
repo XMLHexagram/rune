@@ -13,7 +13,7 @@ use crate::np::{argmax, argmin, hanning, mean, round_half_even, std};
 use crate::operators::{AcfEngine, AcfNorm, PadMode};
 use crate::params::Params;
 use crate::prior::SanitizedPrior;
-use crate::sweep::{floor_of, half, lag, peak, tail};
+use crate::sweep::{half, peak, tail};
 
 /// The windows of `window_acfs`: the normalised autocorrelation of each, its centre time and its activity (the standard deviation there).
 pub struct Windows {
@@ -39,22 +39,23 @@ fn cached_r2c_plan(n: usize) -> RealFftForward {
     Arc::clone(guard.entry(n).or_insert(plan))
 }
 
-/// The longest lag (in frames) `window_acfs` keeps: four beats of the slowest tempo, or the longest
-/// multiple of the slowest lag `tempo_scores` reads when that is more than four (the default's
-/// multiples stop at 4, and its length is what it always was), with the multiple's own radius and room.
-/// With the default `Params` it is 485 lags (a test pins it).
+/// The longest lag (in frames) `window_acfs` keeps: the furthest one the readers of the rows
+/// read, and no more. `tempo_scores` reads each multiple `m` of the slowest lag up to
+/// `round(m * lag_max)` and its radius `int(0.5 (m - 1))` further; the clarity of
+/// `tempo_diag_with_prior` reads the double of the slowest lag and `peak` frames past it (the
+/// reach `2 * lag_max + 2`). With the default `Params` that is 481 lags (a test pins it, and that a
+/// shorter row gives the same scores, to the bit). A reach past the segment's own length overlaps
+/// nothing, so it stops there; the clamp is made on the float, so a huge multiple neither
+/// overflows nor asks for a huge row.
 fn acf_lags(p: &Params) -> usize {
-    let longest = floor_of(&p.multiples, 4.0_f64);
-    let four = (lag(4.0) * 60.0 / p.min_bpm * FPS) as usize + 4;
-    if longest <= lag(4.0) {
-        return four;
-    }
-    // Nothing past the window's own length overlaps, so the reach stops there; the clamp is
-    // made on the float, so a huge multiple neither overflows nor asks for a huge row.
-    let radius = half(0.5) * (longest - 1.0);
-    let wanted = (longest * 60.0 / p.min_bpm * FPS).ceil() + radius + 4.0;
+    let lag_max = (60.0 / p.min_bpm * FPS) as usize;
+    let clarity = (2 * lag_max + 2) as f64;
+    let reach = p.multiples.iter().fold(clarity, |reach, &(m, _)| {
+        let radius = if m > 1.0 { half(0.5) * (m - 1.0) } else { 0.0 };
+        reach.max(round_half_even(m * lag_max as f64) + radius.trunc())
+    });
     let cap = tempo_window(p).saturating_sub(1) as f64;
-    (wanted.min(cap) as usize).max(four)
+    reach.min(cap.max(clarity)) as usize
 }
 
 /// `window_acfs(odf)`: the autocorrelation of the onset strength over 8 s windows a second
@@ -614,13 +615,13 @@ mod tests {
 
     #[test]
     fn a_multiple_above_four_sizes_the_autocorrelation_and_does_not_panic() {
-        // The default keeps four beats of the slowest tempo (485 frames), as it always did.
-        assert_eq!(acf_lags(&Params::default()), 485);
+        // The default keeps the reach of the readers (481 lags, where it kept 485 before).
+        assert_eq!(acf_lags(&Params::default()), 481);
         let long = Params {
             multiples: vec![(1.0, 1.0), (5.0, 1.0)],
             ..Params::default()
         };
-        assert!(acf_lags(&long) > 485 + 100);
+        assert!(acf_lags(&long) > 481 + 100);
         assert_eq!(long.validate(), Ok(()));
         // Ten seconds of clicks at 120 bpm.
         let x: Vec<f32> = (0..10 * crate::front::SR)
@@ -999,7 +1000,9 @@ mod tests {
             .unwrap()
             .max(2 * lag_max + 2);
         assert_eq!((lag_max, reach), (120, 481));
-        assert!(reach <= acf_lags(&p), "{reach} vs {}", acf_lags(&p));
+        // The window is the reach: no lag the readers do not read, none of theirs left out.
+        assert_eq!(reach, acf_lags(&p), "{reach} vs {}", acf_lags(&p));
+        assert_eq!(acf_lags(&p), 4 * lag_max + 1);
         let x: Vec<f64> = (0..p.tempo_win as usize * 3 * FPS as usize)
             .map(|i| {
                 if i % 53 < 3 {

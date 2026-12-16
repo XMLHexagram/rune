@@ -1146,6 +1146,11 @@ fn evidence_part_ok(part: &str, m: &Migration, env: &Env) -> Result<(), String> 
         "test" => {
             let body = find_test(env.files, arg).map_err(|e| format!("{id}: {e}"))?;
             if is_inline(id) {
+                // A deleted inline row has no row left: the test is the mechanism that took its
+                // place (it exists, which `find_test` has shown).
+                if m.dest == Dest::Delete && row_of(&env.rows, id)?.is_none() {
+                    return Ok(());
+                }
                 let row = row_of(&env.rows, id)?
                     .ok_or_else(|| format!("{id}: the test names an inline row with no row"))?;
                 let syms = inline_symbols(row, env.files);

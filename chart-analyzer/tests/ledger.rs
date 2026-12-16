@@ -21,7 +21,7 @@ use chart_analyzer::Params;
 
 mod p5_ledger;
 use p5_ledger::{
-    Dest, Disk, Env, Migration, WaveA, WaveB, WaveC, WaveKind, audit_holds,
+    Dest, Disk, Env, Migration, WaveA, WaveB, WaveC, WaveCKind, WaveKind, audit_holds,
     check_wave_c_new_rows_staged, class, compat_v1_file_rows, covers_every_frozen_id_once, delete,
     deletes, dest_of, destinations_hold, effective_migrations, effective_migrations_wave_c,
     effective_migrations_waves, evidence_and_labels_hold, inline_cell_holds, inline_rows,
@@ -1366,7 +1366,50 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 0] = [];
+const WAVE_C: [WaveC; 4] = [
+    // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
+    // a commit cannot name itself.
+    WaveC {
+        id: "Params::min_kernel",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: Foote's kernel has a unit either side of its centre, so a kernel is at least one unit)",
+        ),
+        value: "1",
+        parent: "",
+        evidence: "test:a_kernel_and_a_section_are_at_least_one_unit;anchor:P5-PARAMS.md#wc-c1a",
+        commit: "b35c79c93",
+    },
+    WaveC {
+        id: "Params::min_section_units",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("C (derivation: a section is at least one unit)"),
+        value: "1",
+        parent: "",
+        evidence: "test:a_kernel_and_a_section_are_at_least_one_unit;anchor:P5-PARAMS.md#wc-c1a",
+        commit: "b35c79c93",
+    },
+    WaveC {
+        id: "tempo lag window",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("C (derivation: the furthest lag the readers read)"),
+        value: "the furthest lag read: 2 lag_max + 2, or round(m lag_max) + 0.5 (m - 1)",
+        parent: "",
+        evidence: "test:the_default_window_holds_every_read_and_a_window_of_the_reach_reads_the_same;anchor:P5-PARAMS.md#wc-c1a",
+        commit: "b35c79c93",
+    },
+    WaveC {
+        id: "pick minimum average window",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class(
+            "C (derivation: a mean centred on a frame has a frame either side, 2 * 1 + 1)",
+        ),
+        value: "3 frames",
+        parent: "",
+        evidence: "test:the_minimum_average_window_is_a_centred_mean_and_pick_never_meets_it;anchor:P5-PARAMS.md#wc-c1a",
+        commit: "b35c79c93",
+    },
+];
 
 /// Rows of class `none` in `PARAMS.md` when Wave C starts (C0), 122 less the Phase 5 moves and
 /// the Wave A moves.
@@ -1375,7 +1418,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 71;
+const NONE_CEILING_CA: usize = 67;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

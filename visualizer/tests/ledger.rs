@@ -683,6 +683,13 @@ fn the_frozen_inline_values_go_with_the_frozen_inline_names() {
     // Each is the value cell of its row today (none moves at 5a).
     let md = read("PARAMS.md");
     for (name, value) in FROZEN_NONE_INLINE.iter().zip(FROZEN_NONE_INLINE_VALUES) {
+        // A row that Wave C deletes is gone from `PARAMS.md` (its entry is checked there).
+        if WAVE_C
+            .iter()
+            .any(|w| w.id == *name && w.dest == Dest::Delete)
+        {
+            continue;
+        }
         let row = table_rows(&md)
             .into_iter()
             .find(|r| r.name == *name)
@@ -1210,19 +1217,34 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 1] = [WaveC {
-    // The live `feel` band, a row that was missed before Wave C: the literal at
-    // `scene/audio.rs:150` is the analyzer's `Params::feel_band`. It becomes a defined mirror at
-    // C1e; until then the test holds the two literals equal, and W-C3 holds the analyzer's row not
-    // to be `none` at C3.
-    id: "live feel band",
-    kind: WaveCKind::NewRow,
-    dest: Dest::Class("C (mirror: Params::feel_band)"),
-    value: "(0.5..=12.0)",
-    parent: "",
-    evidence: "test:the_live_feel_band_is_the_analyzers_feel_band",
-    commit: "4dafbe944",
-}];
+const WAVE_C: [WaveC; 2] = [
+    WaveC {
+        // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
+        // name itself.
+        id: "onset event strength",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "onset_event_strengths_are_the_streams_own_and_at_least_the_pick_floor",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:onset_event_strengths_are_the_streams_own_and_at_least_the_pick_floor;anchor:P5-PARAMS.md#wc-c1a",
+        commit: "b35c79c93",
+    },
+    WaveC {
+        // The live `feel` band, a row that was missed before Wave C: the literal at
+        // `scene/audio.rs:150` is the analyzer's `Params::feel_band`. It becomes a defined mirror at
+        // C1e; until then the test holds the two literals equal, and W-C3 holds the analyzer's row not
+        // to be `none` at C3.
+        id: "live feel band",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class("C (mirror: Params::feel_band)"),
+        value: "(0.5..=12.0)",
+        parent: "",
+        evidence: "test:the_live_feel_band_is_the_analyzers_feel_band",
+        commit: "4dafbe944",
+    },
+];
 
 /// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
 /// starts (C0).
@@ -1232,7 +1254,7 @@ const NONE_START_VZ_OUT: usize = 13;
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 35;
+const NONE_CEILING_VZ: usize = 34;
 const NONE_CEILING_VZ_OUT: usize = 13;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.

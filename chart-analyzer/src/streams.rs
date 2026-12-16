@@ -22,6 +22,8 @@ use std::array;
 /// `peak_pick` `wait`), so a plateau of equal values gives one event, at its first frame.
 pub fn pick(odf: &[f64], gap: f64, p: &Params) -> Vec<[f64; 2]> {
     let w = 1.max((gap * FPS) as usize);
+    // A centred mean has a frame either side of its own (2 * 1 + 1): `validate` refuses a
+    // `pick_average` under that, so the `max` never binds.
     let average = 3.max((p.pick_average * 2.0 * FPS) as usize);
     peak_pick(odf, w, average, p.pick_delta, p.pick_floor)
         .into_iter()
@@ -145,6 +147,34 @@ pub fn lead_stream(
 
 #[cfg(test)]
 mod tests {
+    /// `pick minimum average window` (`3.max(...)`): a mean centred on a frame has a frame either
+    /// side of it, 2 * 1 + 1 = 3. `validate` refuses a `pick_average` under that, so the `max` of
+    /// `pick` never binds: the window is the one `pick_average` says, for every `Params` that
+    /// validates.
+    #[test]
+    fn the_minimum_average_window_is_a_centred_mean_and_pick_never_meets_it() {
+        // 0.015 s is 3.0 frames over (the frame rate is 100.4 Hz): the least window there is.
+        let least = 0.015;
+        let p = Params {
+            pick_average: least,
+            ..Params::default()
+        };
+        assert_eq!(p.validate(), Ok(()));
+        assert!((p.pick_average * 2.0 * FPS) as usize >= 3);
+        let below = Params {
+            pick_average: 0.014,
+            ..Params::default()
+        };
+        assert!(below.validate().is_err());
+        // A curve with one clear peak: `pick` on the least window gives it, and the frames it
+        // reads either side are the window's own.
+        let mut odf = vec![0.0; 100];
+        odf[50] = 1.0;
+        let events = pick(&odf, 0.06, &p);
+        assert_eq!(events.len(), 1);
+        assert!((events[0][0] - 0.5).abs() < 0.01, "{events:?}");
+    }
+
     use super::*;
 
     #[test]

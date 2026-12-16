@@ -157,10 +157,12 @@ pub struct Params {
     /// The loudness's weight against the chroma's and timbre's.
     pub loud_weight: f64,
     /// The self-similarity is compared this many seconds either side of a point, at least
-    /// `min_kernel` units.
+    /// `min_kernel` units. A kernel has at least one unit either side (Foote's definition), which
+    /// is the default: the seconds decide wherever a unit is shorter than `compare_seconds`.
     pub compare_seconds: f64,
     pub min_kernel: usize,
-    /// Sections are at least this long (s), at least `min_section_units` units.
+    /// Sections are at least this long (s), at least `min_section_units` units (one: a section
+    /// is at least a unit, which is the default).
     pub section_seconds: f64,
     pub min_section_units: usize,
     /// A novelty peak counts from this height.
@@ -354,9 +356,9 @@ impl Default for Params {
 
             loud_weight: 2.0,
             compare_seconds: 10.0,
-            min_kernel: 4,
+            min_kernel: 1,
             section_seconds: 8.0,
-            min_section_units: 2,
+            min_section_units: 1,
             section_threshold: 0.2,
             seconds_per_section: 12.0,
             snap_confidence: 0.3,
@@ -732,9 +734,9 @@ impl Params {
         }
         non_negative(f64::from(p.pick_delta), "pick_delta")?;
         ensure(
-            p.pick_average.is_finite() && p.pick_average * FPS >= 1.0,
+            p.pick_average.is_finite() && p.pick_average * 2.0 * FPS >= 3.0,
             "pick_average",
-            "must be at least one frame",
+            "must be at least three frames: a mean centred on a frame has one either side",
         )?;
         non_negative(f64::from(p.pick_floor), "pick_floor")?;
         non_negative(p.min_lead, "min_lead")?;

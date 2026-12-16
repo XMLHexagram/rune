@@ -1,5 +1,6 @@
-//! The four literals of the tempo code that are not `Params` fields, made sweepable for Phase 5c
-//! (design 5.2, G4, G5, G7 and G8). Each is read through [`lit`] with its own value as the default.
+//! The three literals of the tempo code that are not `Params` fields, made sweepable for Phase 5c
+//! (design 5.2, G5, G7 and G8; the fourth, G4's `tempo lag window`, is the reach of the readers
+//! now). Each is read through [`lit`] with its own value as the default.
 //!
 //! In every normal build [`lit`] is `#[inline(always)]` and returns its default: the compiled code is
 //! the literal's. With the cargo feature `sweep-literals` (only `eval --sweep` is built with it) a
@@ -11,8 +12,6 @@ use std::ops::Range;
 /// The literal a call site reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lit {
-    /// `tempo lag window`: beats of the slowest tempo that the autocorrelation keeps (4).
-    Lag,
     /// `multiple search half-width`: the share of `m - 1` that a search around a multiple reaches (0.5).
     Half,
     /// `clarity peak half-width`: frames around the period, its half and its double (2).
@@ -22,8 +21,7 @@ pub enum Lit {
 }
 
 /// The names `set` knows, in the order of [`Lit`].
-pub const NAMES: [&str; 4] = [
-    "tempo_lag_window",
+pub const NAMES: [&str; 3] = [
     "multiple_search_half_width",
     "clarity_peak_half_width",
     "beat_tail",
@@ -41,8 +39,7 @@ mod active {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// The bits of an override, or [`UNSET`].
-    static CELLS: [AtomicU64; 4] = [
-        AtomicU64::new(UNSET),
+    static CELLS: [AtomicU64; 3] = [
         AtomicU64::new(UNSET),
         AtomicU64::new(UNSET),
         AtomicU64::new(UNSET),
@@ -71,10 +68,9 @@ pub(crate) fn lit(which: Lit, default: f64) -> f64 {
 #[cfg(feature = "sweep-literals")]
 pub fn set(name: &str, value: Option<f64>) -> Result<(), String> {
     let which = match NAMES.iter().position(|n| *n == name) {
-        Some(0) => Lit::Lag,
-        Some(1) => Lit::Half,
-        Some(2) => Lit::Peak,
-        Some(3) => Lit::Tail,
+        Some(0) => Lit::Half,
+        Some(1) => Lit::Peak,
+        Some(2) => Lit::Tail,
         _ => return Err(format!("{name:?} is not one of {NAMES:?}")),
     };
     if let Some(v) = value
@@ -84,12 +80,6 @@ pub fn set(name: &str, value: Option<f64>) -> Result<(), String> {
     }
     active::put(which, value);
     Ok(())
-}
-
-/// `tempo lag window` (4 by default): beats of the slowest tempo the autocorrelation keeps.
-#[inline(always)]
-pub(crate) fn lag(default: f64) -> f64 {
-    lit(Lit::Lag, default)
 }
 
 /// `multiple search half-width` (0.5 by default): the share of `m - 1` a search around a multiple reaches.
@@ -102,12 +92,6 @@ pub(crate) fn half(default: f64) -> f64 {
 #[inline(always)]
 pub(crate) fn tail(default: f64) -> f64 {
     lit(Lit::Tail, default)
-}
-
-/// The largest multiple of the lag that is searched, but at least [`lag`] of `floor` (`acf_lags`).
-#[inline]
-pub(crate) fn floor_of(multiples: &[(f64, f64)], floor: f64) -> f64 {
-    multiples.iter().map(|&(m, _)| m).fold(lag(floor), f64::max)
 }
 
 /// The slice of an autocorrelation row `len` long that holds the lag `l` and `half` frames each
@@ -127,7 +111,7 @@ mod tests {
     #[cfg(not(feature = "sweep-literals"))]
     #[test]
     fn a_normal_build_reads_the_literals() {
-        for which in [Lit::Lag, Lit::Half, Lit::Peak, Lit::Tail] {
+        for which in [Lit::Half, Lit::Peak, Lit::Tail] {
             assert_eq!(lit(which, 3.25), 3.25);
         }
         for (l, len) in [
@@ -152,9 +136,9 @@ mod tests {
     #[cfg(feature = "sweep-literals")]
     #[test]
     fn an_override_changes_the_reading_until_it_is_cleared() {
-        assert_eq!(lit(Lit::Lag, 4.0), 4.0);
-        set("tempo_lag_window", Some(6.0)).unwrap();
-        assert_eq!(lit(Lit::Lag, 4.0), 6.0);
+        assert_eq!(lit(Lit::Half, 0.5), 0.5);
+        set("multiple_search_half_width", Some(0.75)).unwrap();
+        assert_eq!(lit(Lit::Half, 0.5), 0.75);
         assert_eq!(lit(Lit::Tail, 2.0), 2.0, "the others stay");
         set("clarity_peak_half_width", Some(4.0)).unwrap();
         assert_eq!(peak(10, 100, 2), 6..15);
@@ -164,7 +148,7 @@ mod tests {
         for name in NAMES {
             set(name, None).unwrap();
         }
-        assert_eq!(lit(Lit::Lag, 4.0), 4.0);
+        assert_eq!(lit(Lit::Half, 0.5), 0.5);
         assert_eq!(peak(10, 100, 2), 8..13);
     }
 }

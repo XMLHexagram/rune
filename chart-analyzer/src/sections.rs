@@ -191,6 +191,21 @@ pub struct SectionInput<'a> {
     pub duration: f64,
 }
 
+/// The half-width of the novelty kernel and the least length of a section, both in units: the
+/// seconds of `compare_seconds` and `section_seconds` over the length of a unit, and at least
+/// `min_kernel` and `min_section_units` (one each by default: a kernel has a unit either side of
+/// its centre in Foote's definition, and a section is at least a unit, so the seconds decide
+/// wherever a unit is shorter than they are).
+fn kernel_and_minlen(params: &Params, unit: f64) -> (usize, usize) {
+    let k = params
+        .min_kernel
+        .max(round_half_even(params.compare_seconds / unit) as usize);
+    let minlen = params
+        .min_section_units
+        .max(round_half_even(params.section_seconds / unit) as usize);
+    (k, minlen)
+}
+
 /// The sections of the song. The units are the beats (so a section starts on one), or half
 /// seconds when there is no beat; each unit's feature is the mean of its frames', lightly
 /// smoothed. The novelty is compared 10 s either side; the sections are at least 8 s long and
@@ -215,12 +230,7 @@ pub fn sections(i: &SectionInput, params: &Params) -> Vec<Section> {
         let gaps: Vec<f64> = i.beats_t.windows(2).map(|w| w[1] - w[0]).collect();
         (edges, i.beats_t.to_vec(), median(&gaps))
     };
-    let k = params
-        .min_kernel
-        .max(round_half_even(params.compare_seconds / unit) as usize);
-    let minlen = params
-        .min_section_units
-        .max(round_half_even(params.section_seconds / unit) as usize);
+    let (k, minlen) = kernel_and_minlen(params, unit);
     edges.push(nc);
     let mut u: Vec<Feature> = edges
         .windows(2)
@@ -358,6 +368,38 @@ pub fn phrase_starts(
 mod tests {
     use super::*;
     use std::array;
+
+    /// `Params::min_kernel` and `Params::min_section_units` are the least a kernel and a section
+    /// can be: one unit (Foote's kernel has a unit either side of its centre; a section is a unit
+    /// at least). Their defaults are those, `validate` refuses less, and the seconds decide
+    /// wherever a unit is shorter than they are (a beat of 1 s or less, the half seconds).
+    #[test]
+    fn a_kernel_and_a_section_are_at_least_one_unit() {
+        let p = Params::default();
+        assert_eq!((p.min_kernel, p.min_section_units), (1, 1));
+        assert!(
+            Params {
+                min_kernel: 0,
+                ..Params::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Params {
+                min_section_units: 0,
+                ..Params::default()
+            }
+            .validate()
+            .is_err()
+        );
+        // Half seconds: 10 s and 8 s are 20 and 16 units; a beat of 1 s: 10 and 8.
+        assert_eq!(kernel_and_minlen(&p, 0.5), (20, 16));
+        assert_eq!(kernel_and_minlen(&p, 1.0), (10, 8));
+        // A unit longer than the seconds (an extreme tempo) is a kernel of one unit.
+        assert_eq!(kernel_and_minlen(&p, 30.0), (1, 1));
+        assert_eq!(kernel_and_minlen(&p, 12.0), (1, 1));
+    }
 
     #[test]
     fn linspace_has_exact_ends() {

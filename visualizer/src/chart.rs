@@ -1016,7 +1016,7 @@ impl Chart {
                 }
                 out.push(ChartEvent {
                     time: t as f32,
-                    strength: s.clamp(0.05, 1.0) as f32,
+                    strength: s.clamp(0.0, 1.0) as f32,
                     kind,
                 });
             }
@@ -2439,6 +2439,84 @@ mod tests {
             2 => decode_whole::<ChartV2>(body).map(drop),
             _ => anyhow::bail!("chart has unknown version {version}"),
         }
+    }
+
+    /// The strength of an onset event is the stream's own, cut to 0 to 1 as a beat's is: the
+    /// analyzer never gives a stream event less than its `pick_floor` (0.2), so the 0.05 that
+    /// `events_in` used to cut at never bound. This holds for a chart made now and for every
+    /// version a decoder still reads (the pinned V1 to V4 charts), whose stored events a floor of
+    /// 0.05 would have changed if one were below it.
+    #[test]
+    fn onset_event_strengths_are_the_streams_own_and_at_least_the_pick_floor() {
+        use std::f32::consts::PI;
+        let floor = f64::from(chart_analyzer::Params::default().pick_floor);
+        assert!(floor >= 0.05);
+        let from_audio = {
+            // 16 s of a low thump every half second and a noise tick every quarter.
+            let sr = 22_050usize;
+            let mut x = vec![0.0f32; 16 * sr];
+            for k in 0..32 {
+                let at = k * sr / 2;
+                for j in 0..sr / 10 {
+                    let t = j as f32 / sr as f32;
+                    x[at + j] += 0.9 * (-t * 30.0).exp() * (2.0 * PI * 60.0 * t).sin();
+                }
+            }
+            let mut state = 12345u32;
+            for k in 0..64 {
+                let at = k * sr / 4;
+                for j in 0..sr / 50 {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    x[at + j] += 0.3 * ((state >> 16) as f32 / 32768.0 - 1.0);
+                }
+            }
+            Chart::from_analysis(
+                chart_analyzer::analyze_with(&x, &chart_analyzer::Params::default()).unwrap(),
+            )
+        };
+        let mut charts = vec![from_audio];
+        for hex in [V1_CHART, V2_CHART, V3_CHART, V4_CHART] {
+            charts.push(Chart::decode(&from_hex(hex)).unwrap());
+        }
+        let mut seen = 0;
+        for chart in &charts {
+            let mut events = vec![];
+            chart.events_in(0.0, 1e9, &mut events);
+            for (index, kind) in [
+                (0, ChartEventKind::Low),
+                (1, ChartEventKind::Mid),
+                (2, ChartEventKind::High),
+            ] {
+                let stream = &chart.streams[index];
+                assert!(
+                    stream.iter().all(|&(_, s)| s >= floor),
+                    "stream {index} has an event under the pick floor: {stream:?}"
+                );
+                let told: Vec<f32> = events
+                    .iter()
+                    .filter(|e| e.kind == kind)
+                    .map(|e| e.strength)
+                    .collect();
+                let own: Vec<f32> = stream
+                    .iter()
+                    .map(|&(_, s)| s.clamp(0.0, 1.0) as f32)
+                    .collect();
+                assert_eq!(told, own, "stream {index}");
+                seen += own.len();
+            }
+        }
+        assert!(seen > 0, "the charts have onset events");
+        // Nothing but 0 to 1 is cut: a weak event of an odd chart is told as it is.
+        let mut odd = charts.remove(1);
+        odd.streams[0] = vec![(1.0, 0.01), (2.0, 1.5)];
+        let mut events = vec![];
+        odd.events_in(0.0, 5.0, &mut events);
+        let low: Vec<f32> = events
+            .iter()
+            .filter(|e| e.kind == ChartEventKind::Low)
+            .map(|e| e.strength)
+            .collect();
+        assert_eq!(low, [0.01, 1.0]);
     }
 
     #[test]
