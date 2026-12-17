@@ -1672,6 +1672,14 @@ impl SongClock {
     /// music not playing, not a gap between ticks: a paused worker looks at the clock every 50 ms,
     /// and the first frame after it must be where the music is, whatever was shown.
     pub fn tick(&mut self, playback: &Playback, now: Instant) -> f64 {
+        self.tick_with(playback, now, CLOCK_PULL)
+    }
+
+    /// [`tick`](Self::tick) with `pull` in place of [`CLOCK_PULL`]: the law the fit of `CLOCK_PULL`
+    /// scores (`examples/clock_record.rs`), the very code of the player's clock. `tick` is this with
+    /// `CLOCK_PULL`; `tests::tick_is_tick_with_the_pull_constant` holds it.
+    #[doc(hidden)]
+    pub fn tick_with(&mut self, playback: &Playback, now: Instant, pull: f64) -> f64 {
         let Some(at) = playback.at else {
             return 0.0;
         };
@@ -1688,7 +1696,7 @@ impl SongClock {
             {
                 let step = now.saturating_duration_since(last).as_secs_f64();
                 let ahead = shown + step;
-                ahead + (reported - ahead) * (1.0 - (1.0 - CLOCK_PULL).powf(60.0 * step))
+                ahead + (reported - ahead) * (1.0 - (1.0 - pull).powf(60.0 * step))
             }
             _ => reported,
         };
@@ -4545,6 +4553,46 @@ mod tests {
     use clock_replay::old_clock;
 
     const FRAME_RATES: [f64; 4] = [20.0, 30.0, 60.0, 120.0];
+
+    /// `tick` is `tick_with(CLOCK_PULL)` to the bit, over reports that arrive late and early, a seek
+    /// and a pause: the fit of `CLOCK_PULL` (`examples/clock_record.rs`) scores the player's own law.
+    #[test]
+    fn tick_is_tick_with_the_pull_constant() {
+        let base = Instant::now();
+        let (mut a, mut b) = (SongClock::default(), SongClock::default());
+        let mut pb = Playback {
+            playing: true,
+            position: Duration::from_secs_f64(10.0),
+            at: Some(base),
+            ..Playback::default()
+        };
+        for k in 0..400u32 {
+            let now = base + Duration::from_millis(u64::from(k) * 16);
+            if k % 6 == 0 {
+                pb.position = Duration::from_secs_f64(
+                    10.0 + 0.0168 * f64::from(k) + 0.013 * f64::from(k % 4),
+                );
+                pb.at = Some(now);
+            }
+            if k == 150 {
+                pb.position += Duration::from_secs(40); // a seek
+            }
+            pb.playing = !(250..270).contains(&k); // a pause
+            let (x, y) = (a.tick(&pb, now), b.tick_with(&pb, now, CLOCK_PULL));
+            assert_eq!(x.to_bits(), y.to_bits(), "frame {k}");
+        }
+        // A pull of 1 shows the reported time as it is: no smoothing.
+        let mut c = SongClock::default();
+        pb.playing = true;
+        let now = base + Duration::from_secs(10);
+        c.tick_with(&pb, now, 1.0);
+        let t = c.tick_with(&pb, now + Duration::from_millis(16), 1.0);
+        let reported = pb.position.as_secs_f64()
+            + (now + Duration::from_millis(16))
+                .duration_since(pb.at.unwrap())
+                .as_secs_f64();
+        assert!((t - reported).abs() < 1e-9);
+    }
 
     /// What `CLOCK_PULL` is per second, not per frame: a gap of 0.2 s closes to 1 % in the same
     /// time (`ln 0.01 / (60 ln 0.9)` = 0.728 s, to the frame it is read on) at 20, 30, 60 and 120

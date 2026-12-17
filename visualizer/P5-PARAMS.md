@@ -136,8 +136,8 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 
 | ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
 |---|---|---|---|---|
-| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1686` (tick +1) | no |
-| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1691` (tick) | no |
+| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1694` (tick +1) | no |
+| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1675` (tick) | no |
 | `SILENT_LOUDNESS` | visualizer | deleted (was `src/chart.rs:48` at `60f0c667d`) | at that commit: loudness under which a span counts as silent: `src/chart.rs:1305` (silent); deleted in Wave A A2a (a dedup): `silent` reads `chart_analyzer::SILENCE`, the default of `Params::silence` | no |
 | `SILENT_SPAN` | visualizer | deleted (was `src/chart.rs:51` at `c0ae77750`) | at that commit: the span of loudness under the silence that made the song silent; deleted in Wave C C1c (`P5-PARAMS.md#wc-c1c`): the chart carries its silent spans | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:70` | weight of a section's rank against its energy in the section level: `src/chart.rs:75` (section_level) | no |
@@ -809,3 +809,24 @@ Tracks: 120 Groove MIDI and 120 Slakh drum-stem mixes (truth: the drum onsets by
 | d3 | ONSET_DECAY_SECONDS, PEAK_DECAY_SECONDS | `ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25` | no | 2/5 | +0.0063 | [+0.0014, +0.0120] | 0.0420 (Holm 0.0125) | x1.14 | the optimum is at an edge of the grid; only 2 of 5 folds choose it; Holm: p 0.0420 over 0.0125; false alarms on the real recordings x1.14, over x1.10 |
 
 No group is taken: `LIVE_HIT_MIN`, `rhythm.rs::BANDS` (edges), `FLUX_AVERAGE_SECONDS`, `ONSET_DECAY_SECONDS`, `PEAK_DECAY_SECONDS` and `MIN_PEAK` keep their values and stay `none`. d2 has the largest gain (the hit threshold falls to the edge 0.25) but buys it with more false alarms on real recordings (×1.15), so the gain is not a better detector. `scene/audio.rs::BANDS` has no onset truth of its own (levels, not onsets) and no fit here; it stays `none`. The gates of the sub-phase (`live_eval`, `rhythm_bench`) are in `wave-c2de-gates/`.
+
+## wc-c2h
+
+Wave C C2h (TASK-4.39), S9: the fit of `CLOCK_PULL` against recorded play sessions. **No fit: the row stays `none (no truth: clock control)`, and no real session was recorded.**
+
+**What exists.** `examples/clock_record.rs` records and scores scripted sessions of the player's own clock law. Since this commit it does not copy the law: it drives `SongClock::tick_with` (the code `SongClock::tick` runs with `CLOCK_PULL`, reached through `visualizer::wave_c_probe`), and `tick_is_tick_with_the_pull_constant` (`chart.rs`) and `the_pull_here_is_the_players` (the example) hold the equality to the bit. The older copy of the example had been left with the law of C0; it is gone. (The explicit seek event and the deletion of `SEEK_THRESHOLD`, `HIT_MAX_FRAME` and `MAX_JUMP` that the design of S9 describes are not in the code: `SEEK_THRESHOLD` is still a row, `none (no truth: clock control)`, and `SongClock::tick` still uses it. The fit below is of the clock as it is.)
+
+**What is not.** A real session needs the output stream's sample count as the truth and the reports as the engine sends them. The `playback` engine reports the position from a tokio interval (`PROGRESS_INTERVAL`, 100 ms, `MissedTickBehavior::Skip`, `playback/src/internal.rs`), and its tests run on a virtual clock; this station has no audio session a script can drive and read the callbacks of. Nothing here is a recording, and no jitter or drift of the real reports has been measured. The sessions are generated: the song position is exact and each report arrives up to the stated jitter early or late (a uniform generator); the script is play 8 s, seek, play 6 s, pause 3 s, play 5 s, seek, pause 1 s, play 6 s, at 20, 30, 60 and 120 frames a second, 10 seeds per cell.
+
+**Scripted result** (`tests/data/wave_c2h_fits.json`, 4 jitters x 4 frame rates x 10 seeds = 160 sessions; the score is the RMS of the shown time against the truth over the playing frames outside the second after a seek or a pause; the constraints are that no frame runs backwards and none jumps out of +45 ms / -125 ms (ITU-R BT.1359-1, class C: the standard was not read here); the pull is chosen on 4 folds of seeds and scored on the fifth):
+
+| jitter | best feasible pull | RMS at the best | RMS at 0.1 (today) | RMS out of fold | frames running backwards at pull 1 |
+|---|---|---|---|---|---|
+| 0 ms | any (exact reports) | 0.0 ms | 0.0 ms | 0.0 ms | 0 |
+| 10 ms | 0.02 (the least pull but 0) | 1.6 ms | 3.0 ms | 1.6 ms | 0.8 % |
+| 30 ms | 0.02 | 5.5 ms | 9.5 ms | 5.5 ms | 3.2 % |
+| 80 ms | 0.02 | 16.6 ms | 28.6 ms | 16.6 ms | 5.3 % |
+
+**Why it is not a fit.** In every jittered stratum the best pull is the least one scored but 0 (0.02, the edge of the grid), on all five folds: the generated clock has no drift between the audio clock and the wall clock, so the less the display follows a report the better, without end. A real output clock drifts (the sample clock of the device against the monotonic clock, underruns, a resampler), and that drift is what a pull has to follow; the simulation cannot have it without making its size up. The position of the optimum is therefore set by two numbers nobody measured (the jitter and the drift), and what the constraints allow is only a ceiling: no frame runs backwards up to a pull of 0.5 at 10 ms of jitter, 0.2 at 30 ms and 0.1 at 80 ms (0.15 runs 0.6 % of the frames backwards). 0.1 is feasible at every scripted jitter, at the ceiling of the largest. Outcome 3 of the pre-registration (no truth: the row stays) holds; outcome 2 (deleting the smoothing) is excluded as well, since at 10 ms jitter or more a pull of 1 breaks the zero-backward constraint.
+
+**To lift it:** record the engine (`clock_record` reads the same text format: `S`, `R`, `F` lines; a file from a real run scores with `clock_record fit FILE`) with the reports as the visualizer gets them and the device's sample count as the truth. The state `none` stays 24 in `visualizer/PARAMS.md`.
