@@ -357,7 +357,7 @@ impl Default for Params {
             min_section_units: 1,
             section_threshold: 0.2,
             seconds_per_section: 20.0345,
-            snap_confidence: 0.5,
+            snap_confidence: 0.3,
             half_second: 0.508,
             same_section: 0.75,
             phrase_unit: 0.25,

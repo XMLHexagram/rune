@@ -167,6 +167,13 @@ if [ "$STAGE" != c0 ]; then
   run live-base-series "$BB/live_eval" run "${common[@]}" --tracks "$TRACKS" --series "$L/series-base" --out "$L/base-series.json"
   run live-head-series "$BIN/live_eval" run "${common[@]}" --tracks "$TRACKS" --series "$L/series-head" --out "$L/head-series.json"
   run live-series-diff-report sh -c "'$BIN/live_eval' series-diff '$L/series-base' '$L/series-head' --md '$L/series-diff.md'; true"
+  # WC_WAIVE_BENCH_STATIC=1 (c2abc only): the visualizer and the player's playback code are the same bytes as the
+  # base's, so the analyzer's change cannot move the live path's time; the 20 rounds are skipped. Refused when
+  # `visualizer/` or `playback/` differ from WC_BASE at all. The full run is due again at CP5.
+  if [ "${WC_WAIVE_BENCH_STATIC:-0}" = 1 ]; then
+    [ "$STAGE" = c2abc ] || { echo "WC_WAIVE_BENCH_STATIC is for the stage c2abc only" >&2; exit 2; }
+    run bench-waived-vz-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer playback)"
+  else
   # rhythm_bench: A/A calibration (the base twice), then 5 paired ABBA rounds, base against head.
   RB=$G/rhythm-bench; mkdir -p "$RB"
   cp "$BB/rhythm_bench" "$RB/rhythm_bench-base"; cp "$BIN/rhythm_bench" "$RB/rhythm_bench-head"
@@ -188,6 +195,7 @@ if [ "$STAGE" != c0 ]; then
   # I-rhythm: all 8 settings pass; the p99 of each is at most 1.01, or the A/A noise floor of this host plus 0.005 (printed).
   run bench-8-of-8 test "$(/usr/bin/grep -c '^| [0-9]*hz_' "$RB/ab-verdict.md")" = 8 -a "$(/usr/bin/grep -c '^RESULT: PASS' "$RB/ab-verdict.md")" = 1 -a "$(/usr/bin/grep -c '^RESULT: PASS' "$RB/aa-verdict.md")" = 1
   run bench-p99-noise-floor python3 -I -B "$T/bench_noise_floor.py" "$RB/aa-verdict.md" "$RB/ab-verdict.md"
+  fi
 fi
 
 # ---- Source hygiene.

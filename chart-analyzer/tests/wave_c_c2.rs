@@ -43,6 +43,7 @@ fn the_beat_strength_is_the_committed_logistic_fit() {
     assert!((beat_strength(p.strength_full, &p) - 0.5).abs() < 1e-12);
     assert!(beat_strength(2.0 * p.strength_full, &p) > beat_strength(p.strength_full, &p));
     assert_eq!(beat_strength(0.0, &p), 0.0);
+    assert_eq!(beat_strength(f64::NAN, &p), 0.0);
     assert!(beat_strength(1e9, &p) <= 1.0);
     // Out of fold the log loss falls from the old `min(x / 3, 1)` reading (749,000 beats).
     assert!(s["oof_logloss"].as_f64().unwrap() < s["old_logloss"].as_f64().unwrap());
@@ -134,21 +135,19 @@ fn the_meter_confidence_is_the_posterior_of_the_chosen_meter() {
     }
     let chart = chart_analyzer::analyze_with(&x, &Params::default()).unwrap();
     let meter = &chart.meter;
-    assert!(meter.beats_per_bar == 4 || meter.beats_per_bar == 3);
-    assert!((0.0..=1.0).contains(&meter.confidence));
+    assert!(!chart.beats.is_empty(), "the drum pattern has beats");
+    assert_eq!(meter.beats_per_bar, 4, "{meter:?}");
     // The joint posterior of the meter and its phase is above one half where the accent is clear.
-    if !chart.beats.is_empty() {
-        assert!(meter.confidence >= 0.5, "{meter:?}");
-    }
+    assert!(meter.confidence >= 0.5, "{meter:?}");
     // `meter_margin` is not a field of `Params` any more.
     assert!(!format!("{:?}", Params::default()).contains("meter_margin"));
 }
 
-/// `snap_confidence` is the Bayes threshold of a probability: the meter's confidence is the
-/// posterior that it is right, and a wrong and a missed snap cost the same.
+/// `snap_confidence` keeps its prototype value and class `none`: a Bayes threshold of 1/2 on the
+/// joint posterior needs the owner's decision on R6 (equal costs of a wrong and a missed snap).
 #[test]
-fn the_snap_confidence_is_the_bayes_threshold_one_half() {
-    assert_eq!(Params::default().snap_confidence, 0.5);
+fn the_snap_confidence_keeps_its_value_pending_the_owner() {
+    assert_eq!(Params::default().snap_confidence, 0.3);
 }
 
 /// What failed its gates keeps its value: the pulse confidence of S3, `meter_min_beats` (whose
@@ -173,11 +172,10 @@ fn the_pulse_calibration_and_the_minimum_of_beats_failed_their_gates_and_keep_th
 }
 
 /// With no accent at all (a metronome of identical clicks) every (meter, phase) is about as likely as
-/// any other: the joint posterior is far from one half (seven candidates, so about 1/6.4), which is
-/// what makes `snap_confidence = 0.5` a decision: no bar line is trusted where none is heard. (The
-/// posterior of the meter alone, its phases summed, would be 4 / 6.4 = 0.63 here.)
+/// any other: the joint posterior stays under one half (0.37 here; seven candidates), where the
+/// posterior of the meter alone, its phases summed, would be at least 4 / 6.4 = 0.63.
 #[test]
-fn a_flat_pulse_does_not_reach_the_snap_confidence() {
+fn a_flat_pulse_has_a_joint_posterior_under_one_half() {
     use std::f32::consts::PI;
     let sr = 22_050usize;
     let seconds = 48usize;
@@ -191,9 +189,5 @@ fn a_flat_pulse_does_not_reach_the_snap_confidence() {
     }
     let chart = chart_analyzer::analyze_with(&x, &Params::default()).unwrap();
     assert!(!chart.beats.is_empty(), "the clicks have a beat");
-    assert!(
-        chart.meter.confidence < Params::default().snap_confidence,
-        "{:?}",
-        chart.meter
-    );
+    assert!(chart.meter.confidence < 0.5, "{:?}", chart.meter);
 }

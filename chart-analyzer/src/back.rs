@@ -341,20 +341,12 @@ pub fn meter_and_downbeats(
     r: &Rhythm,
     params: &Params,
 ) -> (Meter, Vec<Beat>) {
-    let (meter, beats, _) = scored_meter(f, nc, r, params);
-    (meter, beats)
-}
-
-/// [`meter_and_downbeats`], and the logit difference of the best candidate and the best other one
-/// (`s_top - s_rival`, not rounded; 0 where no meter is read): the comparison of two grids reads it.
-fn scored_meter(f: &Front, nc: usize, r: &Rhythm, params: &Params) -> (Meter, Vec<Beat>, f64) {
     let none = (
         Meter {
             beats_per_bar: 4,
             confidence: 0.0,
         },
         vec![],
-        0.0,
     );
     let beats_t = &r.beats_t;
     if beats_t.len() <= params.meter_min_beats {
@@ -381,7 +373,6 @@ fn scored_meter(f: &Front, nc: usize, r: &Rhythm, params: &Params) -> (Meter, Ve
     // (meter, phase): the probability that both the meter and the downbeat phase are right.
     let total: f64 = results.iter().map(|r| (r.0 - s).exp()).sum();
     let posterior = 1.0 / total;
-    let rival = results.get(1).map_or(s, |r| r.0);
     let meter = Meter {
         beats_per_bar: m as u32,
         confidence: round_to(posterior, 2),
@@ -400,13 +391,13 @@ fn scored_meter(f: &Front, nc: usize, r: &Rhythm, params: &Params) -> (Meter, Ve
             }
         })
         .collect();
-    (meter, beats, s - rival)
+    (meter, beats)
 }
 
 /// A beat's strength: the probability that sound lies within 50 ms of it, from the onset strength
 /// at the beat (the logistic of its log, fitted by maximum likelihood), 0 where there is none.
 pub fn beat_strength(odf: f64, params: &Params) -> f64 {
-    if odf <= 0.0 {
+    if odf.is_nan() || odf <= 0.0 {
         return 0.0;
     }
     1.0 / (1.0 + (-params.strength_slope * (odf / params.strength_full).ln()).exp())
@@ -562,7 +553,7 @@ pub fn rhythm_with_prior(
         r.beats_t = b.iter().map(|&i| i as f64 / FPS).collect();
         r.tempo.bpm = round_to(bpm_from_beats(&r.beats_t, bpm0, params.bpm_span), 2);
     }
-    let (meter, beats, fast_margin) = scored_meter(f, nc, &r, params);
+    let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
     r.meter = meter;
     r.beats = beats;
     // The slow grid (C3): where the fast grid has a pulse (it found beats) and the slow octave is
@@ -591,8 +582,13 @@ pub fn rhythm_with_prior(
         let fast_conf = std::mem::replace(&mut r.conf_w, slow_conf);
         let fast_clarity =
             std::mem::replace(&mut r.clarity_w, slow_clarity.clone().unwrap_or_default());
-        let (meter, beats, slow_margin) = scored_meter(f, nc, &r, params);
-        if keeps_slow_grid(slow_margin, fast_margin, slow_pulse, params.min_pulse) {
+        let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
+        if keeps_slow_grid(
+            meter.confidence,
+            r.meter.confidence,
+            slow_pulse,
+            params.min_pulse,
+        ) {
             r.period = period;
             r.tempo.bpm = round_to(
                 bpm_from_beats(&r.beats_t, 60.0 * FPS / median(&slow_f), params.bpm_span),
@@ -634,18 +630,18 @@ fn pulse_confidence(clarity: &[f64], params: &Params) -> Vec<f64> {
 }
 
 /// Whether the slow grid replaces the fast one: its meter is at least as sure as the fast grid's (the
-/// logit differences `s_top - s_rival` of the two, not the rounded posteriors: two grids at 0.996 and
-/// 0.999 would both read 1.00),
+/// reported confidences, as since Wave A A3c-2 (the unrounded logit difference moved a doubling of
+/// the tempo of a country track at the first freeze run, `P5-PARAMS.md#a3c-2`),
 /// and the slow path's own song pulse is at least `min_pulse`, so that a chart with a beat never
 /// has a tempo confidence under `min_pulse`. (The other conditions are the fast grid's pulse and
 /// `tempo::slow_candidate`.)
 fn keeps_slow_grid(
-    slow_meter_margin: f64,
-    fast_meter_margin: f64,
+    slow_meter_confidence: f64,
+    fast_meter_confidence: f64,
     slow_pulse: f64,
     min_pulse: f64,
 ) -> bool {
-    slow_meter_margin >= fast_meter_margin && slow_pulse >= min_pulse
+    slow_meter_confidence >= fast_meter_confidence && slow_pulse >= min_pulse
 }
 
 /// The share of the sound that is percussive, smoothed (the energies are `float32`, so are the

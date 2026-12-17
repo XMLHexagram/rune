@@ -160,10 +160,8 @@ fn structure_matches_the_python() {
     assert_structure(
         &analyze_with(&song(), &Params::v1_frozen()).unwrap(),
         &[
-            // The boundary is the novelty peak (11.743 s): the meter's confidence (0.30) is under
-            // `snap_confidence`, so it is not moved to a bar line (the Python's 10.746 s).
-            (0.0, 11.743, "A", 0.54, 0, 1.0),
-            (11.743, 24.0, "B", 0.56, 0, 0.27),
+            (0.0, 10.746, "A", 0.54, 0, 1.0),
+            (10.746, 24.0, "B", 0.56, 0, 0.21),
         ],
         [
             (48, [0.249, 1.0], [23.746, 1.0]),

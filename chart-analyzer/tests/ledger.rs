@@ -1366,7 +1366,7 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 18] = [
+const WAVE_C: [WaveC; 17] = [
     // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
     // a commit cannot name itself.
     WaveC {
@@ -1544,15 +1544,6 @@ const WAVE_C: [WaveC; 18] = [
         evidence: "test:the_meter_confidence_is_the_posterior_of_the_chosen_meter;anchor:P5-PARAMS.md#wc-c2b",
         commit: "5c0181381",
     },
-    WaveC {
-        id: "Params::snap_confidence",
-        kind: WaveCKind::NewEvidence,
-        dest: Dest::Class("C (derivation: a Bayes decision at probability 1/2)"),
-        value: "0.5",
-        parent: "",
-        evidence: "test:the_snap_confidence_is_the_bayes_threshold_one_half;anchor:P5-PARAMS.md#wc-c2b",
-        commit: "5c0181381",
-    },
 ];
 
 /// Rows of class `none` in `PARAMS.md` when Wave C starts (C0), 122 less the Phase 5 moves and
@@ -1562,7 +1553,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 56;
+const NONE_CEILING_CA: usize = 57;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

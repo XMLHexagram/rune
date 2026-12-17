@@ -203,21 +203,7 @@ def meter(docs, boot, min_beats=9):
     th, ok, ll = cond_logit(D, T)
     folds = np.array([fold_of(g) for g in groups])
 
-    def score(th_, idx):
-        right_m = right_p = 0
-        pr_true = []
-        for i in idx:
-            s = D[i] @ th_
-            pr = np.exp(s - s.max())
-            pr /= pr.sum()
-            top = int(np.argmax(pr))
-            right_m += cases[i][2][top][0] == cases[i][2][T[i]][0]
-            right_p += top == T[i]
-            pr_true.append(pr[T[i]])
-        return right_m / len(idx), right_p / len(idx), -float(np.mean(np.log(np.maximum(pr_true, 1e-9))))
-
     # out of fold
-    oof_idx = {}
     ths = {}
     for f in range(5):
         tr = [i for i in range(len(cases)) if folds[i] != f]
