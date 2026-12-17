@@ -357,26 +357,30 @@ pub fn meter_and_downbeats(
     let mut results: Vec<(f64, usize, usize)> = vec![];
     for &(m, prior) in &params.meters {
         for p in 0..m {
-            let mut score = 0.0;
+            let mut score = prior.ln();
             for (c, col) in feats.iter().enumerate() {
                 let on: Vec<f64> = (0..n).filter(|i| i % m == p).map(|i| col[i]).collect();
                 let off: Vec<f64> = (0..n).filter(|i| i % m != p).map(|i| col[i]).collect();
                 score += (mean(&on) - mean(&off)) * params.downbeat_weights[c];
             }
-            results.push((score * prior, m, p));
+            results.push((score, m, p));
         }
     }
     // Sorted from the best, ties by the larger meter and phase, as sorting the tuples does.
     results.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
     let (s, m, p) = results[0];
-    let rival = results
+    // The posterior of the best meter: the softmax of the scores, which are logits, summed over the
+    // phases of that meter (the chart's confidence is read as the probability that the meter is right).
+    let total: f64 = results.iter().map(|r| (r.0 - s).exp()).sum();
+    let of_meter: f64 = results
         .iter()
-        .skip(1)
-        .find(|r| (r.1, r.2) != (m, p))
-        .map_or(s, |r| r.0);
+        .filter(|r| r.1 == m)
+        .map(|r| (r.0 - s).exp())
+        .sum();
+    let posterior = of_meter / total;
     let meter = Meter {
         beats_per_bar: m as u32,
-        confidence: round_to(((s - rival) / params.meter_margin).clamp(0.0, 1.0), 2),
+        confidence: round_to(posterior, 2),
     };
     let beats = beats_t
         .iter()
