@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::{BUILD_LEAN, build_at};
 use crate::chart::{ChartEvent, ChartEventKind};
 use crate::scene::rv::{DeviceTier, UpdateContext};
 
@@ -29,6 +30,7 @@ const IN_MID: usize = 2;
 const IN_HIGH: usize = 3;
 const IN_IMPACT: usize = 4;
 const IN_LOCAL_TIME: usize = 5;
+const IN_BUILD: usize = 6;
 
 // `scene.toml` param indices
 const PM_BIOME: usize = 0;
@@ -175,6 +177,7 @@ pub struct AquariumState {
     last_eval_t: f32,
     last_had_chart: bool,
     chart_scratch: Vec<ChartEvent>,
+    near_scratch: Vec<ChartEvent>,
     prev_low: f32,
     prev_mid: f32,
     prev_high: f32,
@@ -197,6 +200,7 @@ impl Default for AquariumState {
             last_eval_t: -1.0,
             last_had_chart: false,
             chart_scratch: Vec::with_capacity(64),
+            near_scratch: Vec::with_capacity(64),
             prev_low: 0.0,
             prev_mid: 0.0,
             prev_high: 0.0,
@@ -209,7 +213,68 @@ impl Default for AquariumState {
     }
 }
 
+/// How far (s) a low onset takes a beat's kick for its own.
+const NEAR_LOW: f32 = 0.14;
+
+/// The scene's events for the chart's `events` of one step. A beat is a kick unless a low onset
+/// is near it (that onset is the kick: `near_lows` are the low onsets of the step and of the
+/// frames either side of it, so that a beat and its low onset in two frames are one kick), unless
+/// the chart is `drumless` (the grid that goes on under a song with no drums is no kick), and
+/// unless its strength is gone (`ChartEvent::beat_is_silent`).
+fn chart_pending(
+    events: &[ChartEvent],
+    near_lows: &[f32],
+    drumless: bool,
+    pending: &mut Vec<(u8, f64)>,
+) {
+    for ev in events {
+        if ev.kind == ChartEventKind::Beat
+            && (drumless
+                || ev.beat_is_silent()
+                || events
+                    .iter()
+                    .any(|o| o.kind == ChartEventKind::Low && (o.time - ev.time).abs() < NEAR_LOW)
+                || near_lows.iter().any(|&t| (t - ev.time).abs() < NEAR_LOW))
+        {
+            continue;
+        }
+        let kind = match ev.kind {
+            ChartEventKind::Beat | ChartEventKind::Low => EV_KICK,
+            ChartEventKind::Mid => EV_SNARE,
+            ChartEventKind::High => EV_HAT,
+            ChartEventKind::Accent => EV_ACCENT,
+        };
+        // A beat keeps the strength the chart gives it (a weak one stays weak); an onset is at
+        // least 0.1 as it always was.
+        let floor = if ev.kind == ChartEventKind::Beat {
+            0.0
+        } else {
+            0.1
+        };
+        pending.push((kind, f64::from(ev.strength.clamp(floor, 1.0))));
+    }
+}
+
 impl AquariumState {
+    /// What carries over from one frame to the next that `build` must never move: the camera and
+    /// every school member's place, as bits.
+    #[cfg(test)]
+    pub(super) fn carried_over(&self) -> Vec<u64> {
+        let aq = &self.aquarium;
+        let mut bits = vec![
+            aq.cam_x.to_bits(),
+            aq.cam_v.to_bits(),
+            aq.speed_mul.to_bits(),
+        ];
+        for school in &aq.schools {
+            for m in &school.members {
+                bits.push(m.x.to_bits());
+                bits.push(m.y.to_bits());
+            }
+        }
+        bits
+    }
+
     fn reset_state(&mut self, song_seed: u32, has_chart: bool) {
         self.seed = session_seed();
         self.aquarium.reinit(self.seed);
@@ -287,6 +352,9 @@ impl AquariumState {
 
         // Scroll speed multiplier (`0.0..=3.0`).
         self.aquarium.speed_mul = f64::from(prm(ctx, PM_SPEED, 1.0).clamp(0.0, 3.0));
+        // As the next section is announced the schools draw closer to their centre: this frame's
+        // picture only (`draw_fish` moves no member, and the camera pace is as it was).
+        self.aquarium.build_gather = f64::from(BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
 
         // Time-of-day weights synced smoothly to local clock / held hour.
         let tod = time_of_day_from_clock(
@@ -348,26 +416,24 @@ impl AquariumState {
             if eval_t > from {
                 self.chart_scratch.clear();
                 ch.events_in(f64::from(from), f64::from(eval_t), &mut self.chart_scratch);
-                for idx in 0..self.chart_scratch.len() {
-                    let ev = self.chart_scratch[idx];
-                    if ev.kind == ChartEventKind::Beat {
-                        let has_low_near = self.chart_scratch.iter().any(|o| {
-                            o.kind == ChartEventKind::Low && (o.time - ev.time).abs() < 0.14
-                        });
-                        if has_low_near {
-                            continue;
-                        }
-                    }
-                    let kind = match ev.kind {
-                        ChartEventKind::Beat | ChartEventKind::Low => EV_KICK,
-                        ChartEventKind::Mid => EV_SNARE,
-                        ChartEventKind::High => EV_HAT,
-                        ChartEventKind::Accent => EV_ACCENT,
-                    };
-                    self.aquarium
-                        .pending
-                        .push((kind, f64::from(ev.strength.clamp(0.1, 1.0))));
-                }
+                // The low onsets of the frames either side decide a beat's kick as well.
+                ch.events_in(
+                    f64::from(from - NEAR_LOW),
+                    f64::from(eval_t + NEAR_LOW),
+                    &mut self.near_scratch,
+                );
+                let near: Vec<f32> = self
+                    .near_scratch
+                    .iter()
+                    .filter(|e| e.kind == ChartEventKind::Low)
+                    .map(|e| e.time)
+                    .collect();
+                chart_pending(
+                    &self.chart_scratch,
+                    &near,
+                    ch.drumless(),
+                    &mut self.aquarium.pending,
+                );
             }
         } else {
             self.pump_live_fallback(dt, low, mid, high, impact);
@@ -1076,5 +1142,172 @@ mod tests {
             acc_compose_flip / nf / tot * 100.0
         );
         println!("  TOTAL:             {:6.3}ms", tot);
+    }
+
+    fn ev(time: f32, kind: ChartEventKind) -> ChartEvent {
+        ChartEvent {
+            time,
+            strength: 0.8,
+            kind,
+        }
+    }
+
+    /// The kicks `chart_pending` makes of a real chart (a grid of beats of `strength`, the low
+    /// onsets `low`), through `Chart::events_in`.
+    fn pending_of_chart(strength: f64, low: &[f64]) -> Vec<(u8, f64)> {
+        let mut raw = chart_analyzer::Chart::empty(10.0);
+        raw.tempo.bpm = 120.0;
+        raw.tempo.confidence = 1.0;
+        raw.drum_weight = 1.0;
+        raw.beats = (0..20)
+            .map(|i| chart_analyzer::chart::Beat {
+                t: f64::from(i) * 0.5,
+                bar: i64::from(i / 4),
+                pos: i64::from(i % 4),
+                strength,
+                confidence: 1.0,
+            })
+            .collect();
+        raw.streams.low.events = low.iter().map(|&t| [t, 0.9]).collect();
+        let chart = crate::Chart::from_analysis(raw);
+        let (mut events, mut near_events) = (vec![], vec![]);
+        chart.events_in(0.0, 9.0, &mut events);
+        chart.events_in(-NEAR_LOW as f64, 9.0 + NEAR_LOW as f64, &mut near_events);
+        let near: Vec<f32> = near_events
+            .iter()
+            .filter(|e| e.kind == ChartEventKind::Low)
+            .map(|e| e.time)
+            .collect();
+        let mut pending = vec![];
+        chart_pending(&events, &near, chart.drumless(), &mut pending);
+        pending
+    }
+
+    #[test]
+    fn a_weak_beat_of_a_real_chart_is_not_lifted_and_a_silent_one_makes_no_kick() {
+        // 0.05: under the 0.1 that every beat used to be lifted to.
+        let weak = pending_of_chart(0.05, &[]);
+        assert!(weak.len() >= 18);
+        assert!(
+            weak.iter().all(|&(k, s)| k == EV_KICK && s < 0.1),
+            "{weak:?}"
+        );
+        // 0.01: silent, no kick.
+        assert!(pending_of_chart(0.01, &[]).is_empty());
+        // A real low onset is a kick all the same.
+        let low = pending_of_chart(0.01, &[1.0, 3.0]);
+        assert_eq!(low.len(), 2, "{low:?}");
+        assert!(low.iter().all(|&(k, s)| k == EV_KICK && s >= 0.1));
+    }
+
+    #[test]
+    fn a_drumless_grid_makes_no_phantom_kick() {
+        // Empty percussion, the grid goes on: four beats and nothing else.
+        let beats: Vec<ChartEvent> = (0..4)
+            .map(|i| ev(i as f32 * 0.5, ChartEventKind::Beat))
+            .collect();
+        let mut pending = vec![];
+        chart_pending(&beats, &[], true, &mut pending);
+        assert!(pending.is_empty(), "{pending:?}");
+        // The same grid in a song with drums stays a kick per beat.
+        chart_pending(&beats, &[], false, &mut pending);
+        assert_eq!(pending.len(), 4);
+        assert!(pending.iter().all(|&(k, _)| k == EV_KICK));
+    }
+
+    #[test]
+    fn real_kicks_are_kicks_and_their_beats_are_not_doubled() {
+        let events = [
+            ev(1.0, ChartEventKind::Beat),
+            ev(1.02, ChartEventKind::Low),
+            ev(1.5, ChartEventKind::Beat),
+            ev(1.5, ChartEventKind::Mid),
+        ];
+        // With drums: the low onset's kick, the lone beat's kick, the snare.
+        let mut pending = vec![];
+        chart_pending(&events, &[], false, &mut pending);
+        let kinds: Vec<u8> = pending.iter().map(|p| p.0).collect();
+        assert_eq!(kinds, vec![EV_KICK, EV_KICK, EV_SNARE]);
+        // Without (drum weight under one half): only what was heard, the low onset.
+        let mut pending = vec![];
+        chart_pending(&events, &[], true, &mut pending);
+        let kinds: Vec<u8> = pending.iter().map(|p| p.0).collect();
+        assert_eq!(kinds, vec![EV_KICK, EV_SNARE]);
+    }
+
+    #[test]
+    fn a_fast_song_over_170_bpm_keeps_every_kick() {
+        // 180 BPM: a low onset every 1/3 s, all of them kicks; none is dropped or folded.
+        let events: Vec<ChartEvent> = (0..9)
+            .map(|i| ev(i as f32 * 60.0 / 180.0, ChartEventKind::Low))
+            .collect();
+        let mut pending = vec![];
+        chart_pending(&events, &[], false, &mut pending);
+        assert_eq!(pending.len(), 9);
+        assert!(pending.iter().all(|&(k, _)| k == EV_KICK));
+    }
+
+    #[test]
+    fn a_beat_and_its_low_onset_in_two_frames_are_one_kick() {
+        // Frame 1 (60 Hz) holds the beat at 1.000 s, frame 2 the low onset at 1.020 s.
+        let frame1 = [ev(1.0, ChartEventKind::Beat)];
+        let frame2 = [ev(1.02, ChartEventKind::Low)];
+        let mut pending = vec![];
+        // Each frame sees the low onsets of its own and of the frames either side of it.
+        chart_pending(&frame1, &[1.02], false, &mut pending);
+        chart_pending(&frame2, &[], false, &mut pending);
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].0, EV_KICK);
+        // The other order: the low onset first, the beat in the next frame.
+        let mut pending = vec![];
+        chart_pending(&frame2, &[], false, &mut pending);
+        chart_pending(&frame1, &[1.02], false, &mut pending);
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        // A beat with no low onset near it in any frame is still a kick.
+        let mut pending = vec![];
+        chart_pending(&frame1, &[1.5], false, &mut pending);
+        assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn a_beat_with_its_strength_gone_makes_no_kick_and_a_real_low_stays() {
+        let silent = ChartEvent {
+            time: 2.0,
+            strength: 0.0,
+            kind: ChartEventKind::Beat,
+        };
+        let low = ChartEvent {
+            time: 2.5,
+            strength: 0.0,
+            kind: ChartEventKind::Low,
+        };
+        let mut pending = vec![];
+        chart_pending(&[silent, low], &[], false, &mut pending);
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].0, EV_KICK);
+        assert!(pending[0].1 >= 0.1, "the low onset keeps its own strength");
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// `build` moves how fast the reef drifts, not the colours of its time of day.
+    #[test]
+    fn build_leaves_the_palette_of_the_time_of_day_as_it_was() {
+        let parts = Parts::of("Aquarium");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                AquariumState::default(),
+                |_| (b, 0),
+                12,
+                |s, c| s.update(c),
+            );
+            format!("{:?}", state.aquarium.tod)
+        };
+        assert_eq!(at(0.0), at(1.0));
     }
 }

@@ -3,6 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{
     UpdateContext, V2, V3, V4, fract, mix, rv_approach, rv_linear_to_oklab, rv_rotate, rv_unit,
     smoothstep, v2, v3, v4,
@@ -48,6 +49,7 @@ const IN_WAVE: usize = 24;
 const IN_ENERGY: usize = 25;
 const IN_AUDIBLE: usize = 26;
 const IN_PATTERN: usize = 27;
+const IN_BUILD: usize = 28;
 
 // Param float offsets from torii-sea/scene.toml (76 params -> 78 floats).
 const P_HITS: usize = 0;
@@ -1292,7 +1294,7 @@ impl ToriiSeaState {
         self.cam_pos = cam;
         self.cam_fwd = (aim_at - cam).normalize();
         self.roll = ctx.shot.roll;
-        self.lens = lens;
+        self.lens = lens * (1.0 - BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
         let right = v3(0.0, 1.0, 0.0).cross(self.cam_fwd).normalize();
         self.cam_right = right;
         self.cam_up = self.cam_fwd.cross(right);
@@ -1794,5 +1796,29 @@ mod tests {
         assert!(last_state.iter().any(|&v| v != 0.0));
         assert!(last_post.len() >= 5);
         assert!((last_post[4] - 0.0022).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// While the next section is announced, the camera leans in: `lens` shrinks.
+    #[test]
+    fn a_full_build_leans_the_camera_in() {
+        let parts = Parts::of("Torii Sea");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                ToriiSeaState::default(),
+                |_| (b, 0),
+                4,
+                |s, c| s.update(c),
+            );
+            state.lens
+        };
+        let (rest, full) = (at(0.0), at(1.0));
+        assert!(full < rest, "{full} against {rest}");
     }
 }

@@ -3,6 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{UpdateContext, V2, V3, V4, fract, rv_linear_to_oklab, rv_unit, v2, v3, v4};
 
 const SLOTS: usize = 64;
@@ -150,6 +151,7 @@ const IN_FLIGHT: usize = 5;
 const IN_CROWD_BY_ENERGY: usize = 6;
 const IN_TEMPO: usize = 7;
 const IN_METER: usize = 8;
+const IN_BUILD: usize = 9;
 
 // Params order from emoji-tunnel/scene.toml (tint Color = 23, 24, 25):
 const PM_ENERGY_SPEED: usize = 1;
@@ -895,7 +897,8 @@ impl EmojiTunnelState {
         self.cam_fwd = fwd;
         self.cam_right = right0 * roll.cos() + up0 * roll.sin();
         self.cam_up = up0 * roll.cos() - right0 * roll.sin();
-        self.focal = prm(ctx, PM_FOCAL) * pose.turn.3;
+        self.focal =
+            prm(ctx, PM_FOCAL) * pose.turn.3 / (1.0 - BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
 
         self.set_colours(ctx);
 
@@ -1052,5 +1055,29 @@ mod tests {
             }
         }
         assert!(last_state.iter().any(|&v| v != 0.0));
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// While the next section is announced, the camera leans in: `focal` grows.
+    #[test]
+    fn a_full_build_leans_the_camera_in() {
+        let parts = Parts::of("Emoji Tunnel");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                EmojiTunnelState::default(),
+                |_| (b, 0),
+                4,
+                |s, c| s.update(c),
+            );
+            state.focal
+        };
+        let (rest, full) = (at(0.0), at(1.0));
+        assert!(full > rest, "{full} against {rest}");
     }
 }

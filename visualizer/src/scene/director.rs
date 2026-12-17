@@ -703,7 +703,7 @@ impl Director {
         }
         // A burst a scene lab started.
         if let Some(burst) = &mut self.forced_burst {
-            let due = if followed && music.tempo > 0.0 {
+            let due = if followed && music.beat_tempo > 0.0 {
                 music.beats > 0
             } else {
                 burst.wait -= dt;
@@ -838,12 +838,12 @@ impl Director {
         if self.bursts() == 0
             || !ahead.lifts
             || !followed
-            || music.tempo <= 0.0
+            || music.beat_tempo <= 0.0
             || !self.will_burst(music)
         {
             return false;
         }
-        let burst = self.bursts() as f32 * 60.0 / music.tempo;
+        let burst = self.bursts() as f32 * 60.0 / music.beat_tempo;
         ahead.cue_in - burst < self.min_gap()
     }
 
@@ -889,7 +889,7 @@ impl Director {
         if ahead.cue_in >= 0.0
             && ahead.lifts
             && self.will_burst(music)
-            && let Some(fill) = position(ahead.cue_in * music.tempo / 60.0)
+            && let Some(fill) = position(ahead.cue_in * music.beat_tempo / 60.0)
         {
             return Some((Burst::Lift, fill));
         }
@@ -897,7 +897,7 @@ impl Director {
             && tier == Tier::High
             && self.bars_in_section % PHRASE_BARS == PHRASE_BARS - 1
             && let Some(beat) = self.beat_in_bar
-            && let Some(fill) = position(music.meter.round() - beat as f32)
+            && let Some(fill) = position(music.grid_meter() - beat as f32)
         {
             return Some((Burst::Phrase, fill));
         }
@@ -986,7 +986,7 @@ impl Director {
             let side = if self.tilt_right { 1.0 } else { -1.0 };
             side * self.camera.dutch * (ROLL_LEAST + (1.0 - ROLL_LEAST) * seed)
         };
-        let beat = 60.0 / music.tempo.max(1.0);
+        let beat = 60.0 / music.beat_tempo.max(1.0);
         self.state = ShotState {
             index: index as u32,
             cuts: self.state.cuts,
@@ -1231,6 +1231,7 @@ mod tests {
         MusicValues {
             has_chart: 1,
             tempo: 120.0,
+            beat_tempo: 120.0,
             meter: 4.0,
             locked: 1.0,
             drive: energy,
@@ -1492,7 +1493,11 @@ mod tests {
         let first_cut = |tempo: f32| {
             let beat = 60.0 / tempo;
             let mut director = Director::new(camera(0.0), &each_size());
-            let base = MusicValues { tempo, ..song(0.5) };
+            let base = MusicValues {
+                tempo,
+                beat_tempo: tempo,
+                ..song(0.5)
+            };
             let first = MusicValues {
                 beats: 1,
                 bars: 1,
@@ -2485,6 +2490,49 @@ mod tests {
         assert_eq!((at_32.1.size, at_32.1.fill), (ShotSize::Wide, 0));
     }
 
+    /// In 7/8 a bar has 7 beats of the grid (an eighth each; `meter` is 3.5 quarter notes), and
+    /// the burst that ends a phrase is the last 4 of them.
+    #[test]
+    fn a_phrase_burst_counts_the_beats_of_the_grid_in_seven_eight() {
+        let sections = Camera {
+            pace: Pace::Sections,
+            ..camera(0.3)
+        };
+        let mut director = bursting(sections);
+        director.phrase_bursts = true;
+        let base = MusicValues {
+            meter: 3.5,
+            beats_per_bar: 7.0,
+            ..song(0.9)
+        };
+        let play = |director: &mut Director, from: u32, count: u32, start_it: bool| {
+            (from..from + count)
+                .filter_map(|beat| {
+                    let frame = MusicValues {
+                        beats: 1,
+                        bars: u32::from(beat % 7 == 0),
+                        ..base
+                    };
+                    let frame = if start_it { start(0.0, frame) } else { frame };
+                    director.tick(0.25, &frame).map(|cut| (beat, cut))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut all = play(&mut director, 0, 1, true);
+        all.extend(play(&mut director, 1, 70, false));
+        let burst: Vec<&(u32, Cut)> = all.iter().filter(|(_, c)| c.fill > 0).collect();
+        // The phrase's last bar (the 8th) starts at beat 49; its beats 3 to 6 (from 0) are the burst.
+        assert_eq!(
+            burst.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
+            [52, 53, 54, 55],
+            "{all:?}"
+        );
+        assert_eq!(
+            burst.iter().map(|(_, c)| c.fill).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+    }
+
     #[test]
     fn no_phrase_burst_by_default() {
         let mut director = bursting(camera(0.3));
@@ -3110,7 +3158,7 @@ mod tests {
         let embedded = RuntimeBindings::embedded();
         // The lift of the song is 0.7, and a burst of 4 cuts comes before it.
         assert!(run(&embedded) >= 5);
-        let custom = embedded_with("lift = 0.1,", "lift = 0.9,");
+        let custom = embedded_with("to = \"next_energy\",", "to = \"next_energy\", lift = 0.9,");
         assert_eq!(run(&custom), 2);
     }
 

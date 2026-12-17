@@ -3,7 +3,7 @@
 //! A chart is what the chart analyzer (`chart_analyzer`) finds in one audio file (beats, bars,
 //! sections, onset streams, the leading stream and loudness curves; every level is relative to
 //! the song). The visualizer analyses the file that plays itself, in the background
-//! ([`ChartFollower`]); until the chart is ready the live beat tracker drives the scenes. With a
+//! ([`ChartFollower`]); until the chart is ready the live onset tracker drives the scenes (with no beat). With a
 //! chart the scenes know what is coming: the next section, the next downbeat. A streamed track
 //! has no file here: its player's download of it is analysed once all of it is there
 //! ([`WholeAudio`]).
@@ -24,6 +24,7 @@ use std::{
 use chart_analyzer::MediaSource;
 use chart_analyzer::chart::{Beat, Curves};
 use chart_analyzer::decode::Cancelled;
+use chart_analyzer::{AnticipationSpan, anticipation_spans};
 use fsio::FsIo;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -39,16 +40,9 @@ const EVENT_DECAY: [f64; 5] = [0.12, 0.12, 0.08, 0.15, 0.6];
 
 /// A song time that differs from the shown one by more than this is a seek: jump to it.
 const SEEK_THRESHOLD: f64 = 0.3;
-/// Share of the gap to the reported song time closed each frame, which smooths the 100 ms
-/// steps of the player's reports.
+/// Share of the gap to the reported song time closed per 1/60 s, the same per second at any frame
+/// rate (a time constant of about 0.158 s), which smooths the 100 ms steps of the reports.
 const CLOCK_PULL: f64 = 0.1;
-/// The loudness (0 to 1, against the song's own range) under which the chart's music counts as
-/// silent, as the analyzer's streams take it.
-const SILENT_LOUDNESS: f64 = 0.05;
-/// How long (seconds) the loudness must have stayed under [`SILENT_LOUDNESS`] for the song to
-/// count as silent: a short gap or a staccato rest keeps the beat.
-const SILENT_SPAN: f64 = 1.0;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Section {
     start: f64,
@@ -114,6 +108,7 @@ pub fn last_chance(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "ChartWire")]
 pub struct Chart {
     beats: Vec<Beat>,
     beats_per_bar: f64,
@@ -124,8 +119,425 @@ pub struct Chart {
     /// `(time, strength)` per stream, in the order of [`STREAMS`].
     streams: [Vec<(f64, f64)>; 5],
     lead: Vec<Lead>,
-    curves: Curves,
+    curves: CurvesWire,
     song_feel: f64,
+    /// How sure the analysis is of the tempo, 0 to 1.
+    tempo_confidence: f64,
+    /// The scene's motion speed is `bpm * 2^motion_octave` (see `Tempo::motion_octave` of the
+    /// analyzer); 0 where the grid and the motion are the same.
+    motion_octave: i32,
+    /// How much the song sounds like it has drums, 0 to 1; 1 where it was not measured.
+    drum_weight: f64,
+    /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
+    /// not measured.
+    lra: f64,
+    /// The meters the song passes through, in order and with no gap (version 3 of the feed
+    /// layout; a chart of an older version has one segment of quarter-note beats).
+    meter_segments: Vec<MeterSeg>,
+    /// How much the next section's start is being announced, 0 to 1, a value for each frame of
+    /// the loudness curve (version 4 of the feed layout; a chart of an older one, or of an
+    /// analysis with no bundle, has it made from its sections, see [`Chart::finish`]). Empty only
+    /// for a chart with no curves.
+    anticipation: Vec<f64>,
+    /// For each section, how far its loudness is over the song's gate, in LU (version 5 of the
+    /// feed layout; a chart of an older one has 0 for each: nothing reads it yet, a cue lift that
+    /// reads it is deferred): what a lift is read from.
+    section_loudness_lu: Vec<f64>,
+    /// The loudness (on the scale of `curves.loudness`) from which the music counts as fully
+    /// heard (version 5; of an older chart, the 10th percentile of its curve above 0).
+    loudness_p10: f64,
+    /// The spans `[start, end)` (s) where the S-weighted power is at or under the gate (version 5;
+    /// of an older chart, made from its loudness curve by the same weighting).
+    silent_spans: Vec<[f64; 2]>,
+    /// The quarter notes before each beat, from the first (see [`Chart::finish`]); not in the
+    /// feed layout, made again by whoever makes or decodes the chart.
+    #[serde(skip)]
+    quarter_pos: Vec<f64>,
+}
+
+/// What [`Chart`] reads from the version 5 layout: its fields but for those made from the rest.
+/// A chart is only ever made from it through [`Chart::check_meter`], [`Chart::check_anticipation`]
+/// and [`Chart::finish`], so whatever deserializes one (the feed's decode or serde on its own)
+/// gets a chart the lookups can use.
+#[derive(Deserialize)]
+struct ChartWire {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesWire,
+    song_feel: f64,
+    tempo_confidence: f64,
+    motion_octave: i32,
+    drum_weight: f64,
+    lra: f64,
+    meter_segments: Vec<MeterSeg>,
+    anticipation: Vec<f64>,
+    section_loudness_lu: Vec<f64>,
+    loudness_p10: f64,
+    silent_spans: Vec<[f64; 2]>,
+}
+
+impl TryFrom<ChartWire> for Chart {
+    type Error = String;
+
+    fn try_from(w: ChartWire) -> Result<Self, String> {
+        let chart = Self {
+            beats: w.beats,
+            beats_per_bar: w.beats_per_bar,
+            meter_confidence: w.meter_confidence,
+            sections: w.sections,
+            song: w.song,
+            streams: w.streams,
+            lead: w.lead,
+            curves: w.curves,
+            song_feel: w.song_feel,
+            tempo_confidence: w.tempo_confidence,
+            motion_octave: w.motion_octave,
+            drum_weight: w.drum_weight,
+            lra: w.lra,
+            meter_segments: w.meter_segments,
+            anticipation: w.anticipation,
+            section_loudness_lu: w.section_loudness_lu,
+            loudness_p10: w.loudness_p10,
+            silent_spans: w.silent_spans,
+            quarter_pos: vec![],
+        };
+        chart.check_meter()?;
+        chart.check_anticipation()?;
+        chart.check_loudness()?;
+        Ok(chart.finish())
+    }
+}
+
+/// Version 4 of the feed layout (the anticipation, no section loudness, no loudness percentile and
+/// no silent spans), frozen: what [`ChartWire`] was before them. A chart written then still
+/// decodes through it (see the byte-pinned `V4_CHART` of the tests), and reads with the three made
+/// from its own loudness curve and its sections' energies on the frozen scale.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct ChartV4 {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesWire,
+    song_feel: f64,
+    tempo_confidence: f64,
+    motion_octave: i32,
+    drum_weight: f64,
+    lra: f64,
+    meter_segments: Vec<MeterSeg>,
+    anticipation: Vec<f64>,
+}
+
+impl TryFrom<ChartV4> for Chart {
+    type Error = String;
+
+    fn try_from(v4: ChartV4) -> Result<Self, String> {
+        let chart = Self {
+            beats: v4.beats,
+            beats_per_bar: v4.beats_per_bar,
+            meter_confidence: v4.meter_confidence,
+            sections: v4.sections,
+            song: v4.song,
+            streams: v4.streams,
+            lead: v4.lead,
+            curves: v4.curves,
+            song_feel: v4.song_feel,
+            tempo_confidence: v4.tempo_confidence,
+            motion_octave: v4.motion_octave,
+            drum_weight: v4.drum_weight,
+            lra: v4.lra,
+            meter_segments: v4.meter_segments,
+            anticipation: v4.anticipation,
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
+            quarter_pos: vec![],
+        };
+        chart.check_meter()?;
+        chart.check_anticipation()?;
+        Ok(chart.finish().with_frozen_loudness())
+    }
+}
+
+/// Version 3 of the feed layout (the prefix, meter segments, no anticipation), frozen: what
+/// [`ChartV4`] was before the anticipation. A chart written then still decodes through it (see
+/// the byte-pinned `V3_CHART` of the tests), and reads with an anticipation made from its
+/// sections.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct ChartV3 {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesWire,
+    song_feel: f64,
+    tempo_confidence: f64,
+    motion_octave: i32,
+    drum_weight: f64,
+    lra: f64,
+    meter_segments: Vec<MeterSeg>,
+}
+
+impl TryFrom<ChartV3> for Chart {
+    type Error = String;
+
+    fn try_from(v3: ChartV3) -> Result<Self, String> {
+        let chart = Self {
+            beats: v3.beats,
+            beats_per_bar: v3.beats_per_bar,
+            meter_confidence: v3.meter_confidence,
+            sections: v3.sections,
+            song: v3.song,
+            streams: v3.streams,
+            lead: v3.lead,
+            curves: v3.curves,
+            song_feel: v3.song_feel,
+            tempo_confidence: v3.tempo_confidence,
+            motion_octave: v3.motion_octave,
+            drum_weight: v3.drum_weight,
+            lra: v3.lra,
+            meter_segments: v3.meter_segments,
+            anticipation: vec![],
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
+            quarter_pos: vec![],
+        };
+        chart.check_meter()?;
+        Ok(chart.finish().with_frozen_loudness())
+    }
+}
+
+/// The curves of the feed layout from version 2 on, frozen: `chart_analyzer::chart::Curves` as it
+/// is today (10 fields, same order and types). The analyzer's own type may grow, and a field added
+/// there would change what bincode reads and writes; this copy keeps the layout of the versions
+/// that use it (2, 3 and later) where it was.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct CurvesWire {
+    hop: f64,
+    loudness: Vec<f64>,
+    brightness: Vec<f64>,
+    percussive: Vec<f64>,
+    beat_conf: Vec<f64>,
+    feel: Vec<f64>,
+    harmonic_change: Vec<f64>,
+    note_density: Vec<f64>,
+    swell: Vec<f64>,
+    drum_weight: Vec<f64>,
+}
+
+impl From<Curves> for CurvesWire {
+    fn from(c: Curves) -> Self {
+        Self {
+            hop: c.hop,
+            loudness: c.loudness,
+            brightness: c.brightness,
+            percussive: c.percussive,
+            beat_conf: c.beat_conf,
+            feel: c.feel,
+            harmonic_change: c.harmonic_change,
+            note_density: c.note_density,
+            swell: c.swell,
+            drum_weight: c.drum_weight,
+        }
+    }
+}
+
+/// A stretch of the song in one meter, as `chart_analyzer::bundle::MeterSegment` has it but for
+/// the note values the scenes do not read. Segments are half open, `[start, end)` (the last
+/// closed), and each beat belongs to the segment its time is in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct MeterSeg {
+    start: f64,
+    end: f64,
+    /// How many beats a bar of the segment has, 2 to 7.
+    beats_per_bar: u32,
+    /// How long one beat of the segment is in quarter notes, as a ratio: 1/1 for a quarter-note
+    /// beat, 1/2 for the eighth-note beat of 5/8 and 7/8, 3/2 for the dotted-quarter beat of 6/8,
+    /// 9/8 and 12/8.
+    beat_quarter_num: u16,
+    beat_quarter_den: u16,
+    confidence: f64,
+}
+
+impl MeterSeg {
+    /// The length of one beat in quarter notes.
+    fn quarters(&self) -> f64 {
+        f64::from(self.beat_quarter_num) / f64::from(self.beat_quarter_den)
+    }
+}
+
+/// Version 2 of the feed layout (the prefix, no meter segments), frozen: [`Chart`] before the
+/// meter segments. A chart written then still decodes through it (see the byte-pinned `V2_CHART`
+/// of the tests).
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct ChartV2 {
+    beats: Vec<Beat>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    /// The sections as the director learns them ahead (`ChartState::song`), made once.
+    song: Arc<[SongSection]>,
+    /// `(time, strength)` per stream, in the order of [`STREAMS`].
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesWire,
+    song_feel: f64,
+    /// How sure the analysis is of the tempo, 0 to 1.
+    tempo_confidence: f64,
+    /// The scene's motion speed is `bpm * 2^motion_octave` (see `Tempo::motion_octave` of the
+    /// analyzer); 0 where the grid and the motion are the same.
+    motion_octave: i32,
+    /// How much the song sounds like it has drums, 0 to 1; 1 where it was not measured.
+    drum_weight: f64,
+    /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
+    /// not measured.
+    lra: f64,
+}
+
+/// The magic that opens a feed chart of version 2 and later. 0xFF is never the first byte of a
+/// version 1 chart (the varint of its first length stops at 254 as a tag), so the two cannot be
+/// mistaken, and an old decoder fails on a new chart at once.
+const MAGIC: [u8; 4] = *b"\xFFRCH";
+/// The version of the feed layout [`Chart::encode`] writes, the byte after [`MAGIC`].
+const VERSION: u8 = 5;
+/// A song whose drum weight is under this has no drums (see [`Chart::drumless`]).
+pub const DRUMLESS_BELOW: f64 = 0.5;
+/// The motion octave a decoded chart may hold; the analyzer writes -1, 0 or 1.
+const MOTION_OCTAVE_MAX: i32 = 3;
+
+/// Version 1 of the feed layout (no prefix), frozen: [`Chart`] before the tempo confidence, the
+/// motion octave and the drum weight. A chart written then still decodes through it. `Section`,
+/// `Lead` and `SongSection` are the crate's own, and a change to any of them, or to the
+/// analyzer's `Beat` or `Curves`, changes the layout: it needs a version bump, and a frozen copy
+/// of the old type here (see the byte-pinned `V2_CHART` of the tests).
+#[derive(Deserialize)]
+struct ChartV1 {
+    beats: Vec<BeatV1>,
+    beats_per_bar: f64,
+    meter_confidence: f64,
+    sections: Vec<Section>,
+    song: Arc<[SongSection]>,
+    streams: [Vec<(f64, f64)>; 5],
+    lead: Vec<Lead>,
+    curves: CurvesV1,
+    song_feel: f64,
+}
+
+/// A beat of [`ChartV1`], as `chart_analyzer::chart::Beat` was then.
+#[derive(Deserialize)]
+struct BeatV1 {
+    t: f64,
+    bar: i64,
+    pos: i64,
+    strength: f64,
+    confidence: f64,
+}
+
+/// The curves of [`ChartV1`], as `chart_analyzer::chart::Curves` was then.
+#[derive(Deserialize)]
+struct CurvesV1 {
+    hop: f64,
+    loudness: Vec<f64>,
+    brightness: Vec<f64>,
+    percussive: Vec<f64>,
+    beat_conf: Vec<f64>,
+    feel: Vec<f64>,
+}
+
+impl From<ChartV1> for Chart {
+    /// A version 1 chart reads as one with no tempo confidence, no motion octave and the full
+    /// drum weight, which is what the song was drawn with then.
+    fn from(v1: ChartV1) -> Self {
+        Self {
+            beats: v1
+                .beats
+                .into_iter()
+                .map(|b| Beat {
+                    t: b.t,
+                    bar: b.bar,
+                    pos: b.pos,
+                    strength: b.strength,
+                    confidence: b.confidence,
+                })
+                .collect(),
+            beats_per_bar: v1.beats_per_bar,
+            meter_confidence: v1.meter_confidence,
+            sections: v1.sections,
+            song: v1.song,
+            streams: v1.streams,
+            lead: v1.lead,
+            curves: CurvesWire {
+                hop: v1.curves.hop,
+                loudness: v1.curves.loudness,
+                brightness: v1.curves.brightness,
+                percussive: v1.curves.percussive,
+                beat_conf: v1.curves.beat_conf,
+                feel: v1.curves.feel,
+                harmonic_change: vec![],
+                note_density: vec![],
+                swell: vec![],
+                drum_weight: vec![],
+            },
+            song_feel: v1.song_feel,
+            tempo_confidence: 0.0,
+            motion_octave: 0,
+            drum_weight: 1.0,
+            lra: 0.0,
+            meter_segments: vec![],
+            anticipation: vec![],
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
+            quarter_pos: vec![],
+        }
+        .finish()
+        .with_frozen_loudness()
+    }
+}
+
+impl From<ChartV2> for Chart {
+    /// A version 2 chart reads as one meter all through, of quarter-note beats and as many beats
+    /// to the bar as it said: what the song was drawn with then.
+    fn from(v2: ChartV2) -> Self {
+        Self {
+            beats: v2.beats,
+            beats_per_bar: v2.beats_per_bar,
+            meter_confidence: v2.meter_confidence,
+            sections: v2.sections,
+            song: v2.song,
+            streams: v2.streams,
+            lead: v2.lead,
+            curves: v2.curves,
+            song_feel: v2.song_feel,
+            tempo_confidence: v2.tempo_confidence,
+            motion_octave: v2.motion_octave,
+            drum_weight: v2.drum_weight,
+            lra: v2.lra,
+            meter_segments: vec![],
+            anticipation: vec![],
+            section_loudness_lu: vec![],
+            loudness_p10: 0.0,
+            silent_spans: vec![],
+            quarter_pos: vec![],
+        }
+        .finish()
+        .with_frozen_loudness()
+    }
 }
 
 /// Musical event category returned by [`Chart::events_in`].
@@ -149,6 +561,16 @@ pub struct ChartEvent {
     pub kind: ChartEventKind,
 }
 
+impl ChartEvent {
+    /// Whether this is a beat whose strength is gone (under 0.02): a scene makes no beat response
+    /// of it. `Chart::events_in` hands a beat's strength as the chart has it (0 to 1), so a beat
+    /// that the semantic prior's beatless hint took the strength off is silent; so is a beat the
+    /// analysis itself gave under 0.02.
+    pub fn beat_is_silent(&self) -> bool {
+        self.kind == ChartEventKind::Beat && self.strength < 0.02
+    }
+}
+
 /// The latest onset of a stream at one moment: how many there have been and the last one.
 ///
 /// Comparing the counts of two frames tells exactly how many onsets lay between them, which the
@@ -165,15 +587,25 @@ pub struct LatestOnset {
 /// The chart at one moment, for the scenes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartState {
-    /// Tempo over the beats around now; 0 without beats.
+    /// Tempo in quarter notes a minute over the beats around now; 0 without beats.
     pub bpm: f64,
-    /// Beats since the first one, with the phase as the fraction. Grows linearly between beats
-    /// and is extrapolated before the first and after the last.
+    /// Quarter notes since the first beat, with the phase as the fraction (a beat of 7/8 is half
+    /// a quarter note, one of 9/8 three halves). Grows linearly between beats and is
+    /// extrapolated before the first and after the last.
     pub beat: f64,
     pub beat_confidence: f64,
     /// Bars since the first, with the phase within the bar as the fraction.
     pub bar: f64,
+    /// How many beats the bar has at this beat (the meter segment's).
     pub beats_per_bar: f64,
+    /// How long the bar is in quarter notes, the unit of [`ChartState::beat`]: the beats to the
+    /// bar times the length of a beat (4 in 4/4, 3.5 in 7/8, 4.5 in 9/8). 0 in a state that was
+    /// not made by [`Chart::at`].
+    pub bar_quarters: f64,
+    /// Beats of the meter's own grid since the first one, with the phase as the fraction: the
+    /// count that goes up at each beat the ear takes (every eighth of 7/8, every dotted quarter
+    /// of 9/8). Where every beat is a quarter note it is [`ChartState::beat`].
+    pub grid_beat: f64,
     pub meter_confidence: f64,
     /// Index of the section, its label (0 for "A") and how many earlier sections had the label.
     pub section: f64,
@@ -207,6 +639,9 @@ pub struct ChartState {
     pub lead: f64,
     pub lead_event: f64,
     pub loudness: f64,
+    /// How much is heard now, 0 to 1: the loudness against the loudness from which the song counts
+    /// as fully heard (see [`audible_of`]).
+    pub audible: f64,
     pub brightness: f64,
     pub percussive: f64,
     /// How clear the pulse is around now.
@@ -216,23 +651,83 @@ pub struct ChartState {
     /// predates it.
     pub feel: f64,
     pub song_feel: f64,
-    /// Nothing has been heard for [`SILENT_SPAN`]: a song's silent end or a gap of a second or more. The chart's
-    /// beats go on through it at the last tempo, but there is no beat there to follow, so
-    /// scenes are told of none (see [`crate::scene::inputs::music`]).
+    /// The sound is under the song's gate, as the S time weighting (one second) hears it: a song's
+    /// silent end or a gap of a second or more. The chart's beats go on through it at the last
+    /// tempo, but there is no beat there to follow, so scenes are told of none (see
+    /// [`crate::scene::inputs::music`]).
     pub silent: bool,
+    /// The scene's motion speed is the beat's `bpm * 2^motion_octave`: 0 where they agree.
+    pub motion_octave: i32,
+    /// How sure the analysis is of the tempo, 0 to 1 (0 in a chart that predates it).
+    pub tempo_confidence: f64,
+    /// How much the song sounds like it has drums, 0 to 1. [`Chart::at`] fills it in; a
+    /// default state, which is no chart, has 0.
+    pub drum_weight: f64,
+    /// The song's loudness range in LU (see `chart_analyzer::chart::Chart::lra`); 0 where it was
+    /// not measured (a chart of version 1, or silence). [`Chart::at`] fills it in.
+    pub lra: f64,
+    /// How much the next section's start is being announced, 0 to 1 (0 in a song of fewer than
+    /// two sections): the chart's anticipation curve at this time.
+    pub anticipation: f64,
+    /// The drum weight here, 0 to 1 (see [`Chart::drum_at`]). `None` in a state that
+    /// [`Chart::at`] did not make, which counts the beats it trusts as hits, as before.
+    pub drum_local: Option<f64>,
 }
 
 impl Chart {
-    /// Encode a completed analysis for the renderer feed.
+    /// Encode a completed analysis for the renderer feed: the version 5 layout, which opens with
+    /// [`MAGIC`] and [`VERSION`].
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
-        bincode_serde::encode_to_vec(self, config::standard()).map_err(Into::into)
+        let mut bytes = MAGIC.to_vec();
+        bytes.push(VERSION);
+        bincode_serde::encode_into_std_write(self, &mut bytes, config::standard())?;
+        Ok(bytes)
     }
 
-    /// Decode a chart supplied by the renderer feed.
+    /// Decode a chart supplied by the renderer feed: version 5 (with the prefix), version 4 (with
+    /// it, without the section loudness, the loudness percentile and the silent spans), version 3 (with
+    /// it, without the anticipation), version 2 (without meter segments either) or version 1
+    /// (without the prefix), which read with the defaults of what they lack. A prefix with another version is an error, and so is a chart whose meter
+    /// segments cannot be used: the scenes divide by them.
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
-        let (chart, consumed) =
-            bincode_serde::decode_from_slice::<Self, _>(bytes, config::standard())?;
-        anyhow::ensure!(consumed == bytes.len(), "chart has trailing bytes");
+        let (chart, legacy) = if bytes.first() == Some(&MAGIC[0]) {
+            let body = bytes
+                .strip_prefix(&MAGIC)
+                .ok_or_else(|| anyhow::anyhow!("chart has a bad magic"))?;
+            let (&version, body) = body
+                .split_first()
+                .ok_or_else(|| anyhow::anyhow!("chart has no version"))?;
+            match version {
+                5 => (decode_whole::<Self>(body)?, false),
+                4 => (
+                    Self::try_from(decode_whole::<ChartV4>(body)?).map_err(anyhow::Error::msg)?,
+                    false,
+                ),
+                3 => (
+                    Self::try_from(decode_whole::<ChartV3>(body)?).map_err(anyhow::Error::msg)?,
+                    false,
+                ),
+                2 => (decode_whole::<ChartV2>(body)?.into(), true),
+                _ => anyhow::bail!("chart has unknown version {version}"),
+            }
+        } else {
+            (decode_whole::<ChartV1>(bytes)?.into(), true)
+        };
+        // A chart of version 1 or 2 has one meter, the beats to the bar it says; it must be a
+        // whole number of 2 to 7 (what the analyzer writes), and the one segment it reads as must
+        // fit its beats and sections, as the segments of version 3 do (decoding it checked those).
+        if legacy {
+            anyhow::ensure!(
+                chart.beats_per_bar.fract() == 0.0 && (2.0..=7.0).contains(&chart.beats_per_bar),
+                "chart has {} beats to the bar",
+                chart.beats_per_bar
+            );
+            chart.check_meter().map_err(anyhow::Error::msg)?;
+        }
+        anyhow::ensure!(
+            chart.beats_per_bar.is_finite(),
+            "chart has a beats per bar that is not a number"
+        );
         // A lead names none (0) or one of the streams, which `Chart::at` indexes with. A
         // decoded chart may hold anything, so refuse what the lookup cannot use.
         anyhow::ensure!(
@@ -243,11 +738,53 @@ impl Chart {
             }),
             "chart has an invalid lead stream"
         );
+        #[cfg(test)]
+        crate::probe::seen(
+            "MOTION_OCTAVE_MAX",
+            !(-MOTION_OCTAVE_MAX..=MOTION_OCTAVE_MAX).contains(&chart.motion_octave),
+        );
+        anyhow::ensure!(
+            (-MOTION_OCTAVE_MAX..=MOTION_OCTAVE_MAX).contains(&chart.motion_octave),
+            "chart has an invalid motion octave"
+        );
+        anyhow::ensure!(
+            chart.drum_weight.is_finite() && chart.tempo_confidence.is_finite(),
+            "chart has a value that is not a number"
+        );
+        anyhow::ensure!(
+            chart.lra.is_finite() && chart.lra >= 0.0,
+            "chart has an invalid loudness range"
+        );
+        let c = &chart.curves;
+        anyhow::ensure!(
+            [
+                &c.harmonic_change,
+                &c.note_density,
+                &c.swell,
+                &c.drum_weight,
+                &chart.anticipation
+            ]
+            .iter()
+            .all(|curve| curve.iter().all(|v| v.is_finite())),
+            "chart has a curve value that is not a number"
+        );
         Ok(chart)
     }
 
     /// The chart of an analysis, as the scenes look it up.
     pub fn from_analysis(chart: chart_analyzer::Chart) -> Self {
+        // A chart of version 2 and under, or a bundle made before it, has no loudness of its
+        // sections, no percentile and no silent spans: they are made from what it has. A bundle
+        // with no sections cannot be told by the length of its section loudness, so a chart that
+        // has a curve and none of the three is one too (a measured song always has a percentile
+        // or a silent span).
+        let unmeasured = chart.section_loudness_lu.is_empty()
+            && chart.loudness_p10 == 0.0
+            && chart.silent_spans.is_empty()
+            && !chart.curves.loudness.is_empty();
+        let legacy = chart.version < 3
+            || chart.section_loudness_lu.len() != chart.sections.len()
+            || unmeasured;
         let streams = chart.streams;
         let streams = [
             streams.low,
@@ -300,7 +837,7 @@ impl Chart {
                     .map_or(0.0, |i| (i + 1) as f64),
             })
             .collect();
-        Self {
+        let out = Self {
             beats: chart.beats,
             beats_per_bar: f64::from(chart.meter.beats_per_bar.max(1)),
             meter_confidence: chart.meter.confidence,
@@ -308,9 +845,307 @@ impl Chart {
             song,
             streams,
             lead,
-            curves: chart.curves,
+            curves: CurvesWire::from(chart.curves),
             song_feel: chart.tempo.feel,
+            tempo_confidence: chart.tempo.confidence,
+            motion_octave: chart.tempo.motion_octave,
+            drum_weight: chart.drum_weight,
+            lra: chart.lra,
+            meter_segments: vec![],
+            anticipation: vec![],
+            section_loudness_lu: chart.section_loudness_lu,
+            loudness_p10: chart.loudness_p10,
+            silent_spans: chart.silent_spans,
+            quarter_pos: vec![],
         }
+        .finish();
+        if legacy {
+            out.with_frozen_loudness()
+        } else {
+            out
+        }
+    }
+
+    /// The chart of an analysis bundle, with the meter segments of its beats: what a song in an
+    /// odd or changing meter needs for a tempo, a beat clock and a bar that hold across it. A
+    /// bundle whose segments cannot be used reads as one meter of quarter-note beats, as
+    /// [`Chart::from_analysis`] does.
+    ///
+    /// The chart's anticipation is the bundle's own curve where the bundle is valid, has at least
+    /// two sections, and the curve has a value for each frame of the loudness; else it is made from the sections, as
+    /// [`Chart::from_analysis`] does.
+    pub fn from_bundle(bundle: &chart_analyzer::AnalysisBundle) -> Self {
+        let mut chart = Self::from_analysis(bundle.to_chart());
+        let segments: Vec<MeterSeg> = bundle
+            .motion
+            .meter_segments
+            .iter()
+            .map(|s| MeterSeg {
+                start: s.start,
+                end: s.end,
+                beats_per_bar: s.beats_per_bar,
+                beat_quarter_num: s.beat_quarter_num,
+                beat_quarter_den: s.beat_quarter_den,
+                confidence: s.confidence,
+            })
+            .collect();
+        let fallback = std::mem::replace(&mut chart.meter_segments, segments);
+        let valid = bundle.validate().is_ok();
+        if !valid || chart.check_meter().is_err() {
+            chart.meter_segments = fallback;
+        }
+        let curve = &bundle.curves.anticipation;
+        // A song with fewer than two sections has nothing to announce: the bundle's curve is not
+        // taken (`check_anticipation` would refuse it), and the one made from the sections is.
+        if valid && chart.sections.len() >= 2 && curve.len() == chart.curves.loudness.len() {
+            chart.anticipation.clone_from(curve);
+        }
+        chart.finish()
+    }
+
+    /// The chart with what is made from the rest of it: one meter of quarter-note beats if it has
+    /// no meter segments, the anticipation of its sections if it has none (and has a loudness
+    /// curve to be as long as), and the quarter notes before each beat. Every way to a chart ends
+    /// here.
+    fn finish(mut self) -> Self {
+        if self.anticipation.is_empty() && !self.curves.loudness.is_empty() {
+            let spans: Vec<AnticipationSpan> = self
+                .sections
+                .iter()
+                .map(|s| AnticipationSpan {
+                    start: s.start,
+                    energy: s.energy,
+                    repeat: s.repeat as u32,
+                    confidence: s.confidence,
+                })
+                .collect();
+            self.anticipation = anticipation_spans(
+                &spans,
+                self.curves.loudness.len(),
+                &chart_analyzer::Params::default(),
+            );
+        }
+        if self.meter_segments.is_empty() {
+            let end = self
+                .beats
+                .last()
+                .map_or(0.0, |b| b.t)
+                .max(self.length())
+                .max(0.0);
+            let end = if !end.is_finite() {
+                0.0
+            } else if end == 0.0 && !(self.beats.is_empty() && self.sections.is_empty()) {
+                // A song with something in it has a length.
+                1.0
+            } else {
+                end
+            };
+            self.meter_segments = vec![MeterSeg {
+                start: 0.0,
+                end,
+                // The analyzer's meters are 2 to 7 beats to the bar.
+                beats_per_bar: if self.beats_per_bar.is_finite() {
+                    self.beats_per_bar.round().clamp(2.0, 7.0) as u32
+                } else {
+                    4
+                },
+                beat_quarter_num: 1,
+                beat_quarter_den: 1,
+                confidence: if self.meter_confidence.is_finite() {
+                    self.meter_confidence.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+            }];
+        }
+        let mut quarters = 0.0;
+        self.quarter_pos = Vec::with_capacity(self.beats.len());
+        for beat in &self.beats {
+            self.quarter_pos.push(quarters);
+            quarters += self.meter_at(beat.t).quarters();
+        }
+        self
+    }
+
+    /// The index of the meter segment that owns song time `t`: the last that starts at or before
+    /// it, the first for a time before the song.
+    fn meter_index(&self, t: f64) -> usize {
+        self.meter_segments
+            .partition_point(|s| s.start <= t)
+            .saturating_sub(1)
+    }
+
+    /// The meter segment that owns song time `t`. There is always one.
+    fn meter_at(&self, t: f64) -> &MeterSeg {
+        &self.meter_segments[self.meter_index(t)]
+    }
+
+    /// Whether the anticipation fits the chart: every value is 0 to 1, and there is none or one
+    /// for each frame of the loudness curve. The first thing wrong is the error.
+    fn check_anticipation(&self) -> Result<(), String> {
+        if !self
+            .anticipation
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        {
+            return Err("chart has an anticipation value out of 0 to 1".into());
+        }
+        if !self.anticipation.is_empty() && self.anticipation.len() != self.curves.loudness.len() {
+            return Err("chart has an anticipation of the wrong length".into());
+        }
+        // Nothing is announced where no section comes after another.
+        if self.sections.len() < 2 && self.anticipation.iter().any(|&v| v != 0.0) {
+            return Err("chart has an anticipation but fewer than two sections".into());
+        }
+        Ok(())
+    }
+
+    /// Whether the loudness fields fit the chart: a loudness for each section, none under 0, the
+    /// percentile 0 to 1, and silent spans that are in order, finite and not empty. The first thing
+    /// wrong is the error.
+    fn check_loudness(&self) -> Result<(), String> {
+        if self.section_loudness_lu.len() != self.sections.len() {
+            return Err("chart has a section loudness of the wrong length".into());
+        }
+        if !self
+            .section_loudness_lu
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+        {
+            return Err("chart has a section loudness that is not a number or is negative".into());
+        }
+        if !(self.loudness_p10.is_finite() && (0.0..=1.0).contains(&self.loudness_p10)) {
+            return Err("chart has a loudness percentile out of 0 to 1".into());
+        }
+        let mut end = 0.0;
+        for &[a, b] in &self.silent_spans {
+            if !(a.is_finite() && b.is_finite() && end <= a && a < b) {
+                return Err("chart has silent spans that are not in order".into());
+            }
+            end = b;
+        }
+        Ok(())
+    }
+
+    /// This chart of an older layout (version 4 and under) with what the version 5 layout adds,
+    /// made from what the chart has: no section loudness (0 LU, nothing reads it), the percentile
+    /// of its curve over the frames that are not 0 (the curve's own floor), and the silent spans
+    /// where the curve is 0.
+    fn with_frozen_loudness(mut self) -> Self {
+        self.section_loudness_lu = vec![0.0; self.sections.len()];
+        let mut heard: Vec<f64> = self
+            .curves
+            .loudness
+            .iter()
+            .copied()
+            .filter(|&v| v > 0.0)
+            .collect();
+        heard.sort_by(f64::total_cmp);
+        self.loudness_p10 = chart_analyzer::np::percentile(&heard, 10.0);
+        let hop = self.curves.hop;
+        self.silent_spans = if hop > 0.0 {
+            // A run of 0 is a silent span only if it lasts the S weighting's time constant: a
+            // single frame's dip is not silence.
+            let least = chart_analyzer::loudness::S_WEIGHTING_S;
+            let mut spans: Vec<[f64; 2]> = vec![];
+            let mut start: Option<usize> = None;
+            let mut keep = |a: usize, b: usize| {
+                let [t0, t1] = [a as f64 * hop, b as f64 * hop];
+                if t1 - t0 >= least {
+                    spans.push([t0, t1]);
+                }
+            };
+            for (i, &v) in self.curves.loudness.iter().enumerate() {
+                match (v > 0.0, start) {
+                    (false, None) => start = Some(i),
+                    (true, Some(a)) => {
+                        keep(a, i);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(a) = start {
+                keep(a, self.curves.loudness.len());
+            }
+            spans
+        } else {
+            vec![]
+        };
+        self
+    }
+
+    /// Whether the meter segments fit the chart, so that every lookup is defined: some, from 0, in
+    /// order with no gap and each with a length (but for the segment of a song with nothing in
+    /// it), of 2 to 7 beats to the bar and a beat of a length in quarter notes; the beats finite,
+    /// in order, inside the song and each at a position in the bar of its segment; a new meter
+    /// starting on a downbeat; the sections inside the song. The first thing wrong is the error.
+    fn check_meter(&self) -> Result<(), String> {
+        let segs = &self.meter_segments;
+        let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
+            return Err("no meter segments".into());
+        };
+        if !self.beats_per_bar.is_finite() {
+            return Err("beats per bar is not a number".into());
+        }
+        let empty_song =
+            segs.len() == 1 && self.beats.is_empty() && self.sections.is_empty() && last.end == 0.0;
+        if first.start != 0.0 {
+            return Err(format!(
+                "the meter segments start at {}, not 0",
+                first.start
+            ));
+        }
+        for (i, s) in segs.iter().enumerate() {
+            let fine = s.start.is_finite()
+                && s.end.is_finite()
+                && (s.end > s.start || (empty_song && s.end == s.start))
+                && (0.0..=1.0).contains(&s.confidence)
+                && (2..=7).contains(&s.beats_per_bar)
+                && s.beat_quarter_num > 0
+                && s.beat_quarter_den > 0
+                && (i == 0 || s.start == segs[i - 1].end);
+            if !fine {
+                return Err(format!("meter segment {i} is not usable: {s:?}"));
+            }
+        }
+        let mut before = f64::NEG_INFINITY;
+        for (i, b) in self.beats.iter().enumerate() {
+            let owner = self.meter_at(b.t);
+            if !(b.t.is_finite() && b.t > before && (0.0..=last.end).contains(&b.t)) {
+                return Err(format!(
+                    "beat {i} (at {}) is out of order or outside the song",
+                    b.t
+                ));
+            }
+            if b.pos < 0 || b.pos >= i64::from(owner.beats_per_bar) {
+                return Err(format!("beat {i} is at position {} in its bar", b.pos));
+            }
+            before = b.t;
+        }
+        for (i, s) in segs.iter().enumerate().skip(1) {
+            let downbeat = self
+                .beats
+                .binary_search_by(|b| b.t.total_cmp(&s.start))
+                .is_ok_and(|k| self.beats[k].pos == 0);
+            if !downbeat {
+                return Err(format!(
+                    "meter segment {i} starts at {}, no downbeat",
+                    s.start
+                ));
+            }
+        }
+        for (i, s) in self.sections.iter().enumerate() {
+            if !(s.start.is_finite()
+                && s.end.is_finite()
+                && 0.0 <= s.start
+                && s.start <= s.end
+                && s.end <= last.end)
+            {
+                return Err(format!("section {i} is outside the song"));
+            }
+        }
+        Ok(())
     }
 
     /// The sections of the song, for a readout.
@@ -342,7 +1177,7 @@ impl Chart {
             }
             out.push(ChartEvent {
                 time: b.t as f32,
-                strength: b.strength.clamp(0.1, 1.0) as f32,
+                strength: b.strength.clamp(0.0, 1.0) as f32,
                 kind: ChartEventKind::Beat,
             });
         }
@@ -361,7 +1196,7 @@ impl Chart {
                 }
                 out.push(ChartEvent {
                     time: t as f32,
-                    strength: s.clamp(0.05, 1.0) as f32,
+                    strength: s.clamp(0.0, 1.0) as f32,
                     kind,
                 });
             }
@@ -393,6 +1228,11 @@ impl Chart {
         let mut state = ChartState {
             beats_per_bar: self.beats_per_bar,
             meter_confidence: self.meter_confidence,
+            motion_octave: self.motion_octave,
+            tempo_confidence: self.tempo_confidence,
+            drum_weight: self.drum_weight.clamp(0.0, 1.0),
+            lra: self.lra,
+            drum_local: Some(self.drum_at(t)),
             ..ChartState::default()
         };
         self.beats_at(t, &mut state);
@@ -409,10 +1249,16 @@ impl Chart {
         }
         let c = &self.curves;
         state.loudness = curve(&c.loudness, c.hop, t);
-        state.silent = silent(&c.loudness, c.hop, t);
+        state.audible = audible_of(state.loudness, self.loudness_p10);
+        state.silent = silent(&self.silent_spans, t);
         state.brightness = curve(&c.brightness, c.hop, t);
         state.percussive = curve(&c.percussive, c.hop, t);
         state.pulse = curve(&c.beat_conf, c.hop, t);
+        state.anticipation = if self.sections.len() < 2 {
+            0.0
+        } else {
+            curve(&self.anticipation, c.hop, t)
+        };
         if !c.feel.is_empty() {
             state.feel = curve(&c.feel, c.hop, t);
             state.song_feel = self.song_feel;
@@ -420,24 +1266,75 @@ impl Chart {
         state
     }
 
+    /// The beat clock, the tempo, the bar and the beats to the bar at `t`. The beat is counted in
+    /// quarter notes (a beat adds its own length, so a steady 7/8 at 120 quarter notes a minute
+    /// runs at 2 a second), the tempo is the quarter notes over the time they took, and the bar
+    /// and the beats to it are the grid of the segment the beat is in.
     fn beats_at(&self, t: f64, state: &mut ChartState) {
         let beats = &self.beats;
         if beats.len() < 2 {
+            let seg = self.meter_at(t);
+            state.beats_per_bar = f64::from(seg.beats_per_bar);
+            state.bar_quarters = f64::from(seg.beats_per_bar) * seg.quarters();
+            state.meter_confidence = seg.confidence;
             return;
         }
+        let last = beats.len() - 1;
         // The beat at or before `t`, or the first one; the next one bounds the phase.
         let i = beats
             .partition_point(|b| b.t <= t)
             .saturating_sub(1)
-            .min(beats.len() - 2);
-        let (a, b) = (&beats[i], &beats[i + 1]);
-        let phase = (t - a.t) / (b.t - a.t).max(1e-3);
-        state.beat = i as f64 + phase;
+            .min(last - 1);
+        // The last beat starts a meter of its own: from it on the song is in that meter, which
+        // the last interval, measured in the meter before, does not tell. The beat goes on at the
+        // tempo of that interval in quarter notes.
+        let into_last =
+            t >= beats[last].t && self.meter_index(beats[last].t) != self.meter_index(beats[i].t);
+        let (a, own, phase) = if into_last {
+            let seg = self.meter_at(beats[last].t);
+            let seconds_per_quarter =
+                (beats[last].t - beats[i].t) / (self.quarter_pos[last] - self.quarter_pos[i]);
+            let length = (seconds_per_quarter * seg.quarters()).max(1e-3);
+            (&beats[last], last, (t - beats[last].t) / length)
+        } else {
+            let b = &beats[i + 1];
+            (
+                &beats[i],
+                i,
+                (t - beats[i].t) / (b.t - beats[i].t).max(1e-3),
+            )
+        };
+        let seg = self.meter_at(a.t);
+        state.beat = self.quarter_pos[own] + phase * seg.quarters();
+        state.grid_beat = own as f64 + phase;
         // Tempo over up to 8 beats around now.
-        let (lo, hi) = (i.saturating_sub(4), (i + 4).min(beats.len() - 1));
-        state.bpm = 60.0 * (hi - lo) as f64 / (beats[hi].t - beats[lo].t).max(1e-3);
+        let (lo, hi) = (i.saturating_sub(4), (i + 4).min(last));
+        state.bpm = 60.0 * (self.quarter_pos[hi] - self.quarter_pos[lo])
+            / (beats[hi].t - beats[lo].t).max(1e-3);
         state.beat_confidence = a.confidence;
-        state.bar = a.bar as f64 + (a.pos as f64 + phase) / self.beats_per_bar;
+        state.beats_per_bar = f64::from(seg.beats_per_bar);
+        state.bar_quarters = state.beats_per_bar * seg.quarters();
+        state.meter_confidence = seg.confidence;
+        state.bar = a.bar as f64 + (a.pos as f64 + phase) / state.beats_per_bar;
+    }
+
+    /// Whether the chart says the song has no drums: its drum weight is under one half. A beat of
+    /// such a chart is the grid the analysis kept, not a kick that was heard, so a scene that
+    /// plays a kick for a beat should not (a kick it heard is a `Low` event).
+    pub fn drumless(&self) -> bool {
+        self.drum_weight < DRUMLESS_BELOW
+    }
+
+    /// The drum weight at song time `t`, 0 to 1: the chart's drum curve (the larger of the song's
+    /// weight and the local one) where it has one, else the song's. A chart of version 1 has no
+    /// curve and a song weight of 1.
+    pub fn drum_at(&self, t: f64) -> f64 {
+        let c = &self.curves;
+        if c.drum_weight.is_empty() {
+            self.drum_weight.clamp(0.0, 1.0)
+        } else {
+            curve(&c.drum_weight, c.hop, t).clamp(0.0, 1.0)
+        }
     }
 
     fn section_at(&self, t: f64, state: &mut ChartState) {
@@ -491,6 +1388,13 @@ fn ranked(mut sections: Vec<Section>) -> Vec<Section> {
         s.rank = (below + 0.5 * same) / total;
     }
     sections
+}
+
+/// Decodes `T` from the whole of `bytes`.
+fn decode_whole<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> anyhow::Result<T> {
+    let (value, consumed) = bincode_serde::decode_from_slice::<T, _>(bytes, config::standard())?;
+    anyhow::ensure!(consumed == bytes.len(), "chart has trailing bytes");
+    Ok(value)
 }
 
 /// The rhythm the scenes get: the beats come from the song's chart and from nothing else.
@@ -570,16 +1474,24 @@ fn curve(values: &[f64], hop: f64, t: f64) -> f64 {
     values[i] * (1.0 - f) + values[j] * f
 }
 
-/// Whether the loudness curve stayed under [`SILENT_LOUDNESS`] over the last [`SILENT_SPAN`]
-/// before `t`; never without a curve, as in an older chart.
-fn silent(values: &[f64], hop: f64, t: f64) -> bool {
-    if values.is_empty() || hop <= 0.0 {
-        return false;
+/// How much is heard, 0 to 1: the `loudness` (0 at and under the song's gate) over `p10`, the
+/// loudness from which the song counts as fully heard (its 10th percentile above the gate). Where
+/// there is no such percentile (`p10` is 0: the whole song is one loudness, or nothing is above
+/// the gate) the music is heard in full wherever it is over the gate, and not at all under it.
+pub fn audible_of(loudness: f64, p10: f64) -> f64 {
+    if p10 > 0.0 {
+        (loudness / p10).clamp(0.0, 1.0)
+    } else if loudness > 0.0 {
+        1.0
+    } else {
+        0.0
     }
-    let last = values.len() - 1;
-    let from = (((t - SILENT_SPAN) / hop).max(0.0) as usize).min(last);
-    let to = ((t / hop).max(0.0).ceil() as usize).min(last);
-    values[from..=to].iter().all(|&v| v < SILENT_LOUDNESS)
+}
+
+/// Whether `t` is in one of the silent spans of the chart (`[start, end)`, in order).
+fn silent(spans: &[[f64; 2]], t: f64) -> bool {
+    let j = spans.partition_point(|s| s[0] <= t);
+    j > 0 && t < spans[j - 1][1]
 }
 
 /// The stable identity used to associate a feed chart with a player's item.
@@ -620,6 +1532,13 @@ pub enum ChartSource {
     LocalFile {
         path: PathBuf,
         fsio: Option<Arc<FsIo>>,
+        /// The semantic prior the chart is made with (`None`: the signal alone).
+        prior: Option<chart_analyzer::SemanticPrior>,
+        /// Names the prior the chart was made with: the content of the file as the analysis took
+        /// it and the prior, its model and its configuration. Empty for no prior. A chart kept
+        /// under another key is not reused: a track whose semantic record was upgraded gets a
+        /// new chart, not the old one of the signal alone.
+        prior_key: String,
     },
     /// A track this device's player streams: `id` names the track (the same for every download
     /// of it), `audio` is the player's download of it, once the player has one.
@@ -642,13 +1561,18 @@ impl ChartSource {
                 Self::LocalFile {
                     path: current_path,
                     fsio: current_fsio,
+                    prior_key: current_key,
+                    ..
                 },
                 Self::LocalFile {
                     path: next_path,
                     fsio: next_fsio,
+                    prior_key: next_key,
+                    ..
                 },
             ) => {
                 current_path == next_path
+                    && current_key == next_key
                     && match (current_fsio, next_fsio) {
                         (Some(current), Some(next)) => Arc::ptr_eq(current, next),
                         (None, None) => true,
@@ -660,6 +1584,30 @@ impl ChartSource {
                 current == next
             }
             (Self::RemoteWithoutItem, Self::RemoteWithoutItem) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `other` is the same local file as this one, whatever prior each was made with: the
+    /// two differ at most in `prior`/`prior_key`, so a chart of one is a chart of the other that
+    /// only the prior's choices separate (an upgrade of the semantic record, say).
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::LocalFile {
+                    path: a, fsio: fa, ..
+                },
+                Self::LocalFile {
+                    path: b, fsio: fb, ..
+                },
+            ) => {
+                a == b
+                    && match (fa, fb) {
+                        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
             _ => false,
         }
     }
@@ -710,16 +1658,32 @@ pub struct Playback {
 pub struct SongClock {
     shown: Option<f64>,
     last: Option<Instant>,
+    /// Whether the last tick found the music playing: a tick that finds it playing after one that
+    /// did not is the first of a new stretch and shows the reported time as it is.
+    was_playing: bool,
+    /// Whether the last tick found the song time jumped: a seek (see [`SongClock::sought`]).
+    sought: bool,
 }
 
 impl SongClock {
     /// The song time at `now`. While the music plays, within [`SEEK_THRESHOLD`] of the reported
     /// time and looked at less than that long ago, it runs at the wall clock's pace and closes
-    /// [`CLOCK_PULL`] of the gap per frame. Otherwise it is the reported time: a seek or a new
-    /// track, while paused (a seek then shows where it went), and on playing again after a pause,
-    /// in which the clock was not looked at (it would have run on through the pause).
+    /// [`CLOCK_PULL`] of the gap per 1/60 s (so at any frame rate the same share per second).
+    /// Otherwise it is the reported time: a seek or a new track, while paused (a seek then shows
+    /// where it went), and on playing again after a pause. The pause is a tick that found the
+    /// music not playing, not a gap between ticks: a paused worker looks at the clock every 50 ms,
+    /// and the first frame after it must be where the music is, whatever was shown.
     pub fn tick(&mut self, playback: &Playback, now: Instant) -> f64 {
+        self.tick_with(playback, now, CLOCK_PULL)
+    }
+
+    /// [`tick`](Self::tick) with `pull` in place of [`CLOCK_PULL`]: the law the fit of `CLOCK_PULL`
+    /// scores (`examples/clock_record.rs`), the very code of the player's clock. `tick` is this with
+    /// `CLOCK_PULL`; `tests::tick_is_tick_with_the_pull_constant` holds it.
+    #[doc(hidden)]
+    pub fn tick_with(&mut self, playback: &Playback, now: Instant, pull: f64) -> f64 {
         let Some(at) = playback.at else {
+            self.sought = false;
             return 0.0;
         };
         let mut reported = playback.position.as_secs_f64();
@@ -729,17 +1693,42 @@ impl SongClock {
         let shown = match (self.shown, self.last) {
             (Some(shown), Some(last))
                 if playback.playing
+                    && self.was_playing
                     && now.saturating_duration_since(last).as_secs_f64() <= SEEK_THRESHOLD
                     && (reported - shown).abs() <= SEEK_THRESHOLD =>
             {
-                let ahead = shown + now.saturating_duration_since(last).as_secs_f64();
-                ahead + (reported - ahead) * CLOCK_PULL
+                let step = now.saturating_duration_since(last).as_secs_f64();
+                let ahead = shown + step;
+                ahead + (reported - ahead) * (1.0 - (1.0 - pull).powf(60.0 * step))
             }
             _ => reported,
         };
+        // Where the time should be but for a seek: the shown time carried on by the time that
+        // passed while the music played on (so a late frame is not a seek), or the shown time as it
+        // stood while it did not (so playing again after a pause is not one either, and a seek
+        // made while paused is).
+        self.sought = match (self.shown, self.last) {
+            (Some(was), Some(last)) => {
+                let expected = if playback.playing && self.was_playing {
+                    was + now.saturating_duration_since(last).as_secs_f64()
+                } else {
+                    was
+                };
+                (reported - expected).abs() > SEEK_THRESHOLD
+            }
+            _ => false,
+        };
         self.shown = Some(shown);
         self.last = Some(now);
+        self.was_playing = playback.playing;
         shown
+    }
+
+    /// Whether the last tick found the song time jumped: the player reported a place further than
+    /// [`SEEK_THRESHOLD`] from where the time shown had got to. Not a pause and playing again, not a
+    /// frame that came late. A new song is not a seek either: the clock starts over with it.
+    pub fn sought(&self) -> bool {
+        self.sought
     }
 
     pub fn reset(&mut self) {
@@ -761,9 +1750,16 @@ pub type KeptChart = Arc<Mutex<Option<(ChartSource, Arc<Chart>)>>>;
 pub struct ChartFollower {
     source: ChartSource,
     chart: Option<Arc<Chart>>,
+    /// What `chart` was made for: the source it was installed under (`None` with no chart). It
+    /// differs from `source` while an upgrade is not there yet, or after one failed, and it is
+    /// what the chart is kept under.
+    chart_source: Option<ChartSource>,
     /// How many charts have arrived: which one `chart` is, for what is made from it.
     arrivals: u64,
     loading: Option<Receiver<Option<Chart>>>,
+    /// Whether the analysis running is an upgrade of the chart shown (the same file, another
+    /// prior): the chart stays until the new one arrives, and stays if it fails.
+    upgrading: bool,
     /// Stops the running analysis, if any.
     cancel: Option<Arc<AtomicBool>>,
     /// The id of the download of the streamed song that was analysed (or found lost), not to be
@@ -781,8 +1777,10 @@ impl ChartFollower {
         Self {
             source: ChartSource::None,
             chart: None,
+            chart_source: None,
             arrivals: 0,
             loading: None,
+            upgrading: false,
             cancel: None,
             analysed_audio: None,
             clock: SongClock::default(),
@@ -795,10 +1793,18 @@ impl ChartFollower {
     pub fn tick(&mut self, playback: &Playback, now: Instant) -> Option<ChartState> {
         if !self.source.same_item(&playback.source) {
             // Without a stream's audio: the follower takes it from the playback each tick.
+            // The same file under another prior: the chart shown stays, and so does the clock,
+            // until the chart made with the new prior arrives. An analysis of the old prior that
+            // is still running is dropped (its result is never taken).
+            let upgrade = self.chart.is_some() && self.source.same_file(&playback.source);
             self.source = playback.source.kept();
-            self.chart = None;
-            self.clock.reset();
+            if !upgrade {
+                self.chart = None;
+                self.chart_source = None;
+                self.clock.reset();
+            }
             self.cancel_analysis();
+            self.upgrading = upgrade;
             self.analysed_audio = None;
             let kept = self
                 .kept
@@ -811,16 +1817,21 @@ impl ChartFollower {
                     info!("The chart of {name} was kept");
                 }
                 self.chart = Some(chart);
+                self.chart_source = Some(self.source.kept());
                 self.arrivals += 1;
+                self.upgrading = false;
             } else if let ChartSource::LocalFile {
                 fsio: Some(fsio),
                 path,
+                prior,
+                ..
             } = &self.source
                 && !path.as_os_str().is_empty()
             {
                 self.loading = Some(self.analyse(Analysis::File {
                     fsio: Arc::clone(fsio),
                     path: path.clone(),
+                    prior: prior.clone(),
                 }));
             }
         }
@@ -830,9 +1841,15 @@ impl ChartFollower {
             chart: Some(chart),
         } = &playback.source
             && self.source.same_item(&playback.source)
-            && self.chart.is_none()
+            && self
+                .chart
+                .as_ref()
+                .is_none_or(|have| !Arc::ptr_eq(have, chart))
         {
+            // A chart for the same item that is not the one shown (the feed sent a cold chart
+            // first, then the upgraded one) takes its place.
             self.chart = Some(Arc::clone(chart));
+            self.chart_source = Some(self.source.kept());
             self.arrivals += 1;
         }
         let mut arrived = false;
@@ -841,7 +1858,12 @@ impl ChartFollower {
                 Ok(chart) => {
                     arrived = chart.is_some();
                     self.arrivals += u64::from(arrived);
-                    self.chart = chart.map(Arc::new);
+                    // A failed upgrade keeps the chart of the old prior.
+                    if arrived || !self.upgrading {
+                        self.chart = chart.map(Arc::new);
+                        self.chart_source = self.chart.as_ref().map(|_| self.source.kept());
+                    }
+                    self.upgrading = false;
                     self.loading = None;
                 }
                 Err(TryRecvError::Disconnected) => self.loading = None,
@@ -919,6 +1941,12 @@ impl ChartFollower {
         self.time
     }
 
+    /// Whether the last [`Self::tick`] found the song time jumped by a seek (see
+    /// [`SongClock::sought`]). Auto Mode reads it: a seek makes it plan again from where it landed.
+    pub fn sought(&self) -> bool {
+        self.clock.sought()
+    }
+
     /// Stops the running analysis and forgets it.
     fn cancel_analysis(&mut self) {
         self.loading = None;
@@ -936,9 +1964,9 @@ impl ChartFollower {
             let start = Instant::now();
             let name = analysis.name();
             let chart = match analysis.run(&cancel) {
-                Ok(chart) => {
+                Ok(bundle) => {
                     info!("Analysed {name} in {:.2?}", start.elapsed());
-                    Some(Chart::from_analysis(chart))
+                    Some(Chart::from_bundle(&bundle))
                 }
                 Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
                     info!("Analysis of {name} cancelled");
@@ -966,11 +1994,15 @@ impl Drop for ChartFollower {
     fn drop(&mut self) {
         info!("The visualizer stopped following the song");
         self.cancel_analysis();
-        if let (ChartSource::LocalFile { .. } | ChartSource::Stream { .. }, Some(chart)) =
-            (&self.source, &self.chart)
+        // Kept under the source the chart was made for, never the one of an upgrade that did not
+        // arrive or failed: the old prior's chart must not answer for the new key.
+        if let (
+            Some(source @ (ChartSource::LocalFile { .. } | ChartSource::Stream { .. })),
+            Some(chart),
+        ) = (&self.chart_source, &self.chart)
         {
             *self.kept.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((self.source.kept(), Arc::clone(chart)));
+                Some((source.clone(), Arc::clone(chart)));
         }
     }
 }
@@ -980,6 +2012,7 @@ enum Analysis {
     File {
         fsio: Arc<FsIo>,
         path: PathBuf,
+        prior: Option<chart_analyzer::SemanticPrior>,
     },
     Source {
         reader: Box<dyn MediaSource>,
@@ -997,15 +2030,308 @@ impl Analysis {
         }
     }
 
-    fn run(self, cancel: &AtomicBool) -> anyhow::Result<chart_analyzer::Chart> {
+    fn run(self, cancel: &AtomicBool) -> anyhow::Result<chart_analyzer::AnalysisBundle> {
         match self {
-            Self::File { fsio, path } => chart_analyzer::analyze_file(&fsio, &path, cancel),
+            Self::File { fsio, path, prior } => chart_analyzer::analyze_file_bundle_with_prior(
+                &fsio,
+                &path,
+                cancel,
+                prior.as_ref(),
+                &chart_analyzer::Params::default(),
+            ),
             Self::Source {
                 reader,
                 extension,
                 name,
-            } => chart_analyzer::analyze_source(reader, extension.as_deref(), &name, cancel),
+            } => chart_analyzer::analyze_source_bundle(reader, extension.as_deref(), &name, cancel),
         }
+    }
+}
+
+/// A player and a render loop made up, to replay the song clock: the player reports its position
+/// every 100 ms (`PROGRESS_INTERVAL`, each report arriving up to `jitter` seconds early or late), the loop
+/// ticks the clock `fps` times a second, and the music is paused, seeked and resumed as the test
+/// says. Time is a number of seconds from a start; nothing here waits.
+#[cfg(test)]
+pub(crate) mod clock_replay {
+    use super::*;
+
+    /// One tick of the clock.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Frame {
+        pub t: f64,
+        pub shown: f64,
+        /// What the player's last report says the song time is now (the clock's own target).
+        pub reported: f64,
+        pub playing: bool,
+        /// The last report's position and arrival, as the clock was given them.
+        pub position: f64,
+        pub at: f64,
+    }
+
+    pub struct Player {
+        fps: f64,
+        jitter: f64,
+        start: Instant,
+        pub clock: SongClock,
+        playback: Playback,
+        /// Seconds from the start.
+        pub t: f64,
+        /// The music's own position is `t + offset` while it plays.
+        offset: f64,
+        /// The next report to send is number `k`, at `k / 10` seconds.
+        k: u64,
+        seed: u32,
+        /// Reports on their way, in the order they arrive: each is made ahead, with the time it
+        /// is going to arrive at (which is before the time it is sent at, when it is early).
+        in_flight: Vec<Report>,
+        pub frames: Vec<Frame>,
+        /// When the report that carried the last seek arrived.
+        pub seek_arrival: f64,
+        /// How late each report came (negative: early), every one made.
+        pub lateness: Vec<f64>,
+        /// The reports the clock was given, and on which frame it was given them first.
+        pub deliveries: Vec<Delivery>,
+    }
+
+    /// A report of the player: the position the song was at when it was sent, and when it arrives.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Report {
+        pub sent: f64,
+        pub arrival: f64,
+        pub late: f64,
+        pub position: f64,
+    }
+
+    /// A report on the frame that first saw it (the first with `t >= arrival`).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Delivery {
+        pub report: Report,
+        pub frame: usize,
+    }
+
+    impl Player {
+        pub fn new(fps: f64, jitter: f64) -> Self {
+            let start = Instant::now();
+            Self {
+                fps,
+                jitter,
+                start,
+                clock: SongClock::default(),
+                playback: Playback {
+                    playing: true,
+                    position: Duration::from_secs(10),
+                    at: Some(start),
+                    ..Playback::default()
+                },
+                t: 0.0,
+                offset: 10.0,
+                k: 0,
+                seed: 12345,
+                in_flight: vec![],
+                frames: vec![],
+                seek_arrival: 0.0,
+                lateness: vec![],
+                deliveries: vec![],
+            }
+        }
+
+        fn instant(&self, t: f64) -> Instant {
+            self.start + Duration::from_secs_f64(t)
+        }
+
+        fn noise(&mut self) -> f64 {
+            self.seed = self
+                .seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            f64::from(self.seed >> 8) / f64::from(1u32 << 24) * 2.0 - 1.0
+        }
+
+        /// Make the reports that can have arrived by `upto`: report `k` is sent at `k / 10` s and
+        /// arrives `late` after that, up to `jitter` early or late.
+        fn make(&mut self, upto: f64) {
+            while self.playback.playing && self.k as f64 / 10.0 - self.jitter <= upto {
+                self.make_one();
+            }
+        }
+
+        fn make_one(&mut self) {
+            let sent = self.k as f64 / 10.0;
+            let late = self.noise() * self.jitter;
+            self.lateness.push(late);
+            // Only the very first report cannot come before the start of the replay.
+            let arrival = (sent + late).max(0.0);
+            self.in_flight.push(Report {
+                sent,
+                arrival,
+                late,
+                position: sent + self.offset,
+            });
+            self.k += 1;
+        }
+
+        /// One tick of the clock at the current time.
+        pub fn tick(&mut self) -> Frame {
+            let t = self.t;
+            let due = self.in_flight.iter().filter(|r| r.arrival <= t).count();
+            let arrived: Vec<Report> = self.in_flight.drain(..due).collect();
+            let frame = self.frames.len();
+            self.deliveries
+                .extend(arrived.iter().map(|&report| Delivery { report, frame }));
+            if let Some(last) = arrived.last() {
+                self.playback.position = Duration::from_secs_f64(last.position);
+                self.playback.at = Some(self.instant(last.arrival));
+            }
+            let shown = self.clock.tick(&self.playback, self.instant(t));
+            let at = self
+                .playback
+                .at
+                .map_or(0.0, |at| at.duration_since(self.start).as_secs_f64());
+            let mut reported = self.playback.position.as_secs_f64();
+            if self.playback.playing {
+                reported += t - at;
+            }
+            let frame = Frame {
+                t,
+                shown,
+                reported,
+                playing: self.playback.playing,
+                position: self.playback.position.as_secs_f64(),
+                at,
+            };
+            self.frames.push(frame);
+            frame
+        }
+
+        /// Play on for `seconds` of wall time, a frame every `1 / fps`.
+        pub fn play(&mut self, seconds: f64) {
+            let end = self.t + seconds;
+            while self.t + 1.0 / self.fps <= end + 1e-9 {
+                self.t += 1.0 / self.fps;
+                self.make(self.t);
+                self.tick();
+            }
+        }
+
+        /// The music jumps to `to` now. The reports that have arrived stay as they are; the ones
+        /// sent before now and still on their way keep the old place; the ones sent from now on
+        /// (made ahead or not yet) say the new one, and the first of them carries the seek.
+        pub fn seek(&mut self, to: f64) {
+            self.make(self.t);
+            self.offset = to - self.t;
+            if self.playback.playing {
+                let now = self.t;
+                for r in self.in_flight.iter_mut().filter(|r| r.sent >= now) {
+                    r.position = r.sent + self.offset;
+                }
+                if !self.in_flight.iter().any(|r| r.sent >= now) {
+                    self.make_one();
+                }
+                let first = self.in_flight.iter().find(|r| r.sent >= now).unwrap();
+                assert!(first.arrival > now, "the seek report is still to come");
+                self.seek_arrival = first.arrival;
+            } else {
+                // A seek while paused is reported at once (`set_playback`).
+                self.playback.position = Duration::from_secs_f64(to);
+                self.playback.at = Some(self.instant(self.t));
+            }
+        }
+
+        /// Pause now. The loop looks at the clock every `poll` seconds while it waits (0: never).
+        pub fn pause(&mut self, seconds: f64, poll: f64) {
+            self.make(self.t);
+            let here = self.t + self.offset;
+            self.playback.playing = false;
+            self.playback.position = Duration::from_secs_f64(here);
+            self.playback.at = Some(self.instant(self.t));
+            self.in_flight.clear();
+            let end = self.t + seconds;
+            if poll > 0.0 {
+                while self.t + poll <= end + 1e-9 {
+                    self.t += poll;
+                    self.tick();
+                }
+            }
+            self.t = end;
+        }
+
+        /// Play again, where the music is (or at `to`, a seek made while it was paused).
+        pub fn resume(&mut self, to: Option<f64>) -> Frame {
+            let position = to.unwrap_or(self.playback.position.as_secs_f64());
+            self.offset = position - self.t;
+            self.playback.position = Duration::from_secs_f64(position);
+            self.playback.at = Some(self.instant(self.t));
+            self.playback.playing = true;
+            self.k = (self.t * 10.0).ceil() as u64;
+            self.tick()
+        }
+    }
+
+    /// The clock as it was before Wave A A2b-3: 0.1 of the gap a frame whatever the frame rate,
+    /// and a tick after a pause is smoothed if it is near enough and soon enough.
+    pub fn old_clock(prev: Option<(f64, f64)>, frame: &Frame) -> f64 {
+        let reported = frame.position
+            + if frame.playing {
+                frame.t - frame.at
+            } else {
+                0.0
+            };
+        match prev {
+            Some((shown, last))
+                if frame.playing
+                    && frame.t - last <= SEEK_THRESHOLD
+                    && (reported - shown).abs() <= SEEK_THRESHOLD =>
+            {
+                let ahead = shown + (frame.t - last);
+                ahead + (reported - ahead) * CLOCK_PULL
+            }
+            _ => reported,
+        }
+    }
+
+    /// What the old clock shows on each of `frames` (the same reports the new one was given).
+    pub fn old_series(frames: &[Frame]) -> Vec<f64> {
+        let mut prev = None;
+        frames
+            .iter()
+            .map(|f| {
+                let shown = old_clock(prev, f);
+                prev = Some((shown, f.t));
+                shown
+            })
+            .collect()
+    }
+
+    /// What the smooth-pull branch of `SongClock::tick` gives on `frame`, after `prev` was shown:
+    /// the clock's own pace, then the share of the gap that the frame's time closes.
+    pub fn smooth_pull(prev: &Frame, frame: &Frame) -> f64 {
+        let step = frame.t - prev.t;
+        let ahead = prev.shown + step;
+        ahead + (frame.reported - ahead) * (1.0 - (1.0 - CLOCK_PULL).powf(60.0 * step))
+    }
+}
+
+/// Whether a section of energy `next` lifts over one of energy `prev`: by more than
+/// [`CUE_LIFT`]. The cue of the signal layer and the planner of Auto Mode both read it here, so a
+/// change of what a lift is changes both.
+pub fn lifts(prev: f64, next: f64) -> bool {
+    use crate::scene::signals::CUE_LIFT;
+    next > prev + CUE_LIFT
+}
+
+impl Chart {
+    /// Whether each section of the song starts by a lift (see [`lifts`]) over the one before it.
+    /// The first section has none before it, so it does not. The energies are read as a frame's
+    /// `section_energy` has them (`f32`), so a section reads the same here as in the signal
+    /// layer's cue.
+    pub fn section_lifts(&self) -> Vec<bool> {
+        let energy = |s: &Section| f64::from(s.energy as f32);
+        self.sections
+            .iter()
+            .enumerate()
+            .map(|(i, s)| i > 0 && lifts(energy(&self.sections[i - 1]), energy(s)))
+            .collect()
     }
 }
 
@@ -1014,6 +2340,7 @@ mod tests {
     use std::env;
     use std::fs;
     use std::process as std_process;
+    use std::sync::mpsc::channel;
 
     use super::*;
     use crate::{Visualizer, VisualizerInputs};
@@ -1051,6 +2378,1022 @@ mod tests {
 
     fn chart() -> Chart {
         Chart::from_analysis(serde_json::from_str(CHART).unwrap())
+    }
+
+    /// `chart()` as the encoder before the version prefix wrote it (made at d6e7a800c).
+    const V1_CHART: &str = concat!(
+        "05000000000000f03f0000000000000000f03f9a9999999999e93f000000000000f83f0002000000000000f03f9a9999",
+        "999999e93f00000000000000400004000000000000f03f9a9999999999e93f00000000000004400006000000000000f0",
+        "3f9a9999999999e93f00000000000008400200000000000000f03f333333333333e33f00000000000010406666666666",
+        "66e63f02000000000000000000000000000020400000000000000000333333333333d33f000000000000000000000000",
+        "0000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f00000000",
+        "00000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f020000",
+        "00000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f0",
+        "3f000200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000",
+        "000000000000000000e03f030000000000000000000000000000f03f000000000000e03f010000000000000000010000",
+        "00000000000001000000000000000002000000000000104000000000000018400000000000001440",
+    );
+
+    /// `chart()` as the version 2 layout writes it, pinned byte by byte. A change to `Beat`,
+    /// `Curves`, `SongSection`, `Section` or `Lead` (or to a field of `Chart`) changes these
+    /// bytes and needs a version bump with a frozen copy of this layout, as `ChartV1` is.
+    const V2_CHART: &str = concat!(
+        "ff5243480205000000000000f03f0000000000000000f03f9a9999999999e93f000000000000f83f0002000000000000f0",
+        "3f9a9999999999e93f00000000000000400004000000000000f03f9a9999999999e93f0000000000000440000600000000",
+        "0000f03f9a9999999999e93f00000000000008400200000000000000f03f333333333333e33f0000000000001040666666",
+        "666666e63f02000000000000000000000000000020400000000000000000333333333333d33f0000000000000000000000",
+        "000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f00000000",
+        "00000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f02000000",
+        "000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f03f00",
+        "0200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000000000",
+        "000000000000e03f030000000000000000000000000000f03f000000000000e03f01000000000000000001000000000000",
+        "00000100000000000000000200000000000010400000000000001840000000000000000000001440cdccccccccccec3f00",
+        "000000000000f03f0000000000000000",
+    );
+
+    fn from_hex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_chart_written_before_the_prefix_decodes_with_the_defaults() {
+        let bytes = from_hex(V1_CHART);
+        assert_ne!(bytes[0], MAGIC[0]);
+        let old = Chart::decode(&bytes).unwrap();
+        assert_eq!(
+            (old.tempo_confidence, old.motion_octave, old.drum_weight),
+            (0.0, 0, 1.0)
+        );
+        // Nor did it have the loudness range or the beat-free curves.
+        assert_eq!(old.lra, 0.0);
+        let c = &old.curves;
+        assert!(c.harmonic_change.is_empty() && c.note_density.is_empty());
+        assert!(c.swell.is_empty() && c.drum_weight.is_empty());
+        // What the chart held then is still there: it is `chart()` with the defaults.
+        let now = chart();
+        assert_eq!(old.beats, now.beats);
+        assert_eq!(old.curves, now.curves);
+        assert_eq!(now.lra, 0.0);
+        assert_eq!(old.lead.len(), now.lead.len());
+        // It has an anticipation made from its sections, as long as its loudness curve.
+        assert_eq!(old.anticipation, synthesized(&old));
+        assert_eq!(old.anticipation.len(), old.curves.loudness.len());
+        assert_eq!(old.at(1.75), {
+            let mut s = now.at(1.75);
+            s.tempo_confidence = 0.0;
+            s
+        });
+    }
+
+    #[test]
+    fn the_version_2_layout_is_pinned_byte_by_byte() {
+        // The frozen `ChartV2` writes the same bytes it reads, and `Chart` reads them as one
+        // meter of quarter-note beats.
+        let bytes = from_hex(V2_CHART);
+        let v2: ChartV2 = decode_whole(&bytes[MAGIC.len() + 1..]).unwrap();
+        let mut again = MAGIC.to_vec();
+        again.push(2);
+        again.extend(bincode_serde::encode_to_vec(&v2, config::standard()).unwrap());
+        assert_eq!(again, bytes);
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.at(1.75), chart().at(1.75));
+        assert_eq!(back.meter_segments.len(), 1);
+        assert_eq!(back.anticipation, synthesized(&back));
+        assert_eq!(back.anticipation.len(), back.curves.loudness.len());
+        let seg = back.meter_segments[0];
+        assert_eq!((seg.beats_per_bar, seg.quarters()), (4, 1.0));
+        // Every beat is a quarter note: the beat clock is the beat count, as it was.
+        assert_eq!(back.quarter_pos, [0.0, 1.0, 2.0, 3.0, 4.0]);
+        // It is the same chart as `chart()` but for the segments the version 3 layout writes.
+        assert_eq!(back.encode().unwrap(), chart().encode().unwrap());
+    }
+
+    #[test]
+    fn a_chart_of_version_5_round_trips_with_its_prefix() {
+        let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+        json["tempo"]["motion_octave"] = 1.into();
+        json["drum_weight"] = 0.25.into();
+        let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+        let bytes = chart.encode().unwrap();
+        assert_eq!(&bytes[..5], b"\xFFRCH\x05");
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.encode().unwrap(), bytes);
+        let state = back.at(1.75);
+        assert_eq!(state.motion_octave, 1);
+        assert_eq!(state.drum_weight, 0.25);
+        assert_eq!(state.tempo_confidence, 0.9);
+    }
+
+    /// `changing()` as the version 3 layout writes it, pinned byte by byte: a bar of 4/4 and then
+    /// 7/8. A change to `MeterSeg` (or to a field of `Chart`) changes these bytes and needs a
+    /// version bump with a frozen copy of this layout, as `ChartV2` is.
+    const V3_CHART: &str = concat!(
+        "ff524348030c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f",
+        "9a9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000",
+        "f03f9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f0000000000001640020200000000",
+        "0000f03f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a4002060000",
+        "00000000f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a",
+        "000000000000f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f0000000000002140",
+        "0400000000000000f03f9a9999999999e93f0000000000001040666666666666e63f02000000000000000000000000000020",
+        "400000000000000000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f000000000000204000",
+        "00000000003440000000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f020000",
+        "0000000000410000803e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000",
+        "000000e03f0000010000000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f",
+        "000000000000204000000000000034400000000000000000000000000000e03f030000000000000000000000000000f03f00",
+        "0000000000e03f01000000000000000001000000000000000001000000000000000002000000000000104000000000000018",
+        "40000000000000000000001440cdccccccccccec3f00000000000000f03f0000000000000000020000000000000000000000",
+        "0000001440040101000000000000e83f00000000000014400000000000003440070102000000000000e83f",
+    );
+
+    /// The four beats of a bar of 4/4 and the beats of 7/8 that come after it, with the segments
+    /// of the two.
+    fn changing() -> Chart {
+        let mut chart = chart();
+        let beat = |t: f64, bar: i64, pos: i64| Beat {
+            t,
+            bar,
+            pos,
+            strength: 1.0,
+            confidence: 0.8,
+        };
+        chart.beats = vec![
+            beat(1.0, 0, 0),
+            beat(2.0, 0, 1),
+            beat(3.0, 0, 2),
+            beat(4.0, 0, 3),
+            beat(5.0, 1, 0),
+            beat(5.5, 1, 1),
+            beat(6.0, 1, 2),
+            beat(6.5, 1, 3),
+            beat(7.0, 1, 4),
+            beat(7.5, 1, 5),
+            beat(8.0, 1, 6),
+            beat(8.5, 2, 0),
+        ];
+        let seg = |start, end, beats_per_bar, num, den| MeterSeg {
+            start,
+            end,
+            beats_per_bar,
+            beat_quarter_num: num,
+            beat_quarter_den: den,
+            confidence: 0.75,
+        };
+        chart.meter_segments = vec![seg(0.0, 5.0, 4, 1, 1), seg(5.0, 20.0, 7, 1, 2)];
+        chart.finish()
+    }
+
+    #[test]
+    fn the_version_3_layout_is_pinned_byte_by_byte() {
+        // The frozen `ChartV3` writes the same bytes it reads, and `Chart` reads them as the chart
+        // it was, with an anticipation made from its sections.
+        let bytes = from_hex(V3_CHART);
+        let v3: ChartV3 = decode_whole(&bytes[MAGIC.len() + 1..]).unwrap();
+        let mut again = MAGIC.to_vec();
+        again.push(3);
+        again.extend(bincode_serde::encode_to_vec(&v3, config::standard()).unwrap());
+        assert!(again == bytes, "the frozen layout of version 3 moved");
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.meter_segments, changing().meter_segments);
+        assert_eq!(back.quarter_pos, changing().quarter_pos);
+        for t in [0.0, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
+            assert_eq!(back.at(t), changing().at(t), "{t}");
+        }
+        assert_eq!(back.anticipation, synthesized(&back));
+        // It is the same chart as `changing()` but for the anticipation the version 4 layout writes.
+        assert!(back.encode().unwrap() == changing().encode().unwrap());
+    }
+
+    /// The anticipation of a chart's sections as `finish` makes it: the analyzer's one function
+    /// over spans of the chart's own sections.
+    fn synthesized(chart: &Chart) -> Vec<f64> {
+        let spans: Vec<AnticipationSpan> = chart
+            .sections
+            .iter()
+            .map(|s| AnticipationSpan {
+                start: s.start,
+                energy: s.energy,
+                repeat: s.repeat as u32,
+                confidence: s.confidence,
+            })
+            .collect();
+        anticipation_spans(
+            &spans,
+            chart.curves.loudness.len(),
+            &chart_analyzer::Params::default(),
+        )
+    }
+
+    /// `changing()` with an anticipation that is not all 0.
+    fn announcing() -> Chart {
+        let mut chart = changing();
+        chart.anticipation = vec![0.0, 0.25, 0.75];
+        chart
+    }
+
+    /// `announcing()` as the version 4 layout writes it, pinned byte by byte: the version 3 layout
+    /// and the anticipation. A change to `Chart` or to anything it holds changes these bytes and
+    /// needs a version bump with a frozen copy of this layout, as `ChartV3` is.
+    const V4_CHART: &str = concat!(
+        "ff524348040c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f9a",
+        "9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000f03f",
+        "9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f00000000000016400202000000000000f0",
+        "3f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a400206000000000000",
+        "f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a0000000000",
+        "00f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f0000000000002140040000000000",
+        "0000f03f9a9999999999e93f0000000000001040666666666666e63f0200000000000000000000000000002040000000000000",
+        "0000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f0000000000002040000000000000344000",
+        "0000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f020000000000000041000080",
+        "3e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000",
+        "000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f0000000000002040000000",
+        "00000034400000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f0100000000",
+        "000000000100000000000000000100000000000000000200000000000010400000000000001840000000000000000000001440",
+        "cdccccccccccec3f00000000000000f03f00000000000000000200000000000000000000000000001440040101000000000000",
+        "e83f00000000000014400000000000003440070102000000000000e83f030000000000000000000000000000d03f0000000000",
+        "00e83f",
+    );
+
+    #[test]
+    fn the_version_4_layout_is_pinned_byte_by_byte() {
+        // The frozen `ChartV4` writes the same bytes it reads, and `Chart` reads them with the
+        // loudness fields made from the chart's own curve (no section loudness: 0 LU).
+        let chart = announcing();
+        let pinned = from_hex(V4_CHART);
+        let v4: ChartV4 = decode_whole(&pinned[MAGIC.len() + 1..]).unwrap();
+        let mut again = MAGIC.to_vec();
+        again.push(4);
+        again.extend(bincode_serde::encode_to_vec(&v4, config::standard()).unwrap());
+        assert!(again == pinned, "the layout of version 4 moved");
+        let back = Chart::decode(&pinned).unwrap();
+        assert!(back.encode().unwrap() == chart.encode().unwrap());
+        assert_eq!(back.section_loudness_lu, [0.0, 0.0]);
+        assert_eq!(back.anticipation, [0.0, 0.25, 0.75]);
+        assert_eq!(back.meter_segments, chart.meter_segments);
+        for t in [0.0, 0.5, 1.0, 4.9, 5.0, 5.2, 8.5, 9.0] {
+            assert_eq!(back.at(t), chart.at(t), "{t}");
+        }
+        // The curve is read at its frames (a hop of 0.5 s).
+        assert_eq!(back.at(0.5).anticipation, 0.25);
+        assert_eq!(back.at(1.0).anticipation, 0.75);
+        assert_eq!(back.at(0.75).anticipation, 0.5);
+    }
+
+    /// `announcing()` as the version 5 layout writes it, pinned byte by byte: the version 4 layout
+    /// and the loudness of the sections, the loudness percentile and the silent spans. A change to
+    /// `Chart` or to anything it holds changes these bytes and needs a version bump with a frozen
+    /// copy of this layout, as `ChartV4` is.
+    const V5_CHART: &str = "ff524348050c000000000000f03f0000000000000000f03f9a9999999999e93f00000000000000400002000000000000f03f9a9999999999e93f00000000000008400004000000000000f03f9a9999999999e93f00000000000010400006000000000000f03f9a9999999999e93f00000000000014400200000000000000f03f9a9999999999e93f00000000000016400202000000000000f03f9a9999999999e93f00000000000018400204000000000000f03f9a9999999999e93f0000000000001a400206000000000000f03f9a9999999999e93f0000000000001c400208000000000000f03f9a9999999999e93f0000000000001e40020a000000000000f03f9a9999999999e93f0000000000002040020c000000000000f03f9a9999999999e93f00000000000021400400000000000000f03f9a9999999999e93f0000000000001040666666666666e63f02000000000000000000000000000020400000000000000000333333333333d33f0000000000000000000000000000f03f9a9999999999c93f00000000000020400000000000003440000000000000f03fcdccccccccccec3f0000000000000000333333333333e33f666666666666e63f0200000000000000410000803e000000410000a041cdcc4c3f02000000000000f03f9a9999999999e93f0000000000000040000000000000e03f0000010000000000002240000000000000f03f000200000000000000000000000000002040000000000000f03f000000000000204000000000000034400000000000000000000000000000e03f030000000000000000000000000000f03f000000000000e03f0100000000000000000100000000000000000100000000000000000200000000000010400000000000001840000000000000000000001440cdccccccccccec3f00000000000000f03f00000000000000000200000000000000000000000000001440040101000000000000e83f00000000000014400000000000003440070102000000000000e83f030000000000000000000000000000d03f000000000000e83f02000000000000000000000000000000009a9999999999e13f00";
+
+    #[test]
+    fn the_version_5_layout_is_pinned_byte_by_byte() {
+        let chart = announcing();
+        let bytes = chart.encode().unwrap();
+        if std::env::var_os("PRINT_V5").is_some() {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            println!("V5 {hex}");
+        }
+        let pinned = from_hex(V5_CHART);
+        assert!(bytes == pinned, "the layout of version 5 moved");
+        let back = Chart::decode(&pinned).unwrap();
+        assert!(back.encode().unwrap() == pinned);
+        assert_eq!(back.section_loudness_lu.len(), back.sections.len());
+        assert_eq!(back.at(0.0).silent, chart.at(0.0).silent);
+        // The silent spans are read as written: a span is silent, its end is not.
+        let mut spans = back.clone();
+        spans.silent_spans = vec![[0.25, 0.75]];
+        let spans = Chart::decode(&spans.encode().unwrap()).unwrap();
+        assert!(spans.at(0.5).silent && !spans.at(0.75).silent && !spans.at(0.1).silent);
+    }
+
+    #[test]
+    fn the_loudness_of_a_chart_that_does_not_fit_is_refused() {
+        let with = |edit: &dyn Fn(&mut Chart)| {
+            let mut chart = announcing();
+            edit(&mut chart);
+            Chart::decode(&chart.encode().unwrap())
+        };
+        assert!(with(&|_| {}).is_ok());
+        assert!(with(&|c| c.section_loudness_lu.pop().map(drop).unwrap_or(())).is_err());
+        assert!(with(&|c| c.section_loudness_lu[0] = -1.0).is_err());
+        assert!(with(&|c| c.section_loudness_lu[0] = f64::NAN).is_err());
+        assert!(with(&|c| c.loudness_p10 = 1.5).is_err());
+        assert!(with(&|c| c.silent_spans = vec![[2.0, 1.0]]).is_err());
+        assert!(with(&|c| c.silent_spans = vec![[0.0, 1.0], [0.5, 2.0]]).is_err());
+        assert!(with(&|c| c.silent_spans = vec![[0.0, 1.0], [1.0, 2.0]]).is_ok());
+    }
+
+    #[test]
+    fn a_decoder_of_version_4_refuses_a_version_5_chart() {
+        let v5 = announcing().encode().unwrap();
+        let body = v5.strip_prefix(&MAGIC).unwrap();
+        let (&version, body) = body.split_first().unwrap();
+        assert_eq!(version, 5);
+        // The layout of version 4 does not read what is left over (a chart of 5 has more).
+        assert!(decode_whole::<ChartV4>(body).is_err());
+        assert!(Chart::decode(&from_hex(V4_CHART)).is_ok());
+        assert!(Chart::decode(&v5).is_ok());
+    }
+
+    #[test]
+    fn an_anticipation_out_of_range_or_of_the_wrong_length_is_refused() {
+        let with = |anticipation: Vec<f64>| {
+            let mut chart = announcing();
+            chart.anticipation = anticipation;
+            Chart::decode(&chart.encode().unwrap())
+        };
+        assert!(with(vec![0.0, 0.5, 1.0]).is_ok());
+        for (what, bad) in [
+            ("nan", vec![0.0, f64::NAN, 0.5]),
+            ("negative", vec![0.0, -0.01, 0.5]),
+            ("over one", vec![0.0, 1.01, 0.5]),
+            ("infinite", vec![0.0, f64::INFINITY, 0.5]),
+            ("one short", vec![0.0, 0.5]),
+            ("one long", vec![0.0, 0.1, 0.2, 0.3]),
+        ] {
+            assert!(with(bad).is_err(), "{what} was accepted");
+        }
+        // None is accepted, and made from the sections.
+        let none = with(vec![]).unwrap();
+        assert_eq!(none.anticipation, synthesized(&none));
+        assert_eq!(none.anticipation.len(), 3);
+    }
+
+    #[test]
+    fn an_anticipation_with_fewer_than_two_sections_is_refused_and_reads_as_0() {
+        let mut one = announcing();
+        one.sections.truncate(1);
+        one.section_loudness_lu.truncate(1);
+        assert!(one.anticipation.iter().any(|&v| v != 0.0));
+        assert!(Chart::decode(&one.encode().unwrap()).is_err());
+        // A chart built in code with it reads 0 all the same.
+        for t in [0.0, 0.5, 1.0] {
+            assert_eq!(one.at(t).anticipation, 0.0);
+        }
+        let mut none = announcing();
+        none.sections.clear();
+        none.section_loudness_lu.clear();
+        assert!(Chart::decode(&none.encode().unwrap()).is_err());
+        // All 0 is fine with one section.
+        one.anticipation = vec![0.0; 3];
+        assert!(Chart::decode(&one.encode().unwrap()).is_ok());
+    }
+
+    /// The decoder of version 3: the arms `a86fe6351` had. A chart of version 4 is not one of
+    /// them, which is what an old controller does with a chart from a new hub.
+    fn decode_as_version_3(bytes: &[u8]) -> anyhow::Result<()> {
+        let body = bytes.strip_prefix(&MAGIC).unwrap();
+        let (&version, body) = body.split_first().unwrap();
+        match version {
+            3 => decode_whole::<ChartV3>(body).map(drop),
+            2 => decode_whole::<ChartV2>(body).map(drop),
+            _ => anyhow::bail!("chart has unknown version {version}"),
+        }
+    }
+
+    /// The strength of an onset event is the stream's own, cut to 0 to 1 as a beat's is: the
+    /// analyzer never gives a stream event less than its `pick_floor` (0.2), so the 0.05 that
+    /// `events_in` used to cut at never bound. This holds for a chart made now and for every
+    /// version a decoder still reads (the pinned V1 to V4 charts), whose stored events a floor of
+    /// 0.05 would have changed if one were below it.
+    #[test]
+    fn onset_event_strengths_are_the_streams_own_and_at_least_the_pick_floor() {
+        use std::f32::consts::PI;
+        let floor = f64::from(chart_analyzer::Params::default().pick_floor);
+        assert!(floor >= 0.05);
+        let from_audio = {
+            // 16 s of a low thump every half second and a noise tick every quarter.
+            let sr = 22_050usize;
+            let mut x = vec![0.0f32; 16 * sr];
+            for k in 0..32 {
+                let at = k * sr / 2;
+                for j in 0..sr / 10 {
+                    let t = j as f32 / sr as f32;
+                    x[at + j] += 0.9 * (-t * 30.0).exp() * (2.0 * PI * 60.0 * t).sin();
+                }
+            }
+            let mut state = 12345u32;
+            for k in 0..64 {
+                let at = k * sr / 4;
+                for j in 0..sr / 50 {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    x[at + j] += 0.3 * ((state >> 16) as f32 / 32768.0 - 1.0);
+                }
+            }
+            Chart::from_analysis(
+                chart_analyzer::analyze_with(&x, &chart_analyzer::Params::default()).unwrap(),
+            )
+        };
+        let mut charts = vec![from_audio];
+        for hex in [V1_CHART, V2_CHART, V3_CHART, V4_CHART] {
+            charts.push(Chart::decode(&from_hex(hex)).unwrap());
+        }
+        let mut seen = 0;
+        for chart in &charts {
+            let mut events = vec![];
+            chart.events_in(0.0, 1e9, &mut events);
+            for (index, kind) in [
+                (0, ChartEventKind::Low),
+                (1, ChartEventKind::Mid),
+                (2, ChartEventKind::High),
+            ] {
+                let stream = &chart.streams[index];
+                assert!(
+                    stream.iter().all(|&(_, s)| s >= floor),
+                    "stream {index} has an event under the pick floor: {stream:?}"
+                );
+                let told: Vec<f32> = events
+                    .iter()
+                    .filter(|e| e.kind == kind)
+                    .map(|e| e.strength)
+                    .collect();
+                let own: Vec<f32> = stream
+                    .iter()
+                    .map(|&(_, s)| s.clamp(0.0, 1.0) as f32)
+                    .collect();
+                assert_eq!(told, own, "stream {index}");
+                seen += own.len();
+            }
+        }
+        assert!(seen > 0, "the charts have onset events");
+        // Nothing but 0 to 1 is cut: a weak event of an odd chart is told as it is.
+        let mut odd = charts.remove(1);
+        odd.streams[0] = vec![(1.0, 0.01), (2.0, 1.5)];
+        let mut events = vec![];
+        odd.events_in(0.0, 5.0, &mut events);
+        let low: Vec<f32> = events
+            .iter()
+            .filter(|e| e.kind == ChartEventKind::Low)
+            .map(|e| e.strength)
+            .collect();
+        assert_eq!(low, [0.01, 1.0]);
+    }
+
+    #[test]
+    fn city_craft_reads_the_same_events_from_a_v3_and_a_v4_chart() {
+        // City Craft reads `events_in` and the state's grid and levels, none of which version 4
+        // moves: the same song over either wire gives the same.
+        let v3 = Chart::decode(&from_hex(V3_CHART)).unwrap();
+        let v4 = Chart::decode(&v3.encode().unwrap()).unwrap();
+        let (mut a, mut b) = (vec![], vec![]);
+        for (from, to) in [(0.0, 25.0), (4.0, 6.0), (-1.0, 0.5)] {
+            v3.events_in(from, to, &mut a);
+            v4.events_in(from, to, &mut b);
+            assert!(!a.is_empty());
+            assert_eq!(a, b, "{from} {to}");
+        }
+        for t in [0.0, 1.0, 5.2, 8.5, 19.0] {
+            assert_eq!(v3.at(t), v4.at(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_drumless_chart_stays_drumless_over_the_version_4_wire_and_keeps_its_grid() {
+        let chart = crate::test_songs::drumless_chart();
+        let back = Chart::decode(&chart.encode().unwrap()).unwrap();
+        assert!(back.drumless());
+        assert!(back.at(10.0).drum_local.is_some_and(|w| w < DRUMLESS_BELOW));
+        let mut events = vec![];
+        back.events_in(0.0, 20.0, &mut events);
+        assert!(events.iter().any(|e| e.kind == ChartEventKind::Beat));
+        assert!(!events.iter().any(|e| e.kind == ChartEventKind::Low));
+    }
+
+    #[test]
+    fn a_decoder_of_version_3_refuses_a_version_4_chart() {
+        let v4 = announcing().encode().unwrap();
+        assert!(decode_as_version_3(&v4).is_err());
+        // The same decoder takes the version 3 chart, and ours takes both.
+        assert!(decode_as_version_3(&from_hex(V3_CHART)).is_ok());
+        assert!(Chart::decode(&from_hex(V3_CHART)).is_ok());
+        assert!(Chart::decode(&v4).is_ok());
+    }
+
+    #[test]
+    fn a_song_of_fewer_than_two_sections_has_no_anticipation() {
+        let mut one = chart();
+        one.sections.truncate(1);
+        let one = one.finish();
+        assert_eq!(one.anticipation.len(), one.curves.loudness.len());
+        assert!(one.anticipation.iter().all(|&v| v == 0.0));
+        let mut none = chart();
+        none.sections.clear();
+        let none = none.finish();
+        assert!(none.anticipation.iter().all(|&v| v == 0.0));
+        for t in [0.0, 0.5, 1.0, 7.9, 19.0] {
+            assert_eq!(one.at(t).anticipation, 0.0);
+            assert_eq!(none.at(t).anticipation, 0.0);
+        }
+        // A chart with no loudness curve has no anticipation to be as long as.
+        let mut bare = chart();
+        bare.curves = CurvesWire::default();
+        bare.anticipation.clear();
+        let bare = bare.finish();
+        assert!(bare.anticipation.is_empty());
+        assert_eq!(bare.at(3.0).anticipation, 0.0);
+    }
+
+    #[test]
+    fn the_drum_weight_here_is_the_curve_else_the_songs() {
+        // A chart of version 1 has no curve and the song's weight of 1.
+        let v1 = Chart::decode(&from_hex(V1_CHART)).unwrap();
+        assert_eq!(v1.drum_at(3.0), 1.0);
+        assert_eq!(v1.at(3.0).drum_local, Some(1.0));
+        // A chart with a curve reads it, between its frames as `curve` does.
+        let mut chart = changing();
+        chart.curves.drum_weight = vec![0.0, 1.0, 0.5];
+        assert_eq!(chart.drum_at(0.0), 0.0);
+        assert_eq!(chart.drum_at(0.25), 0.5);
+        assert_eq!(chart.drum_at(0.5), 1.0);
+        assert_eq!(chart.at(0.5).drum_local, Some(1.0));
+        // Without a curve, the song's weight, kept to 0 to 1.
+        chart.curves.drum_weight.clear();
+        chart.drum_weight = 0.25;
+        assert_eq!(chart.drum_at(7.0), 0.25);
+        chart.drum_weight = 1.5;
+        assert_eq!(chart.drum_at(7.0), 1.0);
+        // A state `Chart::at` did not make has none.
+        assert_eq!(ChartState::default().drum_local, None);
+    }
+
+    #[test]
+    fn the_state_carries_the_loudness_range() {
+        let mut chart = changing();
+        chart.lra = 7.5;
+        assert_eq!(chart.at(2.0).lra, 7.5);
+        assert_eq!(Chart::decode(&from_hex(V1_CHART)).unwrap().at(2.0).lra, 0.0);
+    }
+
+    /// A 30 s analysis bundle whose structure is three sections that come in hard, with the
+    /// anticipation the analysis makes of them.
+    fn bundle_of_a_song() -> chart_analyzer::AnalysisBundle {
+        let samples: Vec<f32> = (0..22_050 * 30)
+            .map(|i| (i as f32 * 0.05).sin() * 0.3)
+            .collect();
+        let mut bundle = chart_analyzer::analyze_bundle(&samples);
+        let d = bundle.duration;
+        let section = |start, end, energy, repeat, confidence| chart_analyzer::chart::Section {
+            start,
+            end,
+            label: "A".into(),
+            energy,
+            repeat,
+            confidence,
+        };
+        bundle.structure.sections = vec![
+            section(0.0, d / 3.0, 0.3, 0, 0.9),
+            section(d / 3.0, 2.0 * d / 3.0, 0.9, 0, 0.8),
+            section(2.0 * d / 3.0, d, 0.4, 1, 0.7),
+        ];
+        bundle.structure.section_loudness_lu = vec![12.0, 36.0, 16.0];
+        bundle.structure.section_stats = vec![
+            chart_analyzer::bundle::SectionStats {
+                avg_drum_weight: 0.0,
+                avg_feel: 0.0,
+                avg_note_density: 0.0,
+                avg_brightness: 0.0,
+                avg_loudness: 0.0,
+            };
+            3
+        ];
+        let nc = bundle.curves.loudness.len();
+        bundle.curves.anticipation = chart_analyzer::bundle::anticipation(
+            &bundle.structure.sections,
+            nc,
+            &chart_analyzer::Params::default(),
+        );
+        bundle.validate().unwrap();
+        bundle
+    }
+
+    #[test]
+    fn from_bundle_and_from_analysis_agree_on_every_lookup_with_the_meter_search_off() {
+        let bundle = bundle_of_a_song();
+        let from_bundle = Chart::from_bundle(&bundle);
+        let from_analysis = Chart::from_analysis(bundle.to_chart());
+        assert!(from_bundle.anticipation.iter().any(|&v| v > 0.0));
+        assert!(
+            from_bundle
+                .anticipation
+                .iter()
+                .zip(&from_analysis.anticipation)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+                && from_bundle.anticipation.len() == from_analysis.anticipation.len()
+        );
+        let mut t = -1.0;
+        while t < bundle.duration + 2.0 {
+            assert_eq!(from_bundle.at(t), from_analysis.at(t), "{t}");
+            t += 0.173;
+        }
+        // The one segment of the bundle ends with the song, the one of `from_analysis` with the
+        // last of the beats and sections: that may differ, and no lookup does.
+        assert_eq!(from_bundle.meter_segments.len(), 1);
+    }
+
+    #[test]
+    fn from_bundle_carries_the_bundles_anticipation_to_the_bit() {
+        let mut bundle = bundle_of_a_song();
+        let nc = bundle.curves.loudness.len();
+        // A curve of the bundle's own that the sections do not make.
+        bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
+        bundle.validate().unwrap();
+        let chart = Chart::from_bundle(&bundle);
+        assert!(
+            chart.anticipation.len() == nc
+                && chart
+                    .anticipation
+                    .iter()
+                    .zip(&bundle.curves.anticipation)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_ne!(chart.anticipation, synthesized(&chart));
+        assert_eq!(
+            chart.at(0.3).anticipation,
+            curve(&chart.anticipation, chart.curves.hop, 0.3)
+        );
+        // The default analysis makes the same curve as the one the version 3 reader makes.
+        let analysis = bundle_of_a_song();
+        assert_eq!(
+            Chart::from_analysis(analysis.to_chart()).anticipation,
+            analysis.curves.anticipation
+        );
+    }
+
+    #[test]
+    fn an_invalid_bundle_falls_back_to_the_synthesized_anticipation() {
+        let mut bundle = bundle_of_a_song();
+        bundle.curves.anticipation[3] = 2.0;
+        assert!(bundle.validate().is_err());
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.anticipation, synthesized(&chart));
+        // So does a curve of the wrong length.
+        let mut bundle = bundle_of_a_song();
+        bundle.curves.anticipation.pop();
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.anticipation, synthesized(&chart));
+        assert_eq!(chart.anticipation.len(), chart.curves.loudness.len());
+    }
+
+    #[test]
+    fn chart_from_bundle_with_fewer_than_two_sections() {
+        for keep in [0usize, 1] {
+            let mut bundle = bundle_of_a_song();
+            bundle.structure.sections.truncate(keep);
+            bundle.structure.section_loudness_lu.truncate(keep);
+            bundle.structure.section_stats.truncate(keep);
+            let nc = bundle.curves.loudness.len();
+            // A curve of the bundle's own that is not 0, as a bundle of one section may carry.
+            bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
+            let chart = Chart::from_bundle(&bundle);
+            assert_eq!(chart.sections.len(), keep);
+            // The bundle's curve is not taken: the chart's own is the one made from its sections.
+            assert_eq!(chart.anticipation, synthesized(&chart));
+            assert!(chart.anticipation.iter().all(|&v| v == 0.0));
+            assert_eq!(chart.anticipation.len(), nc);
+            for t in [0.0, 0.5, 3.0, 29.0] {
+                assert_eq!(chart.at(t).anticipation, 0.0);
+            }
+            // It is a chart that the decoder accepts.
+            assert!(Chart::decode(&chart.encode().unwrap()).is_ok());
+        }
+        // Two sections are enough to take the bundle's curve.
+        let mut bundle = bundle_of_a_song();
+        bundle.structure.sections.truncate(2);
+        bundle.structure.section_loudness_lu.truncate(2);
+        bundle.structure.section_stats.truncate(2);
+        let nc = bundle.curves.loudness.len();
+        bundle.curves.anticipation = (0..nc).map(|i| (i % 7) as f64 / 8.0).collect();
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.anticipation, bundle.curves.anticipation);
+    }
+
+    #[test]
+    fn a_chart_of_version_3_holds_its_tempo_and_bar_across_a_change_of_meter() {
+        let chart = changing();
+        // 1 quarter a second all through, a beat of 1 quarter in 4/4 and of half a quarter in
+        // 7/8: the quarter notes before each beat.
+        assert_eq!(
+            chart.quarter_pos,
+            [0.0, 1.0, 2.0, 3.0, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5]
+        );
+        // The quarter clock is continuous across the cut and the bar is a whole one at it.
+        let (before, at, after) = (chart.at(4.999), chart.at(5.0), chart.at(5.001));
+        assert!(before.beat < at.beat && at.beat < after.beat);
+        assert!((at.beat - 4.0).abs() < 1e-9);
+        assert!((after.beat - before.beat) < 0.01);
+        assert_eq!(
+            (before.beats_per_bar, at.beats_per_bar, after.beats_per_bar),
+            (4.0, 7.0, 7.0)
+        );
+        assert!((at.bar - 1.0).abs() < 1e-9);
+        assert!(before.bar < at.bar && (1.0 - before.bar) < 0.01);
+        // The tempo is 60 quarter notes a minute before, across and after the cut, though the
+        // beats are a second apart in 4/4 and half a second in 7/8.
+        for t in [2.5, 4.5, 5.0, 5.2, 7.2] {
+            assert!((chart.at(t).bpm - 60.0).abs() < 1e-9, "{t}");
+        }
+        // The beat of a bar is read from the segment the beat is in, however far into it.
+        for t in [0.5, 4.99, 5.0, 8.4, 8.5, 8.6, 12.0] {
+            let s = chart.at(t);
+            let beat_in_bar = (s.bar.max(0.0).fract() * s.beats_per_bar) as u32 + 1;
+            assert!((1..=s.beats_per_bar as u32).contains(&beat_in_bar), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_chart_with_no_beats_has_the_meter_of_the_segment_at_hand() {
+        let mut chart = changing();
+        chart.beats.clear();
+        let chart = chart.finish();
+        assert!(chart.quarter_pos.is_empty());
+        assert_eq!(chart.at(1.0).beats_per_bar, 4.0);
+        assert_eq!(chart.at(6.0).beats_per_bar, 7.0);
+        let state = chart.at(6.0);
+        assert_eq!((state.bpm, state.beat, state.bar), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn meter_segments_that_cannot_be_used_are_refused() {
+        let good = changing();
+        let refuse = |name: &str, edit: &dyn Fn(&mut Vec<MeterSeg>)| {
+            let mut bad = good.clone();
+            edit(&mut bad.meter_segments);
+            assert!(Chart::decode(&bad.encode().unwrap()).is_err(), "{name}");
+        };
+        refuse("none", &|s| s.clear());
+        refuse("a beat of no length (den)", &|s| s[1].beat_quarter_den = 0);
+        refuse("a beat of no length (num)", &|s| s[1].beat_quarter_num = 0);
+        refuse("no beats to a bar", &|s| s[0].beats_per_bar = 0);
+        refuse("one beat to a bar", &|s| s[0].beats_per_bar = 1);
+        refuse("eight beats to a bar", &|s| s[1].beats_per_bar = 8);
+        refuse("a start that is not a number", &|s| s[0].start = f64::NAN);
+        refuse("an end that is not finite", &|s| s[1].end = f64::INFINITY);
+        refuse("a confidence that is not a number", &|s| {
+            s[1].confidence = f64::NAN
+        });
+        refuse("a confidence over 1", &|s| s[1].confidence = 1.5);
+        refuse("an end before the start", &|s| s[1].end = 4.0);
+        refuse("a gap", &|s| s[1].start = 6.0);
+        refuse("an overlap", &|s| s[1].start = 4.0);
+        refuse("out of order", &|s| s.swap(0, 1));
+        refuse("the same start twice", &|s| {
+            s[0].end = 0.0;
+            s[1].start = 0.0;
+        });
+        // Truncated and over-long payloads are errors, not panics.
+        let bytes = good.encode().unwrap();
+        for n in 0..bytes.len() {
+            let _ = Chart::decode(&bytes[..n]);
+        }
+        let mut long = bytes;
+        long.push(0);
+        assert!(Chart::decode(&long).is_err());
+        // The good one decodes.
+        assert!(Chart::decode(&good.encode().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn what_does_not_fit_the_meter_segments_is_refused() {
+        let good = changing();
+        let refuse = |name: &str, edit: &dyn Fn(&mut Chart)| {
+            let mut bad = good.clone();
+            edit(&mut bad);
+            assert!(Chart::decode(&bad.encode().unwrap()).is_err(), "{name}");
+        };
+        refuse("a first segment that starts late", &|c| {
+            c.meter_segments[0].start = 0.5;
+        });
+        refuse("one segment, [1, 2]", &|c| {
+            c.meter_segments = vec![MeterSeg {
+                start: 1.0,
+                end: 2.0,
+                ..c.meter_segments[0]
+            }];
+        });
+        refuse("a segment of no length at the end", &|c| {
+            let end = c.meter_segments[1].end;
+            c.meter_segments.push(MeterSeg {
+                start: end,
+                end,
+                ..c.meter_segments[1]
+            });
+        });
+        refuse("a cut that is no beat", &|c| {
+            c.meter_segments[0].end = 5.25;
+            c.meter_segments[1].start = 5.25;
+        });
+        refuse("a cut on a beat that is no downbeat", &|c| {
+            c.meter_segments[0].end = 5.5;
+            c.meter_segments[1].start = 5.5;
+        });
+        refuse("a beat that is not a number", &|c| c.beats[3].t = f64::NAN);
+        refuse("beats out of order", &|c| c.beats[3].t = 0.5);
+        refuse("a beat after the song", &|c| c.beats[11].t = 25.0);
+        refuse("a beat before the song", &|c| c.beats[0].t = -1.0);
+        refuse("a position past the bar", &|c| c.beats[1].pos = 4);
+        refuse("a negative position", &|c| c.beats[1].pos = -1);
+        refuse("a section after the song", &|c| c.sections[1].end = 25.0);
+        refuse("a section that is not a number", &|c| {
+            c.sections[0].start = f64::NAN;
+        });
+        refuse("beats per bar that is not a number", &|c| {
+            c.beats_per_bar = f64::NAN;
+        });
+        // The same, in the layout of version 2, which has no segments of its own to check but
+        // the beats per bar: a division by a number that is not one is refused.
+        let v2_with = |edit: &dyn Fn(&mut ChartV2)| {
+            let mut v2: ChartV2 = decode_whole(&from_hex(V2_CHART)[MAGIC.len() + 1..]).unwrap();
+            edit(&mut v2);
+            let mut bytes = MAGIC.to_vec();
+            bytes.push(2);
+            bytes.extend(bincode_serde::encode_to_vec(&v2, config::standard()).unwrap());
+            Chart::decode(&bytes)
+        };
+        assert!(v2_with(&|_| {}).is_ok());
+        for beats_per_bar in [f64::NAN, f64::INFINITY, 0.0, 1.0, 8.0, 3.5, -4.0] {
+            assert!(
+                v2_with(&|v2| v2.beats_per_bar = beats_per_bar).is_err(),
+                "{beats_per_bar} beats to the bar"
+            );
+        }
+        assert!(v2_with(&|v2| v2.beats[0].t = f64::NAN).is_err());
+        assert!(v2_with(&|v2| v2.beats[2].t = 0.1).is_err());
+        assert!(v2_with(&|v2| v2.beats[1].pos = 4).is_err());
+        assert!(v2_with(&|v2| v2.sections[1].end = f64::NAN).is_err());
+        // The same of a chart of version 1, whose layout is read only: its bytes with the first
+        // beat's time (the 8 bytes after the count) a number that is not one.
+        let mut v1 = from_hex(V1_CHART);
+        assert!(Chart::decode(&v1).is_ok());
+        v1[1..9].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(Chart::decode(&v1).is_err());
+        // A song with nothing in it has a segment of no length, and is whole.
+        let empty = Chart::from_analysis(chart_analyzer::Chart::empty(0.0));
+        assert!(Chart::decode(&empty.encode().unwrap()).is_ok());
+        // A song with one beat at 0 and no sections is whole too.
+        let mut one = chart();
+        one.beats.truncate(1);
+        one.sections.clear();
+        one.section_loudness_lu.clear();
+        one.meter_segments.clear();
+        let one = one.finish();
+        assert!(Chart::decode(&one.encode().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn serde_on_its_own_gives_a_chart_that_looks_up_and_refuses_a_bad_one() {
+        let good = changing();
+        let body = bincode_serde::encode_to_vec(&good, config::standard()).unwrap();
+        let (back, _): (Chart, usize) =
+            bincode_serde::decode_from_slice(&body, config::standard()).unwrap();
+        assert_eq!(back.quarter_pos, good.quarter_pos);
+        assert_eq!(back.at(6.2), good.at(6.2));
+        let mut bad = good.clone();
+        bad.meter_segments.clear();
+        let body = bincode_serde::encode_to_vec(&bad, config::standard()).unwrap();
+        assert!(bincode_serde::decode_from_slice::<Chart, _>(&body, config::standard()).is_err());
+    }
+
+    /// 4/4 until the last beat, which is the downbeat of 7/8: from it the song is in 7/8, at the
+    /// tempo of the beats before in quarter notes (a beat of 7/8 is a quarter of a second).
+    #[test]
+    fn a_meter_that_starts_at_the_last_beat_is_the_meter_from_there_on() {
+        let mut chart = chart();
+        let beat = |t: f64, bar: i64, pos: i64| Beat {
+            t,
+            bar,
+            pos,
+            strength: 1.0,
+            confidence: 0.8,
+        };
+        chart.beats = vec![
+            beat(0.0, 0, 0),
+            beat(0.5, 0, 1),
+            beat(1.0, 0, 2),
+            beat(1.5, 0, 3),
+            beat(2.0, 1, 0),
+        ];
+        let seg = |start, end, beats_per_bar, num, den| MeterSeg {
+            start,
+            end,
+            beats_per_bar,
+            beat_quarter_num: num,
+            beat_quarter_den: den,
+            confidence: 0.75,
+        };
+        chart.meter_segments = vec![seg(0.0, 2.0, 4, 1, 1), seg(2.0, 20.0, 7, 1, 2)];
+        let chart = Chart::decode(&chart.finish().encode().unwrap()).unwrap();
+        let s = chart.at(1.75);
+        assert_eq!((s.beats_per_bar, s.bar_quarters), (4.0, 4.0));
+        assert!((s.bar - 3.5 / 4.0).abs() < 1e-9);
+        for (t, bar) in [(2.0, 1.0), (2.25, 1.0 + 1.0 / 7.0), (2.5, 1.0 + 2.0 / 7.0)] {
+            let s = chart.at(t);
+            assert_eq!((s.beats_per_bar, s.bar_quarters), (7.0, 3.5), "{t}");
+            assert!((s.bar - bar).abs() < 1e-9, "{t}: {}", s.bar);
+            assert_eq!(s.meter_confidence, 0.75);
+            assert!((s.bpm - 120.0).abs() < 1e-9, "{t}: {}", s.bpm);
+            // The quarter notes go on as before, 2 a second, and the grid beats 4 a second.
+            assert!((s.beat - (4.0 + (t - 2.0) * 2.0)).abs() < 1e-9, "{t}");
+            assert!((s.grid_beat - (4.0 + (t - 2.0) * 4.0)).abs() < 1e-9, "{t}");
+        }
+        assert_eq!(chart.at(1.75).meter_confidence, 0.75);
+    }
+
+    #[test]
+    fn the_meter_confidence_is_that_of_the_segment() {
+        let chart = changing();
+        // The segments of `changing` are sure to 0.75, the chart's meter to 0.7.
+        assert_eq!(chart.at(2.0).meter_confidence, 0.75);
+        let mut chart = chart;
+        chart.meter_segments[1].confidence = 0.5;
+        assert_eq!(chart.at(6.0).meter_confidence, 0.5);
+        assert_eq!(chart.at(2.0).meter_confidence, 0.75);
+        // Also with no beats.
+        chart.beats.clear();
+        let chart = chart.finish();
+        assert_eq!(chart.at(6.0).meter_confidence, 0.5);
+    }
+
+    #[test]
+    fn a_bundle_without_usable_segments_reads_as_quarter_note_beats() {
+        let mut bundle = chart_analyzer::analyze_bundle(&[0.0; 4410]);
+        bundle.motion.meter_segments.clear();
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.meter_segments.len(), 1);
+        assert_eq!(chart.meter_segments[0].quarters(), 1.0);
+        // So does a bundle that is not whole (a curve of the wrong length), though its segments
+        // are fine.
+        let mut bundle = chart_analyzer::analyze_bundle(&[0.0; 4410]);
+        bundle.motion.meter_segments[0].beat_quarter_num = 1;
+        bundle.motion.meter_segments[0].beat_quarter_den = 2;
+        bundle.curves.loudness.push(0.5);
+        assert!(bundle.validate().is_err());
+        let chart = Chart::from_bundle(&bundle);
+        assert_eq!(chart.meter_segments[0].quarters(), 1.0);
+    }
+
+    #[test]
+    fn an_unknown_version_or_a_bad_prefix_is_refused() {
+        let mut bytes = chart().encode().unwrap();
+        for version in [0, 1, VERSION + 1, u8::MAX] {
+            bytes[4] = version;
+            assert!(Chart::decode(&bytes).is_err(), "version {version}");
+        }
+        assert!(Chart::decode(b"\xFFRCH").is_err());
+        assert!(Chart::decode(b"\xFFRCX\x03").is_err());
+        assert!(Chart::decode(b"\xFF").is_err());
+        // A motion octave out of range is refused, the extremes of `i32` among them.
+        for octave in [
+            i32::MIN,
+            i32::MAX,
+            -(MOTION_OCTAVE_MAX + 1),
+            MOTION_OCTAVE_MAX + 1,
+        ] {
+            let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+            json["tempo"]["motion_octave"] = octave.into();
+            let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+            assert!(Chart::decode(&chart.encode().unwrap()).is_err(), "{octave}");
+        }
+    }
+
+    #[test]
+    fn the_loudness_range_and_the_new_curves_round_trip_and_bad_values_are_refused() {
+        let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+        json["lra"] = 7.5.into();
+        json["curves"]["harmonic_change"] = serde_json::json!([0.0, 1.5]);
+        json["curves"]["note_density"] = serde_json::json!([2.0, 3.0]);
+        json["curves"]["swell"] = serde_json::json!([0.0, -0.5]);
+        json["curves"]["drum_weight"] = serde_json::json!([1.0, 0.5]);
+        let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+        let bytes = chart.encode().unwrap();
+        let back = Chart::decode(&bytes).unwrap();
+        assert_eq!(back.lra, 7.5);
+        assert_eq!(back.curves.harmonic_change, vec![0.0, 1.5]);
+        assert_eq!(back.curves.swell, vec![0.0, -0.5]);
+        assert_eq!(back.encode().unwrap(), bytes);
+        // A loudness range that is negative or not a number, and a curve value that is not a
+        // number, are refused.
+        for lra in [-0.5, f64::NAN, f64::INFINITY] {
+            let mut bad = chart.clone();
+            bad.lra = lra;
+            assert!(Chart::decode(&bad.encode().unwrap()).is_err(), "lra {lra}");
+        }
+        for which in 0..4 {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut bad = chart.clone();
+                let c = &mut bad.curves;
+                [
+                    &mut c.harmonic_change,
+                    &mut c.note_density,
+                    &mut c.swell,
+                    &mut c.drum_weight,
+                ][which][1] = value;
+                assert!(
+                    Chart::decode(&bad.encode().unwrap()).is_err(),
+                    "curve {which} {value}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1172,20 +3515,121 @@ mod tests {
     }
 
     #[test]
-    fn a_second_without_sound_is_silent() {
-        let curve = [0.8, 0.3, 0.04, 0.0, 0.0, 0.01, 0.0, 0.9];
-        let at = |t| silent(&curve, 0.25, t);
-        // The sound fades out at 0.5 s: silent once the last second holds nothing but silence.
-        assert!(!at(0.5));
-        assert!(!at(1.4));
-        assert!(at(1.5));
-        // The sound comes back at 1.75 s, and counts from the sample before it.
-        assert!(!at(1.6));
-        assert!(!at(9.0));
-        assert!(!silent(&[], 0.25, 1.0));
-        // Before the song's first sound there is no beat to follow either.
-        assert!(chart().at(0.0).silent);
+    fn a_time_is_silent_in_the_spans_the_chart_carries() {
+        let spans = [[1.0, 2.0], [4.0, 5.0]];
+        assert!(!silent(&spans, 0.99));
+        assert!(silent(&spans, 1.0) && silent(&spans, 1.99));
+        assert!(!silent(&spans, 2.0) && !silent(&spans, 3.0));
+        assert!(silent(&spans, 4.5) && !silent(&spans, 5.0) && !silent(&spans, 9.0));
+        assert!(!silent(&[], 1.0));
+    }
+
+    #[test]
+    fn the_audible_is_the_loudness_over_its_percentile_and_binary_without_one() {
+        assert_eq!(audible_of(0.0, 0.2), 0.0);
+        assert!((audible_of(0.1, 0.2) - 0.5).abs() < 1e-12);
+        assert_eq!(audible_of(0.2, 0.2), 1.0);
+        assert_eq!(audible_of(0.9, 0.2), 1.0);
+        // No percentile: heard wherever the music is over the gate.
+        assert_eq!((audible_of(0.0, 0.0), audible_of(0.01, 0.0)), (0.0, 1.0));
+    }
+
+    /// The percentile is on the scale of the curve it is read against: a song whose loudness
+    /// never leaves a narrow band is heard in full from its own 10th percentile up, so the
+    /// loudness at the percentile is 1.0 and a frame under it is under 1.0, in a chart of the
+    /// version 5 layout and in one made from a chart of an older layout alike.
+    #[test]
+    fn the_audible_is_one_at_the_percentile_of_a_song_of_narrow_dynamics() {
+        let curve: Vec<f64> = (0..200).map(|i| 0.80 + 0.001 * i as f64).collect();
+        let mut heard = curve.clone();
+        heard.sort_by(f64::total_cmp);
+        let p10 = chart_analyzer::np::percentile(&heard, 10.0);
+        assert_eq!(audible_of(p10, p10), 1.0);
+        assert!(audible_of(p10 * 0.9, p10) < 1.0);
+        // V5: the analyzer's percentile of the same curve over its voiced frames.
+        let voiced = vec![true; curve.len()];
+        let v5 = chart_analyzer::loudness::p10_of_voiced(&curve, &voiced);
+        // V4: made from the curve over 0.
+        let mut c = chart();
+        c.curves.hop = 0.5;
+        c.curves.loudness = curve.clone();
+        let v4 = c.with_frozen_loudness().loudness_p10;
+        assert!((v4 - v5).abs() < 1e-12, "{v4} against {v5}");
+        assert_eq!(audible_of(v4, v4), 1.0);
+        assert!(audible_of(v4 * 0.9, v4) < 1.0);
+    }
+
+    /// A bundle with no section made before the loudness was measured is of the older layout,
+    /// though the lengths of its section loudness and its sections are the same (0).
+    #[test]
+    fn a_bundle_with_no_section_and_no_loudness_fields_is_made_from_its_curve() {
+        let mut a = chart_analyzer::Chart::empty(8.0);
+        a.sections.clear();
+        a.section_loudness_lu.clear();
+        a.loudness_p10 = 0.0;
+        a.silent_spans.clear();
+        a.curves.loudness = [vec![0.0; 4], vec![0.6; 4]].concat();
+        a.curves.hop = 1.0;
+        let c = Chart::from_analysis(a);
+        assert_eq!(c.silent_spans, vec![[0.0, 4.0]]);
+        assert!((c.loudness_p10 - 0.6).abs() < 1e-12);
+    }
+
+    /// The chart's own silent spans decide what is silent, to the frame: no hold time of the
+    /// player's (`SILENT_SPAN`, 1 s, of the row it replaces) comes in.
+    #[test]
+    fn a_silent_span_of_the_chart_is_silent_to_its_end_and_no_longer() {
+        let mut c = chart();
+        c.silent_spans = vec![[1.0, 1.25]];
+        assert!(!c.at(0.9).silent);
+        assert!(c.at(1.0).silent && c.at(1.2).silent);
+        assert!(
+            !c.at(1.25).silent,
+            "SILENT_SPAN keeps no silence of its own"
+        );
+    }
+
+    /// A chart of version 4 and under is silent where its own curve is 0 (its floor), and only there:
+    /// the floor of the curve is the one silence (the visualizer's own SILENT_LOUDNESS is the
+    /// analyzer's `Params::silence` of those charts no more, both are gone).
+    #[test]
+    fn the_silent_floor_is_the_analyzers_silence() {
+        let mut c = chart();
+        c.curves.hop = 1.0;
+        c.curves.loudness = [vec![0.8; 5], vec![0.0; 25], vec![0.3; 5]].concat();
+        let c = c.with_frozen_loudness();
+        assert_eq!(
+            c.silent_spans,
+            vec![[5.0, 30.0]],
+            "SILENT_LOUDNESS and Params::silence are gone: the curve's 0 is the silence"
+        );
+        assert_eq!(c.section_loudness_lu, vec![0.0; c.sections.len()]);
+        // A dip of one frame, or of less than a second, is no silence; a second of 0 is.
+        let mut d = chart();
+        d.curves.hop = 0.5;
+        d.curves.loudness = [
+            vec![0.8; 4],
+            vec![0.0; 1],
+            vec![0.8; 4],
+            vec![0.0; 2],
+            vec![0.8; 4],
+        ]
+        .concat();
+        let d = d.with_frozen_loudness();
+        assert_eq!(d.silent_spans, vec![[4.5, 5.5]]);
+        assert!(!d.at(2.2).silent && d.at(5.0).silent);
+    }
+
+    #[test]
+    fn a_chart_of_an_older_layout_gets_its_silence_from_its_own_curve() {
+        // The fixture's curve is [0, 1, 0.5] every half second: its one frame of 0 is a dip of
+        // 0.5 s, shorter than the S weighting's second, so it is no silence.
+        assert!(!chart().at(0.0).silent);
         assert!(!chart().at(0.5).silent);
+        assert!(!chart().at(1.0).silent);
+        let c = chart();
+        // Its percentile is that of the curve over 0.
+        assert!((c.loudness_p10 - 0.55).abs() < 1e-9, "{}", c.loudness_p10);
     }
 
     #[test]
@@ -1244,6 +3688,75 @@ mod tests {
         assert!((t - 10.216).abs() < 1e-9, "{t}");
     }
 
+    /// `SongClock::sought` is the seek the clock shows and nothing else: a seek while playing
+    /// (either way) and one made while paused are; a pause and playing again, a frame that came
+    /// late, and a new song are not.
+    #[test]
+    fn the_song_clock_says_sought_for_a_seek_and_for_nothing_else() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut clock = SongClock::default();
+        let mut playback = Playback {
+            position: Duration::from_secs(10),
+            playing: true,
+            at: Some(start),
+            ..Playback::default()
+        };
+        clock.tick(&playback, start);
+        assert!(!clock.sought(), "the first tick of a song");
+        for frame in 1..=10 {
+            clock.tick(&playback, at(frame * 16));
+            assert!(!clock.sought(), "playing on, frame {frame}");
+        }
+        // A frame that comes 2 s late with the music still playing is not a seek.
+        clock.tick(&playback, at(2_160));
+        assert!(!clock.sought(), "a late frame");
+        // A seek forward and a seek back, while playing.
+        playback.position = Duration::from_secs(60);
+        playback.at = Some(at(2_176));
+        clock.tick(&playback, at(2_176));
+        assert!(clock.sought(), "a seek forward");
+        clock.tick(&playback, at(2_192));
+        assert!(!clock.sought(), "the frame after a seek");
+        playback.position = Duration::from_secs(5);
+        playback.at = Some(at(2_208));
+        clock.tick(&playback, at(2_208));
+        assert!(clock.sought(), "a seek back");
+        // A pause, 20 s of looking at the clock every 50 ms, and playing again where it stood.
+        playback.playing = false;
+        playback.position = Duration::from_millis(5_100);
+        playback.at = Some(at(2_300));
+        clock.tick(&playback, at(2_300));
+        assert!(!clock.sought(), "the pause");
+        for step in 1..400 {
+            clock.tick(&playback, at(2_300 + step * 50));
+            assert!(!clock.sought(), "paused, step {step}");
+        }
+        playback.playing = true;
+        playback.at = Some(at(22_300));
+        clock.tick(&playback, at(22_300));
+        assert!(!clock.sought(), "playing again");
+        clock.tick(&playback, at(22_316));
+        assert!(!clock.sought(), "after playing again");
+        // A seek while paused is seen on the tick that finds it.
+        playback.playing = false;
+        playback.position = Duration::from_millis(5_100);
+        playback.at = Some(at(22_400));
+        clock.tick(&playback, at(22_400));
+        assert!(!clock.sought(), "pausing again");
+        playback.position = Duration::from_secs(30);
+        clock.tick(&playback, at(22_450));
+        assert!(clock.sought(), "a seek while paused");
+        clock.tick(&playback, at(22_500));
+        assert!(!clock.sought(), "paused after the seek");
+        // A new song starts the clock over: not a seek.
+        clock.reset();
+        playback.position = Duration::from_secs(200);
+        playback.playing = true;
+        clock.tick(&playback, at(23_000));
+        assert!(!clock.sought(), "a new song");
+    }
+
     /// Clicks with a low thump under each, at 120 beats per minute, as a mono 16-bit WAV of
     /// `seconds` in a folder of its own.
     fn write_clicks(name: &str, seconds: usize) -> PathBuf {
@@ -1287,6 +3800,8 @@ mod tests {
             source: ChartSource::LocalFile {
                 path: path.to_path_buf(),
                 fsio: Some(fsio),
+                prior: None,
+                prior_key: String::new(),
             },
             position: Duration::from_secs_f64(position),
             playing: false,
@@ -1381,6 +3896,49 @@ mod tests {
             .set_feed_chart(item, &chart().encode().unwrap())
             .unwrap();
         assert_eq!(visualizer.status().inputs, VisualizerInputs::None);
+    }
+
+    /// A chart of a version this build does not know (a newer one, as an older controller meets
+    /// it) is dropped: the controller has no chart for the item, and the scenes have the live
+    /// levels and onsets with no beat grid, as a stream with no chart does.
+    #[test]
+    fn a_feed_chart_of_an_unknown_version_is_dropped_and_leaves_no_beat_grid() {
+        let visualizer = Visualizer::new();
+        let item = ChartItem::LibraryTrack {
+            library_id: "library".into(),
+            track: "track".into(),
+        };
+        visualizer.set_feed_playback(Some(item.clone()), Duration::from_secs(1), false);
+        let tick = |visualizer: &Visualizer| {
+            ChartFollower::new(KeptChart::default())
+                .tick(&crate::lock(&visualizer.shared.playback), Instant::now())
+        };
+        let live = Rhythm {
+            bpm: 120.0,
+            beat: 30.0,
+            confidence: 0.9,
+            kick: 0.4,
+            ..Default::default()
+        };
+
+        let mut bytes = changing().encode().unwrap();
+        bytes[4] = VERSION + 1;
+        assert!(visualizer.set_feed_chart(item.clone(), &bytes).is_err());
+        let state = tick(&visualizer);
+        assert!(state.is_none(), "the chart of an unknown version was used");
+        let r = trusted_rhythm(live, state.as_ref());
+        assert_eq!((r.bpm, r.beat, r.confidence), (0.0, 0.0, 0.0));
+        assert_eq!(r.kick, live.kick);
+
+        // A chart of this version for the same item is used, and a later one of a newer version
+        // leaves it alone.
+        visualizer
+            .set_feed_chart(item.clone(), &changing().encode().unwrap())
+            .unwrap();
+        let state = tick(&visualizer).expect("the chart of this version was not used");
+        assert!(state.bpm > 0.0);
+        assert!(visualizer.set_feed_chart(item, &bytes).is_err());
+        assert_eq!(tick(&visualizer), Some(state));
     }
 
     /// A feed chart is decoded before its item is looked at, so an invalid lead stream is
@@ -1480,6 +4038,8 @@ mod tests {
         without_source.source = ChartSource::LocalFile {
             path: path.clone(),
             fsio: None,
+            prior: None,
+            prior_key: String::new(),
         };
         assert!(follower.tick(&without_source, Instant::now()).is_none());
         assert!(follower.loading.is_none());
@@ -1488,6 +4048,8 @@ mod tests {
             source: ChartSource::LocalFile {
                 path: PathBuf::new(),
                 fsio: Some(Arc::new(FsIo::new())),
+                prior: None,
+                prior_key: String::new(),
             },
             ..playing(&path, 1.0)
         };
@@ -1746,7 +4308,7 @@ mod tests {
             &streaming("library/track", Some(Arc::clone(&audio)), 1.0),
             Instant::now(),
         );
-        follower.chart = Some(Arc::new(chart()));
+        install(&mut follower, Arc::new(chart()));
         drop(follower);
         // The kept source does not hold the download, whose file would stay.
         assert_eq!(Arc::strong_count(&audio), 1);
@@ -1773,6 +4335,8 @@ mod tests {
         changed_source.source = ChartSource::LocalFile {
             path: long.clone(),
             fsio: Some(Arc::new(FsIo::new())),
+            prior: None,
+            prior_key: String::new(),
         };
         follower.tick(&changed_source, Instant::now());
         assert!(first.load(Ordering::Relaxed));
@@ -1796,7 +4360,7 @@ mod tests {
         let (a, b) = (Path::new("/music/a.flac"), Path::new("/music/b.flac"));
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&playing_with(a, 1.0, Arc::clone(&fsio)), Instant::now());
-        follower.chart = Some(Arc::new(chart()));
+        install(&mut follower, Arc::new(chart()));
         drop(follower);
         // The visualizer starts again on the same song: the chart is there at once.
         let mut follower = ChartFollower::new(Arc::clone(&kept));
@@ -1825,7 +4389,7 @@ mod tests {
         let expected = Arc::new(chart());
         let mut follower = ChartFollower::new(Arc::clone(&kept));
         follower.tick(&playing_with(path, 1.0, Arc::clone(&fsio)), Instant::now());
-        follower.chart = Some(Arc::clone(&expected));
+        install(&mut follower, Arc::clone(&expected));
         drop(follower);
 
         // The same path through the same filesystem reuses the chart without analysing.
@@ -1857,5 +4421,647 @@ mod tests {
             kept.lock().unwrap().is_none(),
             "the kept chart was not consumed"
         );
+    }
+
+    /// Gives the follower a chart as an arrival does: for the source it follows now.
+    fn install(follower: &mut ChartFollower, chart: Arc<Chart>) {
+        follower.chart = Some(chart);
+        follower.chart_source = Some(follower.source.kept());
+    }
+
+    fn playing_with_key(path: &Path, fsio: &Arc<FsIo>, key: &str) -> Playback {
+        let mut playback = playing_with(path, 2.0, Arc::clone(fsio));
+        let ChartSource::LocalFile {
+            prior, prior_key, ..
+        } = &mut playback.source
+        else {
+            unreachable!()
+        };
+        *prior = (!key.is_empty()).then(chart_analyzer::SemanticPrior::default);
+        *prior_key = key.to_string();
+        playback
+    }
+
+    #[test]
+    fn a_chart_of_the_signal_alone_is_not_kept_for_a_semantic_upgrade_of_the_same_file() {
+        // Cold playback (no prior, key ""): the chart of the signal alone is retained. The track's
+        // semantic record is upgraded meanwhile; a controller that attaches now plays it with
+        // another key and must get a new analysis, not the stale chart.
+        let kept = KeptChart::default();
+        let path = Path::new("/music/song.flac");
+        let fsio = Arc::new(FsIo::new());
+        let cold = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
+        install(&mut follower, Arc::clone(&cold));
+        drop(follower);
+        assert!(kept.lock().unwrap().is_some(), "the cold chart is retained");
+
+        // The same key: the retained chart.
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        assert!(
+            follower
+                .tick(&playing_with_key(path, &fsio, ""), Instant::now())
+                .is_some()
+        );
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &cold))
+        );
+        assert!(follower.loading.is_none());
+        drop(follower);
+
+        // Another key: not the retained chart, and the file is analysed again (with the prior).
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
+        assert!(follower.tick(&upgraded, Instant::now()).is_none());
+        assert!(follower.chart.is_none());
+        assert!(follower.cancel.is_some(), "the upgraded track was analysed");
+        assert!(kept.lock().unwrap().is_none());
+        drop(follower);
+
+        // And the chart made under the new key is retained under it, not for the old one.
+        let upgraded_chart = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&upgraded, Instant::now());
+        install(&mut follower, Arc::clone(&upgraded_chart));
+        drop(follower);
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        assert!(follower.tick(&upgraded, Instant::now()).is_some());
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &upgraded_chart))
+        );
+    }
+
+    #[test]
+    fn an_upgrade_keeps_the_chart_shown_until_the_new_one_arrives() {
+        let kept = KeptChart::default();
+        let path = Path::new("/music/song.flac");
+        let fsio = Arc::new(FsIo::new());
+        let cold = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
+        install(&mut follower, Arc::clone(&cold));
+
+        // The same song under a new key: the cold chart stays and the upgrade is analysed.
+        let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
+        assert!(follower.tick(&upgraded, Instant::now()).is_some());
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &cold))
+        );
+        assert!(follower.upgrading && follower.cancel.is_some());
+
+        // A cold task still running when the upgrade comes is dropped: what it sends later is
+        // never taken, and the chart does not change.
+        let (stale_tx, stale_rx) = channel();
+        follower.loading = Some(stale_rx);
+        let upgraded2 = playing_with_key(path, &fsio, "full_285d:def");
+        follower.tick(&upgraded2, Instant::now());
+        assert!(
+            stale_tx.send(Some(chart())).is_err(),
+            "the receiver was dropped"
+        );
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &cold))
+        );
+
+        // The upgrade arrives: it replaces the cold chart, with a new arrival number.
+        let before = follower.arrivals;
+        let (tx, rx) = channel();
+        follower.loading = Some(rx);
+        let new_chart = chart();
+        tx.send(Some(new_chart)).unwrap();
+        follower.tick(&upgraded2, Instant::now());
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| !Arc::ptr_eq(c, &cold))
+        );
+        assert_eq!(follower.arrivals, before + 1);
+        assert!(!follower.upgrading);
+
+        // A failed upgrade keeps the chart that is shown.
+        let shown = follower.chart.clone().unwrap();
+        let upgraded3 = playing_with_key(path, &fsio, "full_285d:ghi");
+        follower.tick(&upgraded3, Instant::now());
+        let (tx, rx) = channel();
+        follower.loading = Some(rx);
+        tx.send(None).unwrap();
+        follower.tick(&upgraded3, Instant::now());
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &shown))
+        );
+
+        // Gone before the upgrade arrived: the old chart is not kept under the new key.
+        let upgraded4 = playing_with_key(path, &fsio, "full_285d:jkl");
+        follower.tick(&upgraded4, Instant::now());
+        assert!(follower.upgrading);
+        drop(follower);
+        // The chart shown was made for the key before: it is kept under that one.
+        let guard = kept.lock().unwrap();
+        let (source, _) = guard
+            .as_ref()
+            .expect("kept for the key it was made for (def)");
+        assert!(source.same_item(&playing_with_key(path, &fsio, "full_285d:def").source));
+        assert!(!source.same_item(&upgraded4.source));
+    }
+
+    #[test]
+    fn a_cold_task_in_flight_gives_way_to_the_upgraded_kept_chart() {
+        let kept = KeptChart::default();
+        let path = Path::new("/music/song.flac");
+        let fsio = Arc::new(FsIo::new());
+        let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
+        // A follower with a cold task in flight ...
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
+        let (tx, rx) = channel();
+        follower.loading = Some(rx);
+        // ... while another follower kept the upgraded chart.
+        let kept_chart = Arc::new(chart());
+        *kept.lock().unwrap() = Some((upgraded.source.kept(), Arc::clone(&kept_chart)));
+        // Handed the upgraded source it takes the kept chart; the cold task's result is never used.
+        assert!(follower.tick(&upgraded, Instant::now()).is_some());
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &kept_chart))
+        );
+        assert!(tx.send(Some(chart())).is_err());
+        assert!(follower.loading.is_none() && !follower.upgrading);
+    }
+
+    #[test]
+    fn an_upgrade_that_did_not_arrive_does_not_keep_the_old_chart_under_the_new_key() {
+        let kept = KeptChart::default();
+        let path = Path::new("/music/song.flac");
+        let fsio = Arc::new(FsIo::new());
+        let cold = Arc::new(chart());
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        follower.tick(&playing_with_key(path, &fsio, ""), Instant::now());
+        install(&mut follower, Arc::clone(&cold));
+        // The upgrade starts (the cold chart stays) and the follower is dropped at once.
+        let upgraded = playing_with_key(path, &fsio, "full_285d:abc");
+        assert!(follower.tick(&upgraded, Instant::now()).is_some());
+        drop(follower);
+        // What is kept is the cold chart, under the cold key: not the new one.
+        {
+            let guard = kept.lock().unwrap();
+            let (source, chart) = guard.as_ref().expect("the cold chart is kept");
+            assert!(Arc::ptr_eq(chart, &cold));
+            assert!(source.same_item(&playing_with_key(path, &fsio, "").source));
+            assert!(!source.same_item(&upgraded.source));
+        }
+        // A follower of the new key does not get it, and analyses the file.
+        let mut follower = ChartFollower::new(Arc::clone(&kept));
+        assert!(follower.tick(&upgraded, Instant::now()).is_none());
+        assert!(follower.chart.is_none());
+        assert!(follower.cancel.is_some(), "the new key was analysed");
+    }
+
+    #[test]
+    fn a_cold_remote_chart_is_overwritten_by_the_upgraded_one() {
+        let item = ChartItem::LibraryTrack {
+            library_id: "library".into(),
+            track: "track-current".into(),
+        };
+        let remote = |chart: Arc<Chart>| Playback {
+            source: ChartSource::Remote {
+                item: item.clone(),
+                chart: Some(chart),
+            },
+            position: Duration::from_secs(1),
+            at: Some(Instant::now()),
+            ..Playback::default()
+        };
+        let cold = Arc::new(chart());
+        let upgraded = Arc::new(chart());
+        let mut follower = ChartFollower::new(KeptChart::default());
+        assert!(
+            follower
+                .tick(&remote(Arc::clone(&cold)), Instant::now())
+                .is_some()
+        );
+        assert_eq!(follower.arrivals, 1);
+        // The same chart again is no arrival.
+        follower.tick(&remote(Arc::clone(&cold)), Instant::now());
+        assert_eq!(follower.arrivals, 1);
+        // The upgraded chart for the same item takes its place.
+        follower.tick(&remote(Arc::clone(&upgraded)), Instant::now());
+        assert_eq!(follower.arrivals, 2);
+        assert!(
+            follower
+                .chart
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &upgraded))
+        );
+    }
+
+    use clock_replay::old_clock;
+
+    const FRAME_RATES: [f64; 4] = [20.0, 30.0, 60.0, 120.0];
+
+    /// `tick` is `tick_with(CLOCK_PULL)` to the bit, over reports that arrive late and early, a seek
+    /// and a pause: the fit of `CLOCK_PULL` (`examples/clock_record.rs`) scores the player's own law.
+    #[test]
+    fn tick_is_tick_with_the_pull_constant() {
+        let base = Instant::now();
+        let (mut a, mut b) = (SongClock::default(), SongClock::default());
+        let mut pb = Playback {
+            playing: true,
+            position: Duration::from_secs_f64(10.0),
+            at: Some(base),
+            ..Playback::default()
+        };
+        for k in 0..400u32 {
+            let now = base + Duration::from_millis(u64::from(k) * 16);
+            if k % 6 == 0 {
+                pb.position = Duration::from_secs_f64(
+                    10.0 + 0.0168 * f64::from(k) + 0.013 * f64::from(k % 4),
+                );
+                pb.at = Some(now);
+            }
+            if k == 150 {
+                pb.position += Duration::from_secs(40); // a seek
+            }
+            pb.playing = !(250..270).contains(&k); // a pause
+            let (x, y) = (a.tick(&pb, now), b.tick_with(&pb, now, CLOCK_PULL));
+            assert_eq!(x.to_bits(), y.to_bits(), "frame {k}");
+        }
+        // A pull of 1 shows the reported time as it is: no smoothing.
+        let mut c = SongClock::default();
+        pb.playing = true;
+        let now = base + Duration::from_secs(10);
+        c.tick_with(&pb, now, 1.0);
+        let t = c.tick_with(&pb, now + Duration::from_millis(16), 1.0);
+        let reported = pb.position.as_secs_f64()
+            + (now + Duration::from_millis(16))
+                .duration_since(pb.at.unwrap())
+                .as_secs_f64();
+        assert!((t - reported).abs() < 1e-9);
+    }
+
+    /// What `CLOCK_PULL` is per second, not per frame: a gap of 0.2 s closes to 1 % in the same
+    /// time (`ln 0.01 / (60 ln 0.9)` = 0.728 s, to the frame it is read on) at 20, 30, 60 and 120
+    /// frames a second; before A2b-3 it took 0.728 s at 60 and 1.456 s at 120.
+    #[test]
+    fn the_song_clock_closes_a_gap_in_the_same_time_at_every_frame_rate() {
+        let t_one_percent = 0.01f64.ln() / (60.0 * (1.0 - CLOCK_PULL).ln());
+        let mut took = vec![];
+        for fps in FRAME_RATES {
+            let mut p = clock_replay::Player::new(fps, 0.0);
+            p.play(2.0);
+            // A report 0.2 s ahead of the clock (under SEEK_THRESHOLD: a follow, not a seek).
+            p.seek(p.t + 10.0 + 0.2);
+            p.play(2.0);
+            let arrival = p.seek_arrival;
+            let before = p.frames.iter().rposition(|f| f.t < arrival).unwrap();
+            let gap = |f: &clock_replay::Frame| (f.reported - f.shown).abs();
+            let done = p.frames[before + 1..]
+                .iter()
+                .position(|f| gap(f) <= 0.002)
+                .unwrap();
+            let time = (done + 1) as f64 / fps;
+            assert!(
+                time >= t_one_percent - 1e-9 && time < t_one_percent + 1.0 / fps + 1e-9,
+                "{fps} fps: {time} s against {t_one_percent}"
+            );
+            took.push(time);
+        }
+        for t in &took {
+            assert!((t - took[0]).abs() <= 1.0 / 20.0 + 1e-9, "{took:?}");
+        }
+    }
+
+    /// The frames outside `[0, HIT_MAX_FRAME]` of a shown-time series: a step back or one over
+    /// the bound, the frames on which a hit or a counter would refuse the step.
+    pub(super) fn rejected_steps(frames: &[clock_replay::Frame], shown: &[f64]) -> Vec<usize> {
+        use crate::scene::signals::HIT_MAX_FRAME;
+        (1..frames.len())
+            .filter(|&i| !(0.0..=HIT_MAX_FRAME).contains(&(shown[i] - shown[i - 1])))
+            .collect()
+    }
+
+    /// The replay of the two clock tests: reports 100 ms apart, each up to 10 ms late or early
+    /// (really both ways), a +5 s seek and then a -2 s one.
+    fn two_seeks(fps: f64) -> (clock_replay::Player, [usize; 2]) {
+        let mut p = clock_replay::Player::new(fps, 0.01);
+        p.play(3.0);
+        p.seek(p.t + 10.0 + 5.0);
+        let first = p.seek_arrival;
+        p.play(2.0);
+        // The music was at t + 15; now it is at t + 13: two seconds back.
+        p.seek(p.t + 13.0);
+        let second = p.seek_arrival;
+        p.play(2.0);
+        let seeks = [first, second].map(|a| p.frames.iter().position(|f| f.t >= a).unwrap());
+        (p, seeks)
+    }
+
+    /// Reports 100 ms apart, each up to 10 ms late or early, a +5 s seek and a -2 s one, at four
+    /// frame rates: the clock takes the smooth-pull branch on every frame but the two that carry
+    /// a seek (and the first), so there is no false snap; a seek shows in the first frame after the
+    /// report that carries it; and only the two seek frames are outside `HIT_MAX_FRAME`.
+    #[test]
+    fn the_song_clock_makes_no_false_snap_and_finds_a_real_seek_in_one_frame() {
+        for fps in FRAME_RATES {
+            let (p, want) = two_seeks(fps);
+            // The jitter really goes both ways, and by more than a frame at 120 fps in places.
+            assert!(p.lateness.iter().any(|&l| l < -0.005), "{fps} fps: early");
+            assert!(p.lateness.iter().any(|&l| l > 0.005), "{fps} fps: late");
+            assert!(p.lateness.iter().all(|l| l.abs() <= 0.01 + 1e-12));
+            // Early and late reports are given to the clock on the first frame at or after the
+            // time they arrive, not before and not on the frame of their nominal time: that frame
+            // has the report's own position and arrival.
+            for (name, picked) in [("early", -1.0), ("late", 1.0)] {
+                let mut seen = 0;
+                for (k, d) in p.deliveries.iter().enumerate() {
+                    let r = d.report;
+                    let last_of_frame = p.deliveries.get(k + 1).is_none_or(|n| n.frame != d.frame);
+                    if r.late * picked < 0.003 || r.arrival <= 0.0 || !last_of_frame {
+                        continue;
+                    }
+                    seen += 1;
+                    let (frame, before) = (&p.frames[d.frame], &p.frames[d.frame - 1]);
+                    assert!(
+                        frame.t >= r.arrival && before.t < r.arrival,
+                        "{fps} fps {name}"
+                    );
+                    // (to the nanosecond: the clock takes `Duration`s)
+                    assert!(
+                        (frame.at - r.arrival).abs() < 1e-8,
+                        "{fps} fps {name}: {r:?}"
+                    );
+                    assert!(
+                        (frame.position - r.position).abs() < 1e-8,
+                        "{fps} fps {name}: {r:?}"
+                    );
+                    assert!(
+                        before.at < r.arrival,
+                        "{fps} fps {name}: not seen a frame early"
+                    );
+                    // By the frame of the nominal time an early report is seen already; a late one is not
+                    // seen before it.
+                    let nominal = p
+                        .frames
+                        .iter()
+                        .position(|f| f.t >= r.sent)
+                        .unwrap_or(usize::MAX);
+                    let ok = if picked < 0.0 {
+                        d.frame <= nominal
+                    } else {
+                        d.frame >= nominal
+                    };
+                    assert!(ok, "{fps} fps {name}: {r:?}");
+                }
+                assert!(seen > 3, "{fps} fps: {seen} {name} reports");
+            }
+            let mut smooth = 0;
+            let mut snapped = vec![];
+            for i in 1..p.frames.len() {
+                let (prev, f) = (&p.frames[i - 1], &p.frames[i]);
+                let pull = clock_replay::smooth_pull(prev, f);
+                // 1e-9: the clock reads time in whole nanoseconds, the replay in f64 seconds.
+                if (f.shown - pull).abs() < 1e-9 {
+                    smooth += 1;
+                } else {
+                    assert!((f.shown - f.reported).abs() < 1e-9, "{fps} fps: {f:?}");
+                    snapped.push(i);
+                }
+            }
+            assert_eq!(snapped, want, "{fps} fps: the frames that did not follow");
+            assert_eq!(smooth, p.frames.len() - 1 - want.len(), "{fps} fps");
+            // The seek frames really jump: +5 s and -2 s.
+            let jump = |i: usize| p.frames[i].shown - p.frames[i - 1].shown;
+            assert!(jump(want[0]) > 4.9 && jump(want[1]) < -1.9, "{fps} fps");
+            // The frames outside [0, HIT_MAX_FRAME] are the seek frames, the same set as before.
+            let new: Vec<f64> = p.frames.iter().map(|f| f.shown).collect();
+            let old = clock_replay::old_series(&p.frames);
+            assert_eq!(rejected_steps(&p.frames, &new), want, "{fps} fps");
+            assert_eq!(
+                rejected_steps(&p.frames, &old),
+                rejected_steps(&p.frames, &new),
+                "{fps} fps: the old clock's set"
+            );
+        }
+    }
+
+    /// At 60 frames a second the clock is the old one: 0.1 of the gap a frame is `1 - 0.9^1`, and
+    /// `1 - 0.9` is `0.1` to 2 ULP (not exactly), so over reports with jitter both ways and two
+    /// seeks (+5 s, -2 s) the two differ by that and by the clock's whole nanoseconds, under 1e-9.
+    #[test]
+    fn the_song_clock_at_60_fps_is_the_old_clock() {
+        let (p, _) = two_seeks(60.0);
+        let old = clock_replay::old_series(&p.frames);
+        let worst = p
+            .frames
+            .iter()
+            .zip(&old)
+            .map(|(f, old)| (old - f.shown).abs())
+            .fold(0.0f64, f64::max);
+        assert!(worst < 1e-9, "{worst}");
+        // The weights, exactly: 1 - 0.9 is within 2 ULP of 0.1.
+        let ulp = 0.1f64.next_up() - 0.1;
+        assert!(((1.0 - (1.0 - CLOCK_PULL)) - CLOCK_PULL).abs() <= 2.0 * ulp);
+        assert!(((1.0 - (1.0 - CLOCK_PULL).powf(1.0)) - CLOCK_PULL).abs() <= 2.0 * ulp);
+    }
+
+    /// The first frame after a pause shows where the music is, whatever the clock showed last,
+    /// on the four ways a pause goes: the paused loop looking every 50 ms for a long time, a pause
+    /// too short for the clock to go stale, a seek made while paused (a small one, which the
+    /// old clock smoothed, and a big one), and a pause nothing looked at.
+    #[test]
+    fn the_song_clock_shows_the_music_on_the_first_frame_after_a_pause() {
+        for fps in FRAME_RATES {
+            let paths: [(&str, f64, f64, Option<f64>); 5] = [
+                ("polled 50 ms for 2 s", 2.0, 0.05, None),
+                ("a short pause", 0.12, 0.05, None),
+                ("a small seek while paused", 1.0, 0.05, Some(0.2)),
+                ("a big seek while paused", 1.0, 0.05, Some(5.0)),
+                ("nothing looked", 5.0, 0.0, None),
+            ];
+            for (name, secs, poll, seek) in paths {
+                let mut p = clock_replay::Player::new(fps, 0.01);
+                p.play(2.0);
+                let before = *p.frames.last().unwrap();
+                p.pause(secs, poll);
+                let here = p.frames.last().unwrap().reported;
+                let to = seek.map(|by| here.max(before.reported) + by);
+                if let Some(to) = to {
+                    p.seek(to);
+                }
+                let first = p.resume(to);
+                assert!(
+                    (first.shown - first.reported).abs() < 1e-12,
+                    "{fps} fps, {name}: {first:?}"
+                );
+                if seek == Some(0.2) {
+                    // What the old clock gave there: a pull back of nine tenths of the gap.
+                    let last = p.frames[p.frames.len() - 2];
+                    let old = old_clock(Some((last.shown, last.t)), &first);
+                    assert!((old - first.reported).abs() > 0.01, "the old clock {old}");
+                }
+                // And it goes on as a follow, not a snap.
+                p.play(0.5);
+                let after = &p.frames[p.frames.len() - 10..];
+                for w in after.windows(2) {
+                    assert!(
+                        ((w[1].shown - w[0].shown) - (w[1].t - w[0].t)).abs() < 0.02,
+                        "{fps} fps, {name}: {w:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `SEEK_THRESHOLD` (`none (no truth: clock control)`: a regression test of today's value, not guard evidence). What it shows: in normal play the
+    /// player's report is within 0.1 s of the clock (its report step) and a frame is at most a few
+    /// hundredths of a second after the last, so the largest normal gap is about 0.15 s; a seek
+    /// moves by a second or more. 0.3 s lies strictly between. Both ends, through
+    /// `SongClock::tick`: a report 0.299 s ahead is followed smoothly and one 0.301 s ahead is
+    /// taken as a seek (shown = reported); a frame 0.299 s after the last runs on at the wall
+    /// clock's pace and one 0.301 s after is shown as reported.
+    #[test]
+    fn seek_threshold_guard_bounds() {
+        assert_eq!(SEEK_THRESHOLD, 0.3);
+        let t0 = Instant::now();
+        let playback = |position: f64, at: Instant| Playback {
+            position: Duration::from_secs_f64(position),
+            playing: true,
+            at: Some(at),
+            ..Playback::default()
+        };
+        // A report that is `gap` seconds from where the clock is, one frame later.
+        let after_report = |gap: f64| {
+            let mut clock = SongClock::default();
+            assert_eq!(clock.tick(&playback(10.0, t0), t0), 10.0);
+            let now = t0 + Duration::from_millis(16);
+            (clock.tick(&playback(10.016 + gap, now), now), 10.016 + gap)
+        };
+        let (shown, reported) = after_report(0.299 - 0.016);
+        assert!(shown < reported - 0.2, "SEEK_THRESHOLD 0.299: {shown}");
+        let (shown, reported) = after_report(0.301 - 0.016);
+        assert_eq!(shown, reported, "SEEK_THRESHOLD 0.301");
+        // The time since the clock was looked at.
+        let after_wait = |wait: f64| {
+            let mut clock = SongClock::default();
+            let report = playback(10.0, t0);
+            clock.tick(&report, t0);
+            let now = t0 + Duration::from_secs_f64(wait);
+            (clock.tick(&report, now), 10.0 + wait)
+        };
+        let (shown, reported) = after_wait(0.299);
+        assert!((shown - reported).abs() < 1e-9, "SEEK_THRESHOLD wait 0.299");
+        // 0.301 s later with the report agreeing: reported either way, so test the branch by a
+        // clock that had run ahead of the report by 0.2 s.
+        let mut clock = SongClock::default();
+        let mut report = playback(10.0, t0);
+        clock.tick(&report, t0);
+        report.position = Duration::from_secs_f64(9.8);
+        let late = t0 + Duration::from_secs_f64(0.301);
+        assert_eq!(
+            clock.tick(&report, late),
+            9.8 + 0.301,
+            "SEEK_THRESHOLD wait 0.301"
+        );
+        let mut clock = SongClock::default();
+        clock.tick(&playback(10.0, t0), t0);
+        let soon = t0 + Duration::from_secs_f64(0.299);
+        let shown = clock.tick(&report, soon);
+        // Still a follow: its own pace to 10.299, then the share of the gap that 0.299 s closes
+        // (per second, not per frame: `1 - 0.9^(60 * 0.299)`), not the reported time itself.
+        let (ahead, reported) = (10.0 + 0.299, 9.8 + 0.299);
+        let pull = 1.0 - (1.0 - CLOCK_PULL).powf(60.0 * 0.299);
+        assert!(
+            (shown - (ahead + (reported - ahead) * pull)).abs() < 1e-9 && shown != reported,
+            "SEEK_THRESHOLD wait 0.299 keeps the clock's own pace: {shown}"
+        );
+    }
+
+    /// The consumer in a normal play: the player reports every 0.1 s and the frames come at 60 Hz
+    /// for a minute. The clock never takes a report over its own pace (it never jumps).
+    #[test]
+    fn the_song_clock_in_normal_play_never_takes_a_report_for_a_seek() {
+        let t0 = Instant::now();
+        let mut clock = SongClock::default();
+        let mut last_shown = None;
+        let mut reported = (0.0, t0);
+        for frame in 0..3600 {
+            let now = t0 + Duration::from_secs_f64(f64::from(frame) / 60.0);
+            if f64::from(frame) / 6.0 == (f64::from(frame) / 6.0).floor() {
+                reported = (f64::from(frame) / 60.0 + 0.01, now);
+            }
+            let playback = Playback {
+                position: Duration::from_secs_f64(reported.0),
+                playing: true,
+                at: Some(reported.1),
+                ..Playback::default()
+            };
+            let shown = clock.tick(&playback, now);
+            if let Some(before) = last_shown {
+                let step: f64 = shown - before;
+                assert!(
+                    (step - 1.0 / 60.0).abs() < 0.01,
+                    "frame {frame}: step {step}"
+                );
+            }
+            last_shown = Some(shown);
+        }
+    }
+
+    /// `MOTION_OCTAVE_MAX` (`C (guard: motion_octave_guard_bounds)`, G2). Domain [1, 126]: the
+    /// analyzer writes -1, 0 or 1 (0 in all 864 dev charts), and `2^octave` is a normal `f32`
+    /// up to 126; 3 lies inside it. Both ends through `Chart::decode`: 3 and -3 are
+    /// decoded, 4 and -4 refused.
+    #[test]
+    fn motion_octave_guard_bounds() {
+        assert_eq!(MOTION_OCTAVE_MAX, 3);
+        let decoded = |octave: i32| {
+            let mut json: serde_json::Value = serde_json::from_str(CHART).unwrap();
+            json["tempo"]["motion_octave"] = octave.into();
+            let chart = Chart::from_analysis(serde_json::from_value(json).unwrap());
+            Chart::decode(&chart.encode().unwrap())
+        };
+        for octave in [-1, 0, 1, MOTION_OCTAVE_MAX, -MOTION_OCTAVE_MAX] {
+            assert!(decoded(octave).is_ok(), "MOTION_OCTAVE_MAX {octave}");
+        }
+        for octave in [MOTION_OCTAVE_MAX + 1, -(MOTION_OCTAVE_MAX + 1)] {
+            assert!(decoded(octave).is_err(), "MOTION_OCTAVE_MAX {octave}");
+        }
+        // The ends of the note's domain [1, 126], through the same consumer: 1 and -1 lie below
+        // the guard and are decoded; 126 and -126, the last exponents at which `2^octave` is
+        // still a normal `f32`, lie above it and are refused (so is the first one past them).
+        for octave in [1, -1] {
+            assert!(decoded(octave).is_ok(), "domain end {octave}");
+        }
+        for octave in [126, -126, 127, -127] {
+            assert!(decoded(octave).is_err(), "domain end {octave}");
+        }
+        // Why 126: it is the symmetric bound of the normal `f32` exponents (`2^-126` is the smallest
+        // normal `f32` and `2^-127` is subnormal; `2^127` is still a normal `f32`). It is the guard's
+        // domain end, not the largest octave the consumer can use: the consumer (`signals.rs:549`,
+        // `grid * 2f64.powi(octave)`, then stored as an `f32`) overflows to infinity for a `grid`
+        // of 220 BPM from octave 121 on, so the exact upper end of the consumer is 120 there.
+        assert!(2f32.powi(-126).is_normal() && !2f32.powi(-127).is_normal());
+        assert!(2f32.powi(127).is_normal());
+        assert!(2f64.powi(-126).is_normal() && 2f64.powi(-127).is_normal());
+        assert!((220.0 * 2f64.powi(120)) as f32 <= f32::MAX);
+        assert!((220.0 * 2f64.powi(121)) as f32 == f32::INFINITY);
     }
 }

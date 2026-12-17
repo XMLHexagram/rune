@@ -1,0 +1,527 @@
+{
+ "bootstrap": "cluster by group (player, song, performer), B=2000; the guitarset domain has no drums and is not scored, only its false alarms",
+ "groups": {
+  "d1": {
+   "agree": 2,
+   "chosen": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+   "chosen_J": 0.5835960523647366,
+   "chosen_sets": {
+    "BAND_HAT_LOW": 7000.0,
+    "BAND_KICK_HIGH": 112.0,
+    "BAND_SNARE_HIGH": 5600.0
+   },
+   "domains": {
+    "groove": {
+     "delta": 0.0027778979818279268,
+     "lower": -0.0035713160910496797,
+     "n": 120,
+     "upper": 0.01191946940367578
+    },
+    "slakh": {
+     "delta": 0.007518522489687701,
+     "lower": 0.001938705054008667,
+     "n": 120,
+     "upper": 0.013024327556684394
+    }
+   },
+   "edges": {
+    "BAND_HAT_LOW": [
+     2500.0,
+     10000.0
+    ],
+    "BAND_KICK_HIGH": [
+     80.0,
+     320.0
+    ],
+    "BAND_SNARE_HIGH": [
+     2000.0,
+     8000.0
+    ]
+   },
+   "field_response": {
+    "BAND_HAT_LOW": 0.5033333333333333,
+    "BAND_KICK_HIGH": 0.6566666666666666,
+    "BAND_SNARE_HIGH": 0.49
+   },
+   "fields": [
+    "BAND_KICK_HIGH",
+    "BAND_SNARE_HIGH",
+    "BAND_HAT_LOW"
+   ],
+   "fold_choice": {
+    "0": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+    "1": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+    "2": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+    "3": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=7000",
+    "4": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000"
+   },
+   "folds": 5,
+   "group": "d1",
+   "incumbent_J": 0.5758946171509018,
+   "incumbent_n_est": 32635,
+   "insample_delta": {
+    "groove": 0.003072716656190556,
+    "slakh": 0.012330153771478695
+   },
+   "interior": true,
+   "mode": "drums",
+   "n_est_ratio": {
+    "groove": 1.009062661833247,
+    "guitarset": 1.002039032915817,
+    "slakh": 1.0085203464009684
+   },
+   "oof_ci": [
+    0.0010198642763288091,
+    0.010458540956163286
+   ],
+   "oof_delta": 0.005148210235757814,
+   "p_one_sided": 0.07446276861569215,
+   "points": 125,
+   "response": 0.6766666666666666,
+   "scored_domains": [
+    "groove",
+    "slakh"
+   ],
+   "top": [
+    {
+     "J": 0.5835960523647366,
+     "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+     "n_est": 32895,
+     "sets": {
+      "BAND_HAT_LOW": 7000.0,
+      "BAND_KICK_HIGH": 112.0,
+      "BAND_SNARE_HIGH": 5600.0
+     }
+    },
+    {
+     "J": 0.5833632283948771,
+     "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+     "n_est": 32961,
+     "sets": {
+      "BAND_HAT_LOW": 7000.0,
+      "BAND_KICK_HIGH": 80.0,
+      "BAND_SNARE_HIGH": 5600.0
+     }
+    },
+    {
+     "J": 0.5832128477707509,
+     "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=7000",
+     "n_est": 33025,
+     "sets": {
+      "BAND_HAT_LOW": 7000.0,
+      "BAND_KICK_HIGH": 112.0,
+      "BAND_SNARE_HIGH": 4000.0
+     }
+    },
+    {
+     "J": 0.5831266838790985,
+     "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=7000",
+     "n_est": 33075,
+     "sets": {
+      "BAND_HAT_LOW": 7000.0,
+      "BAND_KICK_HIGH": 80.0,
+      "BAND_SNARE_HIGH": 4000.0
+     }
+    },
+    {
+     "J": 0.5827793933896843,
+     "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=10000",
+     "n_est": 32807,
+     "sets": {
+      "BAND_HAT_LOW": 10000.0,
+      "BAND_KICK_HIGH": 112.0,
+      "BAND_SNARE_HIGH": 5600.0
+     }
+    },
+    {
+     "J": 0.5825743712777691,
+     "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=10000",
+     "n_est": 32885,
+     "sets": {
+      "BAND_HAT_LOW": 10000.0,
+      "BAND_KICK_HIGH": 80.0,
+      "BAND_SNARE_HIGH": 5600.0
+     }
+    },
+    {
+     "J": 0.5822979624868639,
+     "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=10000",
+     "n_est": 32923,
+     "sets": {
+      "BAND_HAT_LOW": 10000.0,
+      "BAND_KICK_HIGH": 112.0,
+      "BAND_SNARE_HIGH": 4000.0
+     }
+    },
+    {
+     "J": 0.5822086837019592,
+     "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=10000",
+     "n_est": 32985,
+     "sets": {
+      "BAND_HAT_LOW": 10000.0,
+      "BAND_KICK_HIGH": 80.0,
+      "BAND_SNARE_HIGH": 4000.0
+     }
+    }
+   ]
+  },
+  "d2": {
+   "agree": 3,
+   "chosen": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+   "chosen_J": 0.5923700441181756,
+   "chosen_sets": {
+    "FLUX_AVERAGE_SECONDS": 6.0,
+    "LIVE_HIT_MIN": 0.25,
+    "MIN_PEAK": 4.2
+   },
+   "domains": {
+    "groove": {
+     "delta": 0.018823370836720595,
+     "lower": 0.010277122781885964,
+     "n": 120,
+     "upper": 0.031353355523897015
+    },
+    "slakh": {
+     "delta": 0.011051088307287528,
+     "lower": 0.002863042049100395,
+     "n": 120,
+     "upper": 0.018968963274859012
+    }
+   },
+   "edges": {
+    "FLUX_AVERAGE_SECONDS": [
+     0.75,
+     12.0
+    ],
+    "LIVE_HIT_MIN": [
+     0.25,
+     0.9
+    ],
+    "MIN_PEAK": [
+     1.5,
+     6.0
+    ]
+   },
+   "field_response": {
+    "FLUX_AVERAGE_SECONDS": 0.6933333333333334,
+    "LIVE_HIT_MIN": 0.9833333333333333,
+    "MIN_PEAK": 0.66
+   },
+   "fields": [
+    "FLUX_AVERAGE_SECONDS",
+    "MIN_PEAK",
+    "LIVE_HIT_MIN"
+   ],
+   "fold_choice": {
+    "0": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=3,LIVE_HIT_MIN=0.35",
+    "1": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+    "2": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+    "3": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+    "4": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25"
+   },
+   "folds": 5,
+   "group": "d2",
+   "incumbent_J": 0.5758946171509018,
+   "incumbent_n_est": 32635,
+   "insample_delta": {
+    "groove": 0.021659428110611664,
+    "slakh": 0.01129142582393573
+   },
+   "interior": false,
+   "mode": "drums",
+   "n_est_ratio": {
+    "groove": 1.0911444847229415,
+    "guitarset": 1.1535100495193709,
+    "slakh": 1.1739919918055686
+   },
+   "oof_ci": [
+    0.009035603733216976,
+    0.022507147699575247
+   ],
+   "oof_delta": 0.014937229572004062,
+   "p_one_sided": 0.0004997501249375312,
+   "points": 125,
+   "response": 0.83,
+   "scored_domains": [
+    "groove",
+    "slakh"
+   ],
+   "top": [
+    {
+     "J": 0.5923700441181756,
+     "label": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+     "n_est": 37603,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 6.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 4.2
+     }
+    },
+    {
+     "J": 0.5923215354760054,
+     "label": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+     "n_est": 37682,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 12.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 4.2
+     }
+    },
+    {
+     "J": 0.5921379614744822,
+     "label": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=3,LIVE_HIT_MIN=0.25",
+     "n_est": 37662,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 6.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 3.0
+     }
+    },
+    {
+     "J": 0.5920586353592386,
+     "label": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=3,LIVE_HIT_MIN=0.25",
+     "n_est": 37743,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 12.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 3.0
+     }
+    },
+    {
+     "J": 0.5920086551997117,
+     "label": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=6,LIVE_HIT_MIN=0.25",
+     "n_est": 37589,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 12.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 6.0
+     }
+    },
+    {
+     "J": 0.5919663090465741,
+     "label": "FLUX_AVERAGE_SECONDS=3,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+     "n_est": 37669,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 3.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 4.2
+     }
+    },
+    {
+     "J": 0.5919092144020082,
+     "label": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=6,LIVE_HIT_MIN=0.25",
+     "n_est": 37503,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 6.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 6.0
+     }
+    },
+    {
+     "J": 0.5917392945009256,
+     "label": "FLUX_AVERAGE_SECONDS=3,MIN_PEAK=3,LIVE_HIT_MIN=0.25",
+     "n_est": 37713,
+     "sets": {
+      "FLUX_AVERAGE_SECONDS": 3.0,
+      "LIVE_HIT_MIN": 0.25,
+      "MIN_PEAK": 3.0
+     }
+    }
+   ]
+  },
+  "d3": {
+   "agree": 2,
+   "chosen": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
+   "chosen_J": 0.5838239746300528,
+   "chosen_sets": {
+    "ONSET_DECAY_SECONDS": 0.06,
+    "PEAK_DECAY_SECONDS": 1.25
+   },
+   "domains": {
+    "groove": {
+     "delta": 0.008028109738652851,
+     "lower": 0.001013016747330876,
+     "n": 120,
+     "upper": 0.017247278746627296
+    },
+    "slakh": {
+     "delta": 0.004539099562726864,
+     "lower": -0.0022959276179422322,
+     "n": 120,
+     "upper": 0.011033574817384723
+    }
+   },
+   "edges": {
+    "ONSET_DECAY_SECONDS": [
+     0.015,
+     0.24
+    ],
+    "PEAK_DECAY_SECONDS": [
+     1.25,
+     20.0
+    ]
+   },
+   "field_response": {
+    "ONSET_DECAY_SECONDS": 0.8033333333333333,
+    "PEAK_DECAY_SECONDS": 0.7966666666666666
+   },
+   "fields": [
+    "ONSET_DECAY_SECONDS",
+    "PEAK_DECAY_SECONDS"
+   ],
+   "fold_choice": {
+    "0": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=2.5",
+    "1": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
+    "2": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
+    "3": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=2.5",
+    "4": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=2.5"
+   },
+   "folds": 5,
+   "group": "d3",
+   "incumbent_J": 0.5758946171509018,
+   "incumbent_n_est": 32635,
+   "insample_delta": {
+    "groove": 0.010656855894784215,
+    "slakh": 0.005201859063517448
+   },
+   "interior": false,
+   "mode": "drums",
+   "n_est_ratio": {
+    "groove": 1.0690056965302952,
+    "guitarset": 1.1433148849402854,
+    "slakh": 1.164540460005587
+   },
+   "oof_ci": [
+    0.001367874072145636,
+    0.011988889139901086
+   ],
+   "oof_delta": 0.006283604650689858,
+   "p_one_sided": 0.041979010494752625,
+   "points": 25,
+   "response": 0.7966666666666666,
+   "scored_domains": [
+    "groove",
+    "slakh"
+   ],
+   "top": [
+    {
+     "J": 0.5838239746300528,
+     "label": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
+     "n_est": 37194,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.06,
+      "PEAK_DECAY_SECONDS": 1.25
+     }
+    },
+    {
+     "J": 0.5836919840553045,
+     "label": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=2.5",
+     "n_est": 34901,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.06,
+      "PEAK_DECAY_SECONDS": 2.5
+     }
+    },
+    {
+     "J": 0.5824773342557682,
+     "label": "ONSET_DECAY_SECONDS=0.12,PEAK_DECAY_SECONDS=2.5",
+     "n_est": 34944,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.12,
+      "PEAK_DECAY_SECONDS": 2.5
+     }
+    },
+    {
+     "J": 0.5821355445647469,
+     "label": "ONSET_DECAY_SECONDS=0.12,PEAK_DECAY_SECONDS=1.25",
+     "n_est": 37029,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.12,
+      "PEAK_DECAY_SECONDS": 1.25
+     }
+    },
+    {
+     "J": 0.5805031018396845,
+     "label": "ONSET_DECAY_SECONDS=0.03,PEAK_DECAY_SECONDS=1.25",
+     "n_est": 36919,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.03,
+      "PEAK_DECAY_SECONDS": 1.25
+     }
+    },
+    {
+     "J": 0.5777601972640516,
+     "label": "ONSET_DECAY_SECONDS=0.03,PEAK_DECAY_SECONDS=2.5",
+     "n_est": 34461,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.03,
+      "PEAK_DECAY_SECONDS": 2.5
+     }
+    },
+    {
+     "J": 0.5765884619920347,
+     "label": "ONSET_DECAY_SECONDS=0.015,PEAK_DECAY_SECONDS=1.25",
+     "n_est": 36386,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.015,
+      "PEAK_DECAY_SECONDS": 1.25
+     }
+    },
+    {
+     "J": 0.5760916363825725,
+     "label": "ONSET_DECAY_SECONDS=0.12,PEAK_DECAY_SECONDS=5",
+     "n_est": 32842,
+     "sets": {
+      "ONSET_DECAY_SECONDS": 0.12,
+      "PEAK_DECAY_SECONDS": 5.0
+     }
+    }
+   ]
+  }
+ },
+ "holm": [
+  {
+   "accepted": false,
+   "chosen": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
+   "group": "d1",
+   "holm_pass": false,
+   "holm_threshold": 0.025,
+   "oof_delta": 0.005148210235757814,
+   "p": 0.07446276861569215,
+   "why": [
+    "only 2 of 5 folds choose it",
+    "Holm: p 0.0745 over 0.0250"
+   ]
+  },
+  {
+   "accepted": false,
+   "chosen": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
+   "group": "d2",
+   "holm_pass": true,
+   "holm_threshold": 0.008333333333333333,
+   "oof_delta": 0.014937229572004062,
+   "p": 0.0004997501249375312,
+   "why": [
+    "the optimum is at an edge of the grid",
+    "only 3 of 5 folds choose it",
+    "false alarms on the real recordings x1.15, over x1.10"
+   ]
+  },
+  {
+   "accepted": false,
+   "chosen": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
+   "group": "d3",
+   "holm_pass": false,
+   "holm_threshold": 0.0125,
+   "oof_delta": 0.006283604650689858,
+   "p": 0.041979010494752625,
+   "why": [
+    "the optimum is at an edge of the grid",
+    "only 2 of 5 folds choose it",
+    "Holm: p 0.0420 over 0.0125",
+    "false alarms on the real recordings x1.14, over x1.10"
+   ]
+  }
+ ],
+ "tracks_sha256": "6bb593744b05bc69b2e466b629276bbb467a1d08ee7685a8568c17520902432c"
+}

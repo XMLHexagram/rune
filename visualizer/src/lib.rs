@@ -2,6 +2,7 @@
 //! [`FrameSnapshot`] frames and [`CoverPayload`] updates for Flutter's `FragmentProgram` shader
 //! graph renderer.
 
+mod auto;
 pub mod bind;
 mod builtin;
 pub mod character;
@@ -13,9 +14,23 @@ mod lab;
 mod moments;
 mod plan;
 mod presets;
+#[cfg(test)]
+mod probe;
 mod rhythm;
 mod scene;
+
+/// What the Wave C tests (`tests/wave_c_c1b.rs`) drive: the signals of a frame. Not part of the API.
+#[doc(hidden)]
+pub mod wave_c_probe {
+    pub use crate::chart::{Playback, SongClock};
+    pub use crate::rhythm::Rhythm;
+    pub use crate::scene::inputs::MusicValues;
+    pub use crate::scene::signals::{FLASH_COUNT, FLASH_WINDOW, MAX_WALL_DT, SignalInput, Signals};
+}
+pub mod sweep;
 mod switching;
+#[cfg(test)]
+mod test_songs;
 mod transition;
 
 use std::collections::VecDeque;
@@ -42,10 +57,14 @@ pub use character::{
 /// The runtime's decisions as the visualizer is built with them (`runtime.toml`), the text a lab
 /// edits and sends with [`LabCommand::RuntimeBindings`].
 pub const RUNTIME_TOML: &str = bind::RUNTIME_TOML;
+use auto::{AutoAction, AutoInput, AutoScene, AutoSection, AutoState, AutoWorld, PrebuildToken};
 pub use builtin::{Credit, credits as builtin_credits};
-pub use chart::{Chart, ChartItem, ChartSource, ChartState, Whole, WholeAudio};
+pub use chart::{
+    Chart, ChartEvent, ChartEventKind, ChartItem, ChartSource, ChartState, Whole, WholeAudio,
+};
 use chart::{ChartFollower, Playback};
 pub use chart_analyzer::MediaSource;
+pub use chart_analyzer::SemanticPrior;
 pub use engine::{DEFAULT_PRESET_NAME, FrameSnapshot, Transport, probe_gpu};
 use engine::{Engine, SceneBuild};
 pub use inspect::{
@@ -57,13 +76,14 @@ pub use inspect::{
 pub use lab::RATE as LAB_RATE;
 pub use lab::{ColumnGroup, ColumnKind, ColumnPlan, LabColumn, LabColumns, LabSample, PlanSeries};
 pub use moments::{Chances, EffectLevel, Strength};
-pub use plan::{PlanCut, PlanLook, PlanMoment, PlanSection, SongPlan};
+pub use plan::{PlanCut, PlanLook, PlanMoment, PlanSection, SongPlan, plan_builtin};
 pub use presets::{Location, PresetInfo, PresetLoadError, VisualizerInputs};
 use presets::{Preset, PresetList};
 pub use rhythm::{BeatTracker, Rhythm};
 pub use scene::SceneInputs;
 pub use scene::builtin_states::meadow;
-pub use scene::{DeviceTier, ShotSize, Tier};
+pub use scene::{CUE_GAP, DYNAMICS_UNKNOWN, DeviceTier, LRA_HALF, ShotSize, Tier};
+pub use scene::{LiveFrame, LiveReplay};
 pub use transition::{CutInStyle, TransitionUniforms};
 use transition::{Durations, Transition};
 
@@ -73,12 +93,29 @@ pub const RANDOM_COVERS: usize = 63;
 
 /// Analyse a track once and encode the chart for a renderer feed.
 pub fn analyze_chart_file(fsio: &FsIo, path: &Path) -> anyhow::Result<Vec<u8>> {
+    analyze_chart_file_with_prior(fsio, path, None)
+}
+
+/// [`analyze_chart_file`] with a semantic prior (see [`chart_analyzer::SemanticPrior`]); `None`
+/// is the signal alone.
+pub fn analyze_chart_file_with_prior(
+    fsio: &FsIo,
+    path: &Path,
+    prior: Option<&SemanticPrior>,
+) -> anyhow::Result<Vec<u8>> {
     let cancelled = AtomicBool::new(false);
-    Chart::from_analysis(chart_analyzer::analyze_file(fsio, path, &cancelled)?).encode()
+    Chart::from_bundle(&chart_analyzer::analyze_file_bundle_with_prior(
+        fsio,
+        path,
+        &cancelled,
+        prior,
+        &chart_analyzer::Params::default(),
+    )?)
+    .encode()
 }
 
 /// [`analyze_chart_file`] of audio that is no file here, such as the whole of a streamed track
-/// (see [`chart_analyzer::analyze_source`]); `name` names it. It stops, with an error, once
+/// (see [`chart_analyzer::analyze_source_bundle`]); `name` names it. It stops, with an error, once
 /// `cancel` is set.
 pub fn analyze_chart_source(
     reader: Box<dyn MediaSource>,
@@ -86,7 +123,7 @@ pub fn analyze_chart_source(
     name: &str,
     cancel: &AtomicBool,
 ) -> anyhow::Result<Vec<u8>> {
-    Chart::from_analysis(chart_analyzer::analyze_source(
+    Chart::from_bundle(&chart_analyzer::analyze_source_bundle(
         reader, extension, name, cancel,
     )?)
     .encode()
@@ -130,6 +167,9 @@ const PAUSED_POLL: Duration = Duration::from_millis(50);
 /// How far the paused song's place must move to count as sought.
 const SOUGHT: Duration = Duration::from_millis(10);
 
+/// See [`PcmInput::track_starts`].
+pub type TrackStarts = Box<dyn Fn(usize, &mut Vec<(usize, u64)>) + Send + Sync>;
+
 /// The audio the visualizer listens to.
 pub struct PcmInput {
     /// Interleaved samples, `-1..1`.
@@ -138,8 +178,15 @@ pub struct PcmInput {
     pub channels: Arc<AtomicU32>,
     /// Sample rate of the samples (0 while unknown).
     pub sample_rate: Arc<AtomicU32>,
+    /// Where each track starts in the ring, which only the producer knows: called with the number
+    /// of samples the consumer has just taken, it fills the list with `(index of the first
+    /// sample, track)` for each track that starts among them. So the tail of one track is never
+    /// taken for the head of the next. `Box::new(|_, starts| starts.clear())` for a ring with no
+    /// tracks in it.
+    pub track_starts: TrackStarts,
     /// Callback to get a new consumer when the old one is abandoned.
-    pub on_consumer_abandoned: Box<dyn Fn() -> Option<Consumer<f32>> + Send + Sync>,
+    /// The new consumer comes with the track starts of its own ring.
+    pub on_consumer_abandoned: Box<dyn Fn() -> Option<(Consumer<f32>, TrackStarts)> + Send + Sync>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -157,6 +204,21 @@ pub struct Status {
     pub adapter: String,
     pub transport: Option<Transport>,
     pub last_error: Option<String>,
+    /// Auto Mode, which changes the scene by itself while the user has it on.
+    pub auto: AutoStatus,
+}
+
+/// What the app shows of Auto Mode (see [`Visualizer::set_auto`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutoStatus {
+    /// Whether the user has Auto Mode on.
+    pub enabled: bool,
+    /// Whether a hand on the scene (loading one, next, previous, random) took it off for the song
+    /// that plays; the next song starts it again.
+    pub held: bool,
+    /// The scene it switches to next (its name, as [`Status::preset_name`]) and the song time
+    /// of the switch in seconds, for the app to prepare the scene ahead of time.
+    pub next: Option<(String, f32)>,
 }
 
 enum Command {
@@ -167,9 +229,44 @@ enum Command {
     Stop,
 }
 
+/// What `plan_eval --auto` reads: the song times at which Auto Mode would switch scenes (each by
+/// a dissolve) in a song of `chart`, from the scene `current`, on a device of `tier`, with the
+/// built-in scenes all on. Not part of the API.
+#[doc(hidden)]
+pub fn auto_switch_times(chart: &Chart, seed: u32, current: &str, tier: DeviceTier) -> Vec<f64> {
+    let runtime = RuntimeBindings::embedded();
+    let sections = auto::sections_of(chart, &runtime.director);
+    let mut library = Library::default();
+    library.folder.set_inputs(VisualizerInputs::Full);
+    let pool: Vec<AutoScene> = library
+        .auto_pool()
+        .into_iter()
+        .filter(|scene| scene.fit.min_device <= tier)
+        .collect();
+    let current = Location::Builtin(current.to_string());
+    let memo = std::collections::BTreeMap::new();
+    auto::plan(&auto::PlanInput {
+        sections: &sections,
+        pool: &pool,
+        gap: runtime.auto.gap(),
+        seed,
+        current: &current,
+        from: 0.0,
+        include_current: true,
+        earliest_at: 0.0,
+        last: f32::NEG_INFINITY,
+        memo: &memo,
+    })
+    .into_iter()
+    .map(|switch| f64::from(switch.at))
+    .collect()
+}
+
 /// The built-in scenes and those of the folders the user chose, if any.
 struct Library {
     folder: PresetList,
+    /// Counts the changes of how scenes are chosen, for Auto Mode to plan again by.
+    version: u64,
 }
 
 impl Default for Library {
@@ -183,6 +280,7 @@ impl Default for Library {
             .collect();
         Self {
             folder: PresetList::with_builtins(names),
+            version: 0,
         }
     }
 }
@@ -192,6 +290,22 @@ impl Library {
     /// choose from.
     fn next_after(&mut self, current: &Location) -> Option<Result<Preset>> {
         (self.folder.len() > 0).then(|| self.folder.next_other(current))
+    }
+
+    /// The scenes Auto Mode may switch to, with how they fit it, in the user's order: those that
+    /// are on, never the cover wall.
+    fn auto_pool(&self) -> Vec<AutoScene> {
+        self.folder
+            .auto_locations()
+            .into_iter()
+            .filter_map(|location| {
+                let Location::Builtin(name) = &location else {
+                    return None;
+                };
+                let fit = builtin::find(name)?.source.auto_fit().ok()?;
+                Some(AutoScene { location, fit })
+            })
+            .collect()
     }
 }
 
@@ -215,6 +329,8 @@ struct Shared {
     device_tier: AtomicU8,
     /// How often effects play: the user's setting (0 default, 1 more).
     effect_level: AtomicU8,
+    /// Whether the user has Auto Mode on (see [`Visualizer::set_auto`]). Off by default.
+    auto_enabled: AtomicBool,
     /// A scene lab's chance for every moment, in percent, or [`NO_LAB_CHANCE`] for the setting's.
     lab_chance: AtomicU8,
     /// Whether the worker fills [`Shared::inspect`] (see [`Visualizer::set_inspecting`]).
@@ -489,6 +605,7 @@ impl Visualizer {
                 quality_bits: AtomicU32::new(1.0_f32.to_bits()),
                 device_tier: AtomicU8::new(DeviceTier::default().index() as u8),
                 effect_level: AtomicU8::new(0),
+                auto_enabled: AtomicBool::new(false),
                 lab_chance: AtomicU8::new(NO_LAB_CHANCE),
                 playback: Mutex::new(Playback::default()),
                 kept_chart: chart::KeptChart::default(),
@@ -622,6 +739,17 @@ impl Visualizer {
         }
     }
 
+    /// Turn Auto Mode on or off. On, the visualizer changes the scene by itself at the start of a
+    /// section of a song that has a chart, by a dissolve; any scene the user picks by hand takes
+    /// it off for the song. Off by default. Works before [`Self::start`] too: the worker starts
+    /// with the setting.
+    pub fn set_auto(&self, on: bool) {
+        self.shared.auto_enabled.store(on, Ordering::Relaxed);
+        self.shared.status().auto.enabled = on;
+        // A worker that is not running has nothing to wake, and no error to report.
+        let _ = self.send(Command::Wake);
+    }
+
     /// Whether the scene on screen reads the atlas of album covers (`covers = true`). Only then
     /// is it worth finding covers for [`Self::set_covers`].
     pub fn wants_covers(&self) -> bool {
@@ -730,6 +858,22 @@ impl Visualizer {
         playing: bool,
         fsio: Option<Arc<FsIo>>,
     ) {
+        self.set_playback_with_prior(path, position, playing, fsio, None, String::new());
+    }
+
+    /// [`Self::set_playback`] with the semantic prior the file's chart is made with, and the key
+    /// that names it (see [`ChartSource::LocalFile`]): a chart kept under another key is not the
+    /// one of this playback, so a track whose semantic record changed is analysed again. An empty
+    /// key and no prior are the signal alone.
+    pub fn set_playback_with_prior(
+        &self,
+        path: Option<&Path>,
+        position: Duration,
+        playing: bool,
+        fsio: Option<Arc<FsIo>>,
+        prior: Option<SemanticPrior>,
+        prior_key: String,
+    ) {
         // The ownership check and the write share one lock acquisition, so a feed report
         // cannot install a remote source between them.
         let playback = lock(&self.shared.playback);
@@ -740,6 +884,8 @@ impl Visualizer {
             Some(path) => ChartSource::LocalFile {
                 path: path.to_path_buf(),
                 fsio,
+                prior,
+                prior_key,
             },
             None => ChartSource::None,
         };
@@ -1051,6 +1197,7 @@ impl Visualizer {
         let mut library = lock(&self.library);
         library.folder.set_order(order);
         library.folder.set_disabled(disabled);
+        library.version += 1;
     }
 
     /// The scene on screen when the app last ran, which a visualizer that starts resumes.
@@ -1270,11 +1417,28 @@ fn run(
     // so a paused worker redraws when the window or tier changes under it.
     let mut drawn_viewport: Option<(u32, u32, u32, u8)> = None;
     let mut tracker = BeatTracker::new(sample_rate);
+    // The track the tracker has heard (`PcmMarks`): the first sample of a new one starts it over.
+    let mut tracker_source = 0u64;
+    let mut source_starts: Vec<(usize, u64)> = Vec::new();
     // When the render thread last read the time of day, and what it read (see LOCAL_TIME_EVERY).
     let mut local_time: Option<(Instant, Option<f32>)> = None;
     let mut feed_spectrum_active = false;
     let mut charts = ChartFollower::new(Arc::clone(&shared.kept_chart));
     let mut planner = Planner::default();
+    // Auto Mode starts with what the user set (`start` reset the status before the thread ran).
+    let mut auto = AutoState::new(engine.runtime().auto);
+    auto.start_on(shared.auto_enabled.load(Ordering::Relaxed));
+    shared.status().auto.enabled = shared.auto_enabled.load(Ordering::Relaxed);
+    let mut auto_pool = {
+        let library = lock(library);
+        (library.version, library.auto_pool())
+    };
+    let mut auto_sections: Option<(u64, u64, Arc<Vec<AutoSection>>)> = None;
+    // The scenes Auto Mode builds ahead in threads of their own come back through this.
+    let (built_sender, built_receiver) = mpsc::channel::<(PrebuildToken, Result<scene::Scene>)>();
+    let mut built: Option<(PrebuildToken, scene::Scene)> = None;
+    // A seek since Auto Mode last looked: the paused loop ticks the clock without looking.
+    let mut sought = false;
     let mut covers_seen: Option<u64> = None;
     let mut playing_cover_seen: Option<u64> = None;
     let mut cover_bytes_version: u64 = 0;
@@ -1308,7 +1472,14 @@ fn run(
         loop {
             match commands.try_recv() {
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
-                Ok(command) => apply(shared, library, &mut engine, &mut hidden, command),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
                 Err(TryRecvError::Empty) => break,
             }
         }
@@ -1332,8 +1503,9 @@ fn run(
         };
 
         if input.consumer.is_abandoned() {
-            if let Some(new_consumer) = (input.on_consumer_abandoned)() {
+            if let Some((new_consumer, new_starts)) = (input.on_consumer_abandoned)() {
                 input.consumer = new_consumer;
+                input.track_starts = new_starts;
                 channels = match input.channels.load(Ordering::Relaxed) {
                     0 => 2,
                     n => n as usize,
@@ -1345,6 +1517,7 @@ fn run(
         } else {
             drain(&mut input.consumer, &mut pcm);
         }
+        (input.track_starts)(pcm.len(), &mut source_starts);
 
         let sample_rate = input.sample_rate.load(Ordering::Relaxed);
         match sample_rate {
@@ -1355,7 +1528,13 @@ fn run(
             }
             _ => {}
         }
-        tracker.push(&pcm, channels);
+        push_by_track(
+            &mut tracker,
+            &mut tracker_source,
+            &pcm,
+            channels,
+            &source_starts,
+        );
         keep_recent(&mut pcm, channels, sample_rate);
         match lock(&shared.feed_spectrum).clone() {
             Some(spectrum) => {
@@ -1437,6 +1616,7 @@ fn run(
         }
 
         let chart = charts.tick(&lock(&shared.playback), Instant::now());
+        sought |= charts.sought();
         let paused =
             !shared.playing.load(Ordering::Relaxed) || !shared.visible.load(Ordering::Relaxed);
         let viewport = (
@@ -1450,7 +1630,14 @@ fn run(
             match commands.recv_timeout(PAUSED_POLL) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Ok(command) => {
-                    apply(shared, library, &mut engine, &mut hidden, command);
+                    apply(
+                        shared,
+                        library,
+                        &mut engine,
+                        &mut hidden,
+                        &mut auto,
+                        command,
+                    );
                     still_drawn = false;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1475,20 +1662,6 @@ fn run(
         }
 
         let time = (started.elapsed() - frozen).as_secs_f64();
-        if hidden {
-            let since = Instant::now();
-            match commands.recv_timeout(PAUSED_POLL) {
-                Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(command) => apply(shared, library, &mut engine, &mut hidden, command),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            frozen += since.elapsed();
-            deadline = Instant::now();
-            window_start = deadline;
-            window_frames = 0;
-            continue;
-        }
-
         let chart = bind::forced_chart(engine.lab().level, chart);
         let rhythm = chart::trusted_rhythm(tracker.rhythm(), chart.as_ref());
         engine.set_rhythm(&rhythm);
@@ -1510,9 +1683,147 @@ fn run(
             local_time = Some((now, reader.and_then(|read| read())));
         }
         engine.set_local_time(local_time.and_then(|(_, hours)| hours));
-        engine.set_viewport(viewport.0, viewport.1, f32::from_bits(viewport.2), tier);
+        if !hidden {
+            engine.set_viewport(viewport.0, viewport.1, f32::from_bits(viewport.2), tier);
+        }
         engine.set_effect_chances(shared.effect_chances());
         engine.record_events(shared.inspecting.load(Ordering::Relaxed));
+
+        // Auto Mode: after the chart follower ticked, before the engine steps.
+        let auto_on = shared.auto_enabled.load(Ordering::Relaxed);
+        let followed = auto_on
+            .then(|| charts.chart())
+            .flatten()
+            .filter(|_| engine.lab().level.is_none());
+        let pool_version = if auto_on {
+            let library = lock(library);
+            if library.version != auto_pool.0 {
+                auto_pool = (library.version, library.auto_pool());
+            }
+            library.version
+        } else {
+            auto_pool.0
+        };
+        let sections = match &followed {
+            Some((arrival, song, _)) => {
+                let runtime = engine.lab_key().1;
+                match &auto_sections {
+                    Some((a, r, sections)) if (*a, *r) == (*arrival, runtime) => {
+                        Arc::clone(sections)
+                    }
+                    _ => {
+                        let sections =
+                            Arc::new(auto::sections_of(song, &engine.runtime().director));
+                        auto_sections = Some((*arrival, runtime, Arc::clone(&sections)));
+                        sections
+                    }
+                }
+            }
+            None => Arc::default(),
+        };
+        let auto_input = AutoInput {
+            enabled: auto_on,
+            visual_time: time,
+            song_time: charts.song_time(),
+            generation: lock(&shared.playback).generation,
+            sought: std::mem::take(&mut sought),
+            has_chart: followed.is_some(),
+            silent: chart.as_ref().is_some_and(|state| state.silent),
+            playing: shared.playing.load(Ordering::Relaxed),
+            hidden,
+            pool_version,
+            device_tier: tier,
+        };
+        let current = Location::parse(&shared.status().preset_path);
+        let world = AutoWorld {
+            sections: &sections,
+            pool: &auto_pool.1,
+            current: &current,
+            seed: song_seed.unwrap_or(0),
+        };
+        while let Ok((token, result)) = built_receiver.try_recv() {
+            match result {
+                Ok(scene) => built = Some((token, scene)),
+                Err(e) => debug!("Auto Mode could not build {:?} ahead: {e:#}", token.target),
+            }
+        }
+        let actions = auto.tick(&auto_input, &world);
+        if built
+            .as_ref()
+            .is_some_and(|(token, _)| !auto.token_holds(token, &auto_pool.1, tier))
+        {
+            built = None;
+        }
+        for action in actions {
+            match action {
+                AutoAction::Prebuild(token) => {
+                    prebuild(&engine, token, &built_sender);
+                }
+                AutoAction::Switch {
+                    to,
+                    transition,
+                    token,
+                } => {
+                    // The scene built ahead goes on screen only if its token still holds and it
+                    // is the one the switch names; else it is dropped and the scene built now.
+                    let ahead = built.take().filter(|(built_for, _)| {
+                        token.as_ref() == Some(built_for)
+                            && built_for.target == to
+                            && auto.token_holds(built_for, &auto_pool.1, tier)
+                    });
+                    let (transition, durations) = switching::requested(transition, engine.music());
+                    install_built_scene(
+                        shared,
+                        &mut engine,
+                        &mut hidden,
+                        to,
+                        Switch(transition, durations),
+                        ahead.map(|(_, scene)| scene),
+                    );
+                }
+            }
+        }
+        let shown = auto.status();
+        let auto_status = AutoStatus {
+            enabled: auto_on,
+            held: shown.held,
+            next: shown.next.map(|(location, at)| {
+                let name = match location {
+                    Location::Builtin(name) => name,
+                    Location::CoverWall => Preset::cover_wall().name,
+                };
+                (name, at)
+            }),
+        };
+        {
+            let mut status = shared.status();
+            if status.auto != auto_status {
+                status.auto = auto_status;
+            }
+        }
+
+        // While the window is hidden the engine stands, but Auto Mode still ticks (it cannot
+        // switch, so a due switch is dropped and planned again, never fired in a section).
+        if hidden {
+            let since = Instant::now();
+            match commands.recv_timeout(PAUSED_POLL) {
+                Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            frozen += since.elapsed();
+            deadline = Instant::now();
+            window_start = deadline;
+            window_frames = 0;
+            continue;
+        }
 
         let snapshot = engine.step(time)?;
         drawn_viewport = Some(viewport);
@@ -1554,7 +1865,14 @@ fn run(
         if deadline > now {
             match commands.recv_timeout(deadline - now) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(command) => apply(shared, library, &mut engine, &mut hidden, command),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
                 Err(RecvTimeoutError::Timeout) => {}
             }
         } else if now - deadline >= interval {
@@ -1590,6 +1908,18 @@ fn install_scene(
     location: Location,
     switch: Switch,
 ) {
+    install_built_scene(shared, engine, hidden, location, switch, None);
+}
+
+/// [`install_scene`] with the scene already built (by Auto Mode, ahead of time), if it was.
+fn install_built_scene(
+    shared: &Shared,
+    engine: &mut Engine,
+    hidden: &mut bool,
+    location: Location,
+    switch: Switch,
+    built: Option<scene::Scene>,
+) {
     let paused = !shared.playing.load(Ordering::Relaxed) || !shared.visible.load(Ordering::Relaxed);
     match location.clone() {
         Location::CoverWall => {
@@ -1606,9 +1936,11 @@ fn install_scene(
             }
         }
         Location::Builtin(name) => {
-            let result = engine
-                .scene_build_builtin(&name)
-                .and_then(SceneBuild::run)
+            let result = built
+                .map_or_else(
+                    || engine.scene_build_builtin(&name).and_then(SceneBuild::run),
+                    Ok,
+                )
                 .and_then(|scene| {
                     let Switch(transition, durations) =
                         if *hidden || paused { AT_ONCE } else { switch };
@@ -1660,14 +1992,18 @@ fn apply(
     library: &Mutex<Library>,
     engine: &mut Engine,
     hidden: &mut bool,
+    auto: &mut AutoState,
     command: Command,
 ) {
     match command {
         Command::LoadScene(location) => {
+            // A hand on the scene (also next, previous and random, which load by name): Auto
+            // Mode leaves the song alone.
+            auto.hold();
             install_scene(shared, engine, hidden, location, MANUAL_SWITCH);
         }
         Command::Lab(command) => {
-            lab(shared, library, engine, hidden, command);
+            lab(shared, library, engine, hidden, auto, command);
         }
         Command::Wake | Command::Stop => {}
     }
@@ -1682,6 +2018,7 @@ fn lab(
     library: &Mutex<Library>,
     engine: &mut Engine,
     hidden: &mut bool,
+    auto: &mut AutoState,
     command: LabCommand,
 ) {
     match command {
@@ -1715,6 +2052,7 @@ fn lab(
         LabCommand::ForceLevel(level) => engine.set_lab_level(level),
         LabCommand::RuntimeBindings(text) => match bind::RuntimeBindings::parse(&text) {
             Ok(runtime) => {
+                auto.set_binds(runtime.auto);
                 engine.set_runtime(Arc::new(runtime));
                 shared.status().last_error = None;
             }
@@ -1725,6 +2063,7 @@ fn lab(
             Err(e) => shared.set_error("lab", format!("{e:#}")),
         },
         LabCommand::NextScene(transition) => {
+            auto.hold();
             let current = Location::parse(&shared.status().preset_path);
             let next = lock(library).next_after(&current);
             match next {
@@ -1746,6 +2085,35 @@ fn lab(
                 None => info!("There is no scene to switch to"),
             }
         }
+    }
+}
+
+/// Build the scene `token` names in a thread of its own, and send it back with the token. A
+/// thread that cannot start is no loss: the scene is built when the switch is due.
+fn prebuild(
+    engine: &Engine,
+    token: PrebuildToken,
+    sender: &Sender<(PrebuildToken, Result<scene::Scene>)>,
+) {
+    let Location::Builtin(name) = &token.target else {
+        return;
+    };
+    let build = match engine.scene_build_builtin(name) {
+        Ok(build) => build,
+        Err(e) => {
+            debug!("Auto Mode has no scene {name:?} to build ahead: {e:#}");
+            return;
+        }
+    };
+    let sender = sender.clone();
+    let spawned = thread::Builder::new()
+        .name("scene prebuild".into())
+        .spawn(move || {
+            let result = build.run();
+            let _ = sender.send((token, result));
+        });
+    if let Err(e) = spawned {
+        warn!("Failed to start the scene build ahead: {e}");
     }
 }
 
@@ -1897,6 +2265,32 @@ fn drain(consumer: &mut Consumer<f32>, pcm: &mut Vec<f32>) {
     }
 }
 
+/// Feed `pcm` to the tracker, track by track. `starts` says where each track begins in `pcm`
+/// (`PcmMarks::consume`): the samples before the first start go to the track the tracker has
+/// heard (`heard`), and the tracker starts over just before the first sample of a track it has
+/// not heard, so the tail of the old track never reaches the new one and the head of the new
+/// one is heard whole.
+fn push_by_track(
+    tracker: &mut BeatTracker,
+    heard: &mut u64,
+    pcm: &[f32],
+    channels: usize,
+    starts: &[(usize, u64)],
+) {
+    let mut at = 0;
+    for &(start, source) in starts {
+        // A start in the middle of a frame is not one; marks come at frame edges.
+        let start = start.min(pcm.len()).max(at);
+        tracker.push(&pcm[at..start], channels);
+        at = start;
+        if source != *heard {
+            *heard = source;
+            tracker.restart();
+        }
+    }
+    tracker.push(&pcm[at..], channels);
+}
+
 /// Keep at most the last quarter second of `pcm`.
 fn keep_recent(pcm: &mut Vec<f32>, channels: usize, sample_rate: u32) {
     let keep = (sample_rate as usize / 4) * channels;
@@ -1921,6 +2315,96 @@ mod tests {
     use std::env;
     #[cfg(target_os = "linux")]
     use std::process as std_process;
+
+    /// A18: the user changes the scenes in the middle of a song. The scene on screen stays, even
+    /// if it was turned off, and the switches still to come only land on section starts after
+    /// that, never on a scene that is off.
+    #[test]
+    fn changing_the_scenes_during_a_song_only_changes_switches_to_come() {
+        let visualizer = Visualizer::new();
+        let pool_of = |visualizer: &Visualizer| {
+            let mut library = lock(&visualizer.library);
+            library.folder.set_inputs(VisualizerInputs::Full);
+            (library.version, library.auto_pool())
+        };
+        let (version, pool) = pool_of(&visualizer);
+        assert!(pool.len() > 2, "the built-in scenes are the pool");
+        assert!(pool.iter().all(|s| s.location != Location::CoverWall));
+        let sections: Vec<AutoSection> = (0..6)
+            .map(|i| AutoSection {
+                start: i as f32 * 30.0,
+                end: (i + 1) as f32 * 30.0,
+                label: if i % 2 == 0 { "A" } else { "B" }.into(),
+                tier: if i % 2 == 0 { 0 } else { 2 },
+                drums: true,
+                lift: i % 2 == 1,
+            })
+            .collect();
+        let mut auto = AutoState::new(bind::RuntimeBindings::embedded().auto);
+        let mut current = pool[0].location.clone();
+        let (mut version_now, mut pool_now) = (version, pool);
+        let (mut visual, mut song) = (0.0_f64, 0.0_f64);
+        let mut switches: Vec<(f64, Location)> = Vec::new();
+        let mut changed_at = None;
+        let mut removed = None;
+        while song < 175.0 {
+            visual += 1.0 / 30.0;
+            song += 1.0 / 30.0;
+            if changed_at.is_none() && song >= 40.0 {
+                // The scene on screen goes off, the order changes.
+                let mut order: Vec<Location> =
+                    pool_now.iter().map(|s| s.location.clone()).collect();
+                order.reverse();
+                visualizer.set_scene_choice(order, vec![current.clone()]);
+                let (v, p) = pool_of(&visualizer);
+                assert_eq!(v, version_now + 1, "a change of the scenes counts");
+                (version_now, pool_now) = (v, p);
+                assert!(pool_now.iter().all(|s| s.location != current));
+                changed_at = Some(song);
+                removed = Some(current.clone());
+            }
+            let input = AutoInput {
+                enabled: true,
+                visual_time: visual,
+                song_time: song,
+                generation: 1,
+                sought: false,
+                has_chart: true,
+                silent: false,
+                playing: true,
+                hidden: false,
+                pool_version: version_now,
+                device_tier: DeviceTier::T3,
+            };
+            let world = AutoWorld {
+                sections: &sections,
+                pool: &pool_now,
+                current: &current,
+                seed: 7,
+            };
+            let before = current.clone();
+            for action in auto.tick(&input, &world) {
+                if let AutoAction::Switch { to, .. } = action {
+                    current = to.clone();
+                    switches.push((song, to));
+                }
+            }
+            if changed_at == Some(song) {
+                assert_eq!(current, before, "no switch in the frame of the change");
+            }
+        }
+        let (changed_at, removed) = (changed_at.unwrap(), removed.unwrap());
+        let later: Vec<_> = switches.iter().filter(|(at, _)| *at > changed_at).collect();
+        assert!(
+            !later.is_empty(),
+            "the song goes on switching: {switches:?}"
+        );
+        for (at, to) in later {
+            let start = (at / 30.0).round() * 30.0;
+            assert!((at - start).abs() < 0.1 && start > changed_at, "{at}");
+            assert_ne!(*to, removed, "a scene that is off is not picked");
+        }
+    }
 
     fn feed_item(track: &str) -> ChartItem {
         ChartItem::LibraryTrack {
@@ -2012,6 +2496,8 @@ mod tests {
         let source = ChartSource::LocalFile {
             path: path.to_path_buf(),
             fsio: Some(Arc::clone(&fsio)),
+            prior: None,
+            prior_key: String::new(),
         };
         let chart = Arc::new(Chart::decode(&feed_chart_bytes()).unwrap());
         *lock(&visualizer.shared.kept_chart) = Some((source.clone(), chart));
@@ -2021,6 +2507,8 @@ mod tests {
         let other_filesystem = ChartSource::LocalFile {
             path: path.to_path_buf(),
             fsio: Some(Arc::new(FsIo::new())),
+            prior: None,
+            prior_key: String::new(),
         };
         assert!(
             visualizer
@@ -2032,8 +2520,32 @@ mod tests {
         let other_path = ChartSource::LocalFile {
             path: Path::new("/music/other.flac").to_path_buf(),
             fsio: Some(Arc::clone(&fsio)),
+            prior: None,
+            prior_key: String::new(),
         };
         assert!(visualizer.cached_chart(&other_path).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_retained_chart_is_returned_only_for_the_same_prior_key() {
+        let visualizer = Visualizer::new();
+        let fsio = Arc::new(FsIo::new());
+        let local = |key: &str| ChartSource::LocalFile {
+            path: Path::new("/music/song.flac").to_path_buf(),
+            fsio: Some(Arc::clone(&fsio)),
+            prior: (!key.is_empty()).then(SemanticPrior::default),
+            prior_key: key.to_string(),
+        };
+        let chart = Arc::new(Chart::decode(&feed_chart_bytes()).unwrap());
+        *lock(&visualizer.shared.kept_chart) = Some((local(""), chart));
+        assert!(visualizer.cached_chart(&local("")).unwrap().is_some());
+        assert!(
+            visualizer
+                .cached_chart(&local("full_285d:abc"))
+                .unwrap()
+                .is_none(),
+            "a cold, signal-only chart is stale once the track has a prior"
+        );
     }
 
     #[test]
@@ -2606,5 +3118,234 @@ mod tests {
 
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// A change of track in the PCM ring: the tail of the old one and the head of the new one can
+/// be in it at once, and the tracker must hear the new track from its first sample as a tracker
+/// made for it would, bit for bit.
+#[cfg(test)]
+mod track_change {
+    use super::*;
+    use playback::pcm_tap::PcmTap;
+    use rodio::buffer::SamplesBuffer;
+    use std::num::NonZero;
+
+    const RATE: u32 = 44_100;
+    const CHANNELS: usize = 2;
+
+    /// Interleaved stereo with a click every half second over low noise, `frames` long.
+    fn music(frames: usize, seed: u32, level: f32) -> Vec<f32> {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(frames * CHANNELS);
+        for frame in 0..frames {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0;
+            let into_beat = frame % (RATE as usize / 2);
+            let click = if into_beat < 2_000 {
+                (1.0 - into_beat as f32 / 2_000.0) * (into_beat as f32 * 0.05).sin()
+            } else {
+                0.0
+            };
+            let sample = (noise * 0.05 + click) * level;
+            out.extend([sample, sample * 0.9]);
+        }
+        out
+    }
+
+    fn source(samples: &[f32]) -> SamplesBuffer {
+        SamplesBuffer::new(
+            NonZero::new(CHANNELS as u16).unwrap(),
+            NonZero::new(RATE).unwrap(),
+            samples.to_vec(),
+        )
+    }
+
+    fn snapshot(tracker: &BeatTracker) -> [u64; 4] {
+        let r = tracker.rhythm();
+        [r.kick, r.snare, r.hat, r.energy].map(f64::to_bits)
+    }
+
+    /// What the render loop does with the ring each frame (`run`), in the same order.
+    struct Listener {
+        tap: Arc<PcmTap>,
+        channels: usize,
+        consumer: Consumer<f32>,
+        starts: TrackStarts,
+        tracker: BeatTracker,
+        heard: u64,
+        pcm: Vec<f32>,
+        marks: Vec<(usize, u64)>,
+        /// Whether the marks are used (the old behaviour is a test of the test).
+        by_track: bool,
+    }
+
+    impl Listener {
+        fn new(tap: &Arc<PcmTap>, by_track: bool) -> Self {
+            let (consumer, marks) = tap.take_consumer_with_marks().unwrap();
+            Self {
+                tap: Arc::clone(tap),
+                channels: CHANNELS,
+                consumer,
+                starts: Box::new(move |count, starts| marks.consume(count, starts)),
+                tracker: BeatTracker::new(RATE),
+                heard: 0,
+                pcm: Vec::new(),
+                marks: Vec::new(),
+                by_track,
+            }
+        }
+
+        /// The first half of a frame of the loop: take what the ring holds (a new ring first,
+        /// when the old one was dropped).
+        fn take(&mut self) {
+            self.channels = match self.tap.channels().load(Ordering::Relaxed) {
+                0 => 2,
+                n => n as usize,
+            };
+            if self.consumer.is_abandoned() {
+                if let Some((consumer, marks)) = self.tap.take_consumer_with_marks() {
+                    self.consumer = consumer;
+                    self.starts = Box::new(move |count, starts| marks.consume(count, starts));
+                } else {
+                    self.pcm.clear();
+                    return;
+                }
+            }
+            drain(&mut self.consumer, &mut self.pcm);
+        }
+
+        /// The second half: where the tracks start, and the tracker.
+        fn finish(&mut self) {
+            (self.starts)(self.pcm.len(), &mut self.marks);
+            if !self.by_track {
+                self.marks.clear();
+            }
+            push_by_track(
+                &mut self.tracker,
+                &mut self.heard,
+                &self.pcm,
+                self.channels,
+                &self.marks,
+            );
+        }
+
+        fn frame(&mut self) {
+            self.take();
+            self.finish();
+        }
+    }
+
+    fn fresh(b: &[f32]) -> [u64; 4] {
+        let mut tracker = BeatTracker::new(RATE);
+        tracker.push(b, CHANNELS);
+        snapshot(&tracker)
+    }
+
+    /// The tail of A and the head of B are in the ring when the loop drains it once.
+    #[test]
+    fn the_tail_of_one_track_and_the_head_of_the_next_in_one_drain_are_told_apart() {
+        // A ends in the middle of a hop and of a batch of the tap; B is quieter.
+        let a = music(RATE as usize / 2 + 123, 1, 1.0);
+        let b = music(RATE as usize * 6 / 10 + 77, 2, 0.1);
+        let expect = fresh(&b);
+        let run = |by_track: bool| {
+            let tap = PcmTap::new();
+            tap.set_enabled(true);
+            let mut listener = Listener::new(&tap, by_track);
+            tap.wrap(source(&a)).for_each(drop);
+            tap.wrap(source(&b)).for_each(drop);
+            listener.frame();
+            assert_eq!(
+                listener.pcm.len(),
+                a.len() + b.len(),
+                "both are in the ring"
+            );
+            snapshot(&listener.tracker)
+        };
+        assert_eq!(run(true), expect, "B is heard from its first sample, alone");
+        assert_ne!(
+            run(false),
+            expect,
+            "without the marks A's tail is in B's tracker"
+        );
+    }
+
+    /// The change of track falls inside, or exactly at the edge of, a drain, wherever the loop
+    /// happens to look: the output after B is always that of a tracker made for B.
+    #[test]
+    fn a_change_of_track_during_the_drain_never_loses_the_head_or_keeps_the_tail() {
+        let a = music(RATE as usize / 2 + 123, 3, 1.0);
+        let b = music(RATE as usize * 7 / 10 + 31, 4, 0.1);
+        let expect = fresh(&b);
+        // Samples the audio thread plays between two looks of the loop (an even number, whole
+        // frames); the tap hands its batches over as they fill (1024 samples) or at the end.
+        for step in [2, 500, 1_024, 1_026, 4_000, 20_001 & !1, 100_000] {
+            let tap = PcmTap::new();
+            tap.set_enabled(true);
+            let mut listener = Listener::new(&tap, true);
+            for samples in [&a, &b] {
+                let mut played = tap.wrap(source(samples));
+                loop {
+                    let mut taken = 0;
+                    while taken < step && played.next().is_some() {
+                        taken += 1;
+                    }
+                    listener.frame();
+                    if taken < step {
+                        break;
+                    }
+                }
+            }
+            listener.frame();
+            assert_eq!(
+                snapshot(&listener.tracker),
+                expect,
+                "looks every {step} samples"
+            );
+            assert_eq!(listener.heard, 2, "the second track the tap saw");
+        }
+    }
+
+    fn mono(frames: usize, seed: u32, level: f32) -> Vec<f32> {
+        music(frames, seed, level)
+            .iter()
+            .step_by(CHANNELS)
+            .copied()
+            .collect()
+    }
+
+    /// The format changes (a new ring) between the loop taking samples from the old ring and
+    /// asking where the tracks start: the old ring's marks answer, so the place the new ring has
+    /// been read to is not moved, and the cut between B and C in it is where it was.
+    #[test]
+    fn a_new_ring_between_the_take_and_the_marks_leaves_the_new_cuts_where_they_are() {
+        let a = music(RATE as usize / 2 + 123, 5, 1.0);
+        let b = mono(RATE as usize / 3 + 11, 6, 0.5);
+        let c = mono(RATE as usize / 2 + 59, 7, 0.1);
+        let mut fresh = BeatTracker::new(RATE);
+        fresh.push(&c, 1);
+        let expect = snapshot(&fresh);
+        let tap = PcmTap::new();
+        tap.set_enabled(true);
+        let mut listener = Listener::new(&tap, true);
+        tap.wrap(source(&a)).for_each(drop);
+        listener.take();
+        assert_eq!(listener.pcm.len(), a.len());
+        // Mono follows stereo: the tap drops the old ring, and B and C go into the new one.
+        let mono_source = |samples: &[f32]| {
+            SamplesBuffer::new(
+                NonZero::new(1).unwrap(),
+                NonZero::new(RATE).unwrap(),
+                samples.to_vec(),
+            )
+        };
+        tap.wrap(mono_source(&b)).for_each(drop);
+        tap.wrap(mono_source(&c)).for_each(drop);
+        assert!(listener.consumer.is_abandoned());
+        listener.finish();
+        listener.frame();
+        assert_eq!(listener.pcm.len(), b.len() + c.len());
+        assert_eq!(snapshot(&listener.tracker), expect);
     }
 }

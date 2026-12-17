@@ -13,6 +13,47 @@ path = "src/lib.rs"
 name = "beat_track"
 test = true
 
+# Its tests run the metrics on synthetic charts, with no audio.
+[[example]]
+name = "plan_eval"
+test = true
+
+# The live path replayed over dev tracks, and what it costs; their tests use synthetic samples.
+[[example]]
+name = "live_eval"
+test = true
+
+[[example]]
+name = "rhythm_bench"
+test = true
+
+# The note streams scored against piano onsets (V3 and L4 of Phase 5d); its tests use synthetic samples.
+[[example]]
+name = "note_eval"
+test = true
+
+# The melody-note fit of Wave C C2d.
+[[example]]
+name = "note_calib"
+test = true
+
+# The live drum-onset fit of Wave C C2e.
+[[example]]
+name = "drum_calib"
+test = true
+
+# The playback sessions of the fit of `CLOCK_PULL` (Wave C, C2h); its tests use scripted sessions.
+[[example]]
+name = "clock_record"
+test = true
+
+[features]
+# Makes the seven note constants settable by `note_eval --set` (Phase 5d). Off in the player.
+sweep-literals = []
+# Lets the runners of `examples/` read the test split (`--split test`), for the one final 888-test
+# confirmation of Phase 5f (design §7.2). Never in the default features. Off in the player.
+final-test-confirm = []
+
 [dependencies]
 anyhow = "1.0.98"
 chart_analyzer = { path = "../chart-analyzer" }
@@ -29,7 +70,9 @@ toml = "0.8.20"
 
 [dev-dependencies]
 serde_json = "1.0.140"
+sha2 = "0.10.8"
 playback = { path = "../playback" }
+rodio = { version = "0.23.0", default-features = false }
 
 [lints]
 workspace = true

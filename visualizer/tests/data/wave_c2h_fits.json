@@ -1,0 +1,421 @@
+{
+  "constraints": "no frame runs backwards; no frame jumps out of +45 ms / -125 ms (BT.1359-1)",
+  "frame_rates": [
+    20.0,
+    30.0,
+    60.0,
+    120.0
+  ],
+  "incumbent": 0.1,
+  "jitters_ms": [
+    0.0,
+    10.0,
+    30.0,
+    80.0
+  ],
+  "kind": "scripted sessions, not a recording of the engine (no truth: clock control)",
+  "script": "play 8 s, seek, play 6 s, pause 3 s, play 5 s, seek, pause 1 s, play 6 s",
+  "seeds": 10,
+  "strata": [
+    {
+      "best_feasible": {
+        "pull": 0.0,
+        "rms_ms": 2.5994068778854674e-7
+      },
+      "fold_choice": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "incumbent": {
+        "feasible": true,
+        "pull": 0.1
+      },
+      "incumbent_rms_ms": 2.599405783676916e-7,
+      "jitter_ms": 0.0,
+      "oof_rms_ms": 2.5994068778854674e-7,
+      "pulls": [
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.0,
+          "rms_ms": 2.5994068778854674e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.02,
+          "rms_ms": 2.599405524012819e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.05,
+          "rms_ms": 2.599406062680055e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.1,
+          "rms_ms": 2.599405783676916e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.15,
+          "rms_ms": 2.5994056479723246e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.2,
+          "rms_ms": 2.599405484952689e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.3,
+          "rms_ms": 2.5994052821096265e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.5,
+          "rms_ms": 2.599405084401327e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.7,
+          "rms_ms": 2.5994050849584517e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.9,
+          "rms_ms": 2.59940031719764e-7,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 1.0,
+          "rms_ms": 2.59940031719764e-7,
+          "visible_jumps": 0.0
+        }
+      ],
+      "sessions": 40
+    },
+    {
+      "best_feasible": {
+        "pull": 0.02,
+        "rms_ms": 1.596051229263801
+      },
+      "fold_choice": [
+        0.02,
+        0.02,
+        0.02,
+        0.02,
+        0.02
+      ],
+      "incumbent": {
+        "feasible": true,
+        "pull": 0.1
+      },
+      "incumbent_rms_ms": 3.002437030705349,
+      "jitter_ms": 10.0,
+      "oof_rms_ms": 1.5960512292638007,
+      "pulls": [
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.0,
+          "rms_ms": 3.8237218380904934,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.02,
+          "rms_ms": 1.596051229263801,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.05,
+          "rms_ms": 2.248158820721526,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.1,
+          "rms_ms": 3.002437030705349,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.15,
+          "rms_ms": 3.5222455737382394,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.2,
+          "rms_ms": 3.911372049181563,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.3,
+          "rms_ms": 4.459224232185162,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.5,
+          "rms_ms": 5.07628661772711,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.00007920792079207921,
+          "feasible": false,
+          "pull": 0.7,
+          "rms_ms": 5.395811579648012,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0030693069306930694,
+          "feasible": false,
+          "pull": 0.9,
+          "rms_ms": 5.590809102566387,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.007762376237623762,
+          "feasible": false,
+          "pull": 1.0,
+          "rms_ms": 5.706651465900249,
+          "visible_jumps": 0.0
+        }
+      ],
+      "sessions": 40
+    },
+    {
+      "best_feasible": {
+        "pull": 0.02,
+        "rms_ms": 5.51125877679682
+      },
+      "fold_choice": [
+        0.02,
+        0.02,
+        0.02,
+        0.02,
+        0.02
+      ],
+      "incumbent": {
+        "feasible": true,
+        "pull": 0.1
+      },
+      "incumbent_rms_ms": 9.462530597329748,
+      "jitter_ms": 30.0,
+      "oof_rms_ms": 5.511258776796821,
+      "pulls": [
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.0,
+          "rms_ms": 11.057874212984272,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.02,
+          "rms_ms": 5.51125877679682,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.05,
+          "rms_ms": 7.353515483995974,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.1,
+          "rms_ms": 9.462530597329748,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.15,
+          "rms_ms": 10.940243182123723,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.2,
+          "rms_ms": 12.05258179405372,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0006139829669241434,
+          "feasible": false,
+          "pull": 0.3,
+          "rms_ms": 13.621346748961098,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.014081996434937611,
+          "feasible": false,
+          "pull": 0.5,
+          "rms_ms": 15.400007417834571,
+          "visible_jumps": 0.00019805902158843335
+        },
+        {
+          "backwards": 0.026123984947514358,
+          "feasible": false,
+          "pull": 0.7,
+          "rms_ms": 16.34802656560625,
+          "visible_jumps": 0.001822142998613587
+        },
+        {
+          "backwards": 0.0319469201822143,
+          "feasible": false,
+          "pull": 0.9,
+          "rms_ms": 16.943171924953955,
+          "visible_jumps": 0.0035056446821152706
+        },
+        {
+          "backwards": 0.03218459100812042,
+          "feasible": false,
+          "pull": 1.0,
+          "rms_ms": 17.29558714571856,
+          "visible_jumps": 0.00552584670231729
+        }
+      ],
+      "sessions": 40
+    },
+    {
+      "best_feasible": {
+        "pull": 0.02,
+        "rms_ms": 16.56332272408804
+      },
+      "fold_choice": [
+        0.02,
+        0.02,
+        0.02,
+        0.02,
+        0.02
+      ],
+      "incumbent": {
+        "feasible": true,
+        "pull": 0.1
+      },
+      "incumbent_rms_ms": 28.62077303582045,
+      "jitter_ms": 80.0,
+      "oof_rms_ms": 16.56332272408804,
+      "pulls": [
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.0,
+          "rms_ms": 30.89742138440573,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.02,
+          "rms_ms": 16.56332272408804,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.05,
+          "rms_ms": 22.474791502919736,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.0,
+          "feasible": true,
+          "pull": 0.1,
+          "rms_ms": 28.620773035820452,
+          "visible_jumps": 0.0
+        },
+        {
+          "backwards": 0.005646807077331537,
+          "feasible": false,
+          "pull": 0.15,
+          "rms_ms": 32.45111817872489,
+          "visible_jumps": 0.00027738701432505794
+        },
+        {
+          "backwards": 0.022190961146004638,
+          "feasible": false,
+          "pull": 0.2,
+          "rms_ms": 35.08578142286185,
+          "visible_jumps": 0.0016643220859503477
+        },
+        {
+          "backwards": 0.05006835608567296,
+          "feasible": false,
+          "pull": 0.3,
+          "rms_ms": 38.48429792596699,
+          "visible_jumps": 0.006756355134631769
+        },
+        {
+          "backwards": 0.07200174357551861,
+          "feasible": false,
+          "pull": 0.5,
+          "rms_ms": 42.07302101170543,
+          "visible_jumps": 0.01672247429216778
+        },
+        {
+          "backwards": 0.07350755879614036,
+          "feasible": false,
+          "pull": 0.7,
+          "rms_ms": 44.031754545956126,
+          "visible_jumps": 0.028174595312159458
+        },
+        {
+          "backwards": 0.06383864001109547,
+          "feasible": false,
+          "pull": 0.9,
+          "rms_ms": 45.37277173514004,
+          "visible_jumps": 0.04012205028630302
+        },
+        {
+          "backwards": 0.05321868003407897,
+          "feasible": false,
+          "pull": 1.0,
+          "rms_ms": 46.24631134292486,
+          "visible_jumps": 0.04935507519169424
+        }
+      ],
+      "sessions": 40
+    }
+  ]
+}

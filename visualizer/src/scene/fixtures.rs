@@ -51,6 +51,13 @@ pub(crate) fn chart(sections: &[(f64, f64, f64)]) -> Chart {
     Chart::from_analysis(serde_json::from_str(&chart_json(sections)).unwrap())
 }
 
+/// [`chart`] with the motion octave `octave` (the motion at the grid's bpm times `2^octave`).
+pub(crate) fn chart_octave(sections: &[(f64, f64, f64)], octave: i32) -> Chart {
+    let mut json: serde_json::Value = serde_json::from_str(&chart_json(sections)).unwrap();
+    json["tempo"]["motion_octave"] = octave.into();
+    Chart::from_analysis(serde_json::from_value(json).unwrap())
+}
+
 /// The manifest of the built-in scene Armillary: shots, a burst, looks and every lens effect.
 pub(crate) fn manifest() -> Manifest {
     Manifest::parse(include_str!("../../scenes/armillary/scene.toml")).unwrap()
