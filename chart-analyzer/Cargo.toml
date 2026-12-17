@@ -58,3 +58,9 @@ test = true
 [[example]]
 name = "aux_eval"
 test = true
+
+# The sections and phrase starts of the Slakh aux-dev tracks under a grid (C2f); its tests hold the
+# equality of its sections to the analysis's.
+[[example]]
+name = "c2f_sections"
+test = true

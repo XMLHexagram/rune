@@ -212,6 +212,13 @@ fn kernel_and_minlen(params: &Params, unit: f64) -> (usize, usize) {
 /// there is at most one per 12 s of song; with a meter that is sure their starts move to the
 /// nearest downbeat.
 pub fn sections(i: &SectionInput, params: &Params) -> Vec<Section> {
+    sections_smoothed(i, params, SMOOTH_UNITS)
+}
+
+/// [`sections`] with the units' features averaged over `smooth_units` units (1: not smoothed). The
+/// analysis reads [`SMOOTH_UNITS`]; the C2f fit (`examples/c2f_sections.rs`) reads the others.
+#[doc(hidden)]
+pub fn sections_smoothed(i: &SectionInput, params: &Params, smooth_units: usize) -> Vec<Section> {
     let nc = i.stack.len();
     if nc == 0 {
         return vec![];
@@ -236,7 +243,7 @@ pub fn sections(i: &SectionInput, params: &Params) -> Vec<Section> {
         .windows(2)
         .map(|w| mean_feature(i.stack, w[0], (w[0] + 1).max(w[1])))
         .collect();
-    smooth(&mut u);
+    smooth(&mut u, smooth_units);
     let nov = novelty(&u, k);
     let n = u.len();
     let mut cuts: Vec<usize> = peaks(&nov, minlen, params.section_threshold)
@@ -319,11 +326,18 @@ fn mean_loudness(values: &[f32]) -> f64 {
     f64::from((f64::from(pairwise_sum(values)) / values.len() as f64) as f32)
 }
 
-/// `uniform_filter1d(U, 2, axis=0)`: each feature averaged with the unit before it.
-fn smooth(u: &mut [Feature]) {
+/// How many units each feature is averaged over before the novelty (`uniform_filter1d(U, 2, axis=0)`: each
+/// feature with the unit before it).
+pub const SMOOTH_UNITS: usize = 2;
+
+/// `uniform_filter1d(U, size, axis=0)`; a `size` of 0 or 1 leaves the features as they are.
+fn smooth(u: &mut [Feature], size: usize) {
+    if size <= 1 {
+        return;
+    }
     for c in 0..FEATURES {
         let column: Vec<f64> = u.iter().map(|row| row[c]).collect();
-        for (row, v) in u.iter_mut().zip(uniform_filter1d(&column, 2)) {
+        for (row, v) in u.iter_mut().zip(uniform_filter1d(&column, size)) {
             row[c] = v;
         }
     }

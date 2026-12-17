@@ -2296,3 +2296,32 @@ The data centre is 107 to 125 bpm, below 140; but moving the prior to 120 or 110
 **Citations.** Repp (2005), London (2012) and Hirsh (1959) are cited for the tempo range and the temporal resolution of the ear; the sources were not verified in this wave, so they are recorded as class C reading, not A.
 
 `none` stays 56 after C2c (no row moved).
+
+## wc-c2f
+
+Wave C C2f (TASK-4.39), S7: the section and phrase rows (35, 36, 38, 40, 44 to 48, 69), on the **constructed proxy** of Lead's R5 (R4, the licensed human structure annotations, was refused: SALAMI audio is non-commercial, and Harmonix and RWC are not in the corpus). **Pre-registered here, in the commit that adds the tools, before any grid was run.**
+
+**Truth.** Slakh2100 `aux-dev` only (CC BY 4.0, 1,197 mixes; read through `guard::open_aux` by `examples/c2f_sections.rs dump`, which writes each track's `key` and its real manifest `group`, the hash of the source MIDI; `tools/wave-c/c2f_truth.py` takes both from that index and refuses a track whose group differs from the manifest's). A bar is the span between two downbeats of the track's `.beats`; a stem is active in a bar if one of its notes starts there. The constants are in `c2f_truth.py` (`PREREG`, hashed into the truth file's header) and are these:
+
+- **Section boundary**: the start of a stable run (the same set of active stems for at least 4 bars) whose set differs from the previous stable run's. A stem that rests for a bar or two does not split a section.
+- **Same section**: two sections are the same when, bar by bar over the shorter, at least 0.75 of the bar pairs are the same bar, a bar being the same when the Jaccard index of its note sets `{(stem, pitch, round(16 x position in the bar))}` is at least 0.9; labels are the transitive closure.
+- **Phrase boundary**: the start of any bar whose set of active stems differs from the previous bar's (a texture change at the scale of one bar, whatever it lasts), and the section boundaries.
+- A track needs at least 8 bars; it is scored for boundaries with at least one section boundary, for labels with at least one pair of the same and one pair of different sections, for phrases with at least 3 phrase boundaries.
+
+This is a texture and repetition truth. It is not what an ear calls verse and chorus, and every row that moves says so: `constructed proxy, Slakh texture`. It is synthetic music rendered from MIDI with sound fonts; nothing in it says that the optimum on real recordings is the same, and the gates below are of the corpus (864-dev, aux-dev) only.
+
+**Metrics.** Section boundaries: HR.5F and HR3F (F of the one-to-one hit rate within 0.5 s and 3 s, the start and end of the song not counted; MIREX). Labels: the pairwise F of 0.5 s frames (Levy and Bello 2008). Phrases: the boundary HR.5F (HR3F is reported). The score of a cell on a track: group 1: (HR.5F + HR3F) / 2; groups 2 and 5: that and the pairwise F, averaged; groups 3 and 4: the phrase HR.5F. Only tracks where the truth is scored for every part of the score count.
+
+**Five groups, at most three fields each, the others at their incumbent (so that the groups are independent).**
+
+| group | fields (values; the incumbent is in each) | cells |
+|---|---|---|
+| G1 | `loud_weight` {0.5, 1, 2, 3, 4} x `compare_seconds` {5, 7.5, 10, 15, 20} x `section_threshold` {0.1, 0.15, 0.2, 0.3, 0.4} | 125 |
+| G2 | `section_seconds` {4, 6, 8, 12, 16} x `same_section` {0.5, 0.6, 0.75, 0.85, 0.95} | 25 |
+| G3 | `phrase_kernel` {4, 6, 8, 12, 16} x `phrase_radius` {3, 4, 6, 8, 12} x `phrase_threshold` {0.15, 0.2, 0.3, 0.4, 0.5} | 125 |
+| G4 | `phrase_unit` {0.1, 0.15, 0.25, 0.5, 1.0} s (2, 3, 5, 10 and 20 coarse frames) | 5 |
+| G5 | the section smoothing {1 (deleted), 2 (incumbent), 3} units | 3 |
+
+**Rule** (`tools/wave-c/c2f_fit.py`). Out of fold by whole groups of tracks (5 folds, the FNV-1a of the group): on each fold the cell with the best mean on the other four is scored on it; its per-track gain over the incumbent is resampled over whole groups (cluster bootstrap, B = 2,000, seed 20261217), `p = (1 + #{gain_b <= 0}) / (B + 1)`, Holm step-down over the five groups at alpha = 0.025. A group **moves** (class `D (fit: constructed proxy, Slakh texture)`, and the section smoothing is deleted if its cell 1 wins) only if: the Holm rejection holds; the best cell is not the incumbent and is interior (no varied field at an end of its grid); the out-of-fold gain is positive on at least 4 of 5 folds; the best cell changes the score of at least 5 % of the tracks. A group that does not move is a **plateau** (class `D (plateau: constructed proxy, Slakh texture)`, value kept) if the incumbent is interior and the upper 97.5 % bound of the gain of the in-sample best cell over the incumbent is at most 0.01 (the margin of `aux_compare.py`); otherwise the rows stay `none`. A move must then pass the regression gates of the head (864-dev `eval compare` none and some, `aux_compare`, the 285-D byte-equal, `plan_eval` structure): a failing gate returns the row to `none` with the frozen JSON as the evidence, and the label is never washed.
+
+**Not done, on purpose.** C2g (the 10 lead-stream rows): R4 refused non-commercial data and Lead's R5 refused the construction (it has the definition of the algorithm's own score), so they stay `none (no truth: lead stream)`. C2i (`LOCK_SMOOTH`, `IMPACT_*`): R8 and R9 keep them as they are.
