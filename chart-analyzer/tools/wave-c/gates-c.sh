@@ -30,6 +30,16 @@
 #              (`chart-analyzer-src-unchanged`: every change of the batch is in `visualizer/`); the full `rhythm_bench`
 #              (A/A and 5 ABBA rounds) always runs (no waiver); `wave_c_c2d`, `wave_c_c2e` and `odd_meter_clock` run,
 #              and `note_calib` reports the three melody domains at the head.
+#              c2fh (CP6: C2f section and phrase fit on the Slakh constructed proxy, C2h clock fit): on the CP5 head
+#              (`WC_BASE`, its runs in WC_BASE_RUN, WC_BASE_BIN and WC_AUX_BASE, built for that commit). The batch
+#              changes no default (`phrase_unit` keeps 0.25 and moves in the ledger only), so the analysis of the head
+#              is the base's byte for byte: the 864-dev compare is `--strict`, the plan structure holds without any
+#              live move, and the 285-D is byte-equal. The analyzer's `src/` differs from the base's in `sections.rs`
+#              only and the visualizer's in `chart.rs` and `lib.rs` only (`SongClock::tick_with`, the probe re-export);
+#              `compat_v1`, the weights and `v1_frozen` are the base's. `rhythm_bench` runs in full, unless
+#              WC_WAIVE_BENCH_STATIC=1 and `visualizer/src/rhythm.rs`, `visualizer/src/scene/audio.rs` and `playback/` are
+#              the base's byte for byte (the live rhythm path does not read the clock or the sections). Needs
+#              WC_NUMPY_PY (a python with numpy: the `c2f_fit.py` selftest).
 #   WC_BASE    the Wave B freeze commit W_B (default 6c22f7570)
 #   WC_REPO    the worktree     WC_TARGET   CARGO_TARGET_DIR     WC_TMP   TMPDIR
 #   WC_GATES   output directory (head, status, summary, logs)
@@ -37,8 +47,10 @@
 #              their counts only): pins are checked and the annotation exclusion asserted
 set -u
 STAGE=${WC_STAGE:-c0}
-case $STAGE in c0|c1ab|c1cde|c2abc|c2de) ;; *) echo "WC_STAGE is c0, c1ab, c1cde, c2abc or c2de, not $STAGE" >&2; exit 2 ;; esac
-R1=0; case $STAGE in c1cde|c2abc|c2de) R1=1 ;; esac
+case $STAGE in c0|c1ab|c1cde|c2abc|c2de|c2fh) ;; *) echo "WC_STAGE is c0, c1ab, c1cde, c2abc, c2de or c2fh, not $STAGE" >&2; exit 2 ;; esac
+R1=0; case $STAGE in c1cde|c2abc|c2de|c2fh) R1=1 ;; esac
+# c2fh changes no default: the head's analysis is the base's, so its compares are strict.
+STRICT=0; [ "$STAGE" = c2fh ] && STRICT=1
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=${WC_TARGET:?set WC_TARGET} TMPDIR=${WC_TMP:?set WC_TMP} PYTHONDONTWRITEBYTECODE=1 CARGO_INCREMENTAL=0 GIT_LFS_SKIP_SMUDGE=1
 V=${WC_REPO:?set WC_REPO}; G=${WC_GATES:?set WC_GATES}
 R_BASE=${WC_BASE:-6c22f7570}
@@ -70,7 +82,7 @@ fi
 # C1c-0 made `compat_v1::onset_strength` `pub(crate)` (c0ae77750, the one line of its signature, pre-registered).
 if [ "$STAGE" = c0 ]; then
   run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
-elif [ "$STAGE" = c2abc ] || [ "$STAGE" = c2de ]; then
+elif [ "$STAGE" = c2abc ] || [ "$STAGE" = c2de ] || [ "$STAGE" = c2fh ]; then
   run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
 else
   $GIT diff "$R_BASE"..HEAD -U0 -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/ | /usr/bin/grep -E '^[-+][^-+]' > "$G/compat-v1.changed"
@@ -78,6 +90,11 @@ else
 +pub(crate) fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {"
 fi
 [ "$STAGE" = c2de ] && run chart-analyzer-src-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- chart-analyzer/src)"
+if [ "$STAGE" = c2fh ]; then
+  : "${WC_NUMPY_PY:?set WC_NUMPY_PY (a python with numpy, for the c2f_fit selftest)}"
+  run chart-analyzer-src-only-sections test "$($GIT diff "$R_BASE"..HEAD --name-only -- chart-analyzer/src)" = chart-analyzer/src/sections.rs
+  run visualizer-src-only-the-clock test "$($GIT diff "$R_BASE"..HEAD --name-only -- visualizer/src | tr '\n' ' ')" = "visualizer/src/chart.rs visualizer/src/lib.rs "
+fi
 run weights-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- semantic-tone/weights)"
 if [ "$STAGE" = c0 ]; then
   run params-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/params.rs)"
@@ -101,6 +118,10 @@ for t in build_melody_tracks build_drum_tracks calib_select gen_grid wc_common p
   tp=$T; case $t in build_melody_tracks|build_drum_tracks|calib_select|gen_grid) tp=visualizer/tools/wave-c ;; esac
   run selftest-$t python3 -I -B "$tp/$t.py" --selftest
 done
+if [ "$STAGE" = c2fh ]; then
+  run selftest-c2f_truth python3 -I -B "$T/c2f_truth.py" --selftest
+  run selftest-c2f_fit "$WC_NUMPY_PY" -I -B "$T/c2f_fit.py" selftest
+fi
 
 # ---- The default build refuses the holdout and the frozen splits: no `final-test-confirm`.
 $C build -q -p chart_analyzer --example aux_eval > "$G/build-aux-eval.log" 2>&1
@@ -131,6 +152,11 @@ if [ "$STAGE" != c0 ]; then
   run test-chart-analyzer-lib $C test --release -p chart_analyzer --lib
   run test-visualizer-lib $C test --release -p visualizer --lib
   run test-visualizer-mechanism $C test --release -p visualizer --test wave_c_c1b
+  if [ "$STAGE" = c2fh ]; then
+    run test-chart-analyzer-c2f $C test --release --no-fail-fast -p chart_analyzer --test wave_c_c2f --example c2f_sections
+    run test-visualizer-c2h $C test --release --no-fail-fast -p visualizer --test wave_c_c2h --test wave_c_c2d --test wave_c_c2e --test odd_meter_clock
+    run test-visualizer-examples $C test --release -p visualizer --examples
+  fi
   if [ "$STAGE" = c2de ]; then
     run test-visualizer-c2de $C test --release --no-fail-fast -p visualizer --test wave_c_c2d --test wave_c_c2e --test odd_meter_clock
     run test-visualizer-examples $C test --release -p visualizer --examples
@@ -153,11 +179,11 @@ if [ "$STAGE" != c0 ]; then
     run head-plan-$mode nice -n 10 "$BIN/plan_eval" --tracks "$O/eval/tracks.jsonl" --charts "$O/eval/charts" "${common[@]}" --effects always --seeds 5 --workers 4 --out "$O/plan"
     # c1ab: byte-equal (`--strict`). c1cde: C1c and C1d change the chart's loudness fields and three defaults on purpose,
     # so the compare is the R1 one (stratified reports, no failing rule), not byte equality.
-    strict=(--strict); [ $R1 = 1 ] && strict=()
+    strict=(--strict); [ $R1 = 1 ] && [ $STRICT = 0 ] && strict=()
     run strict-eval-$mode "$BIN/eval" compare "$BR/$mode/eval/tracks.jsonl" "$O/eval/tracks.jsonl" ${strict[@]+"${strict[@]}"} "${common[@]}" --base-charts "$BR/$mode/eval/charts" --new-charts "$O/eval/charts" --base-bundles "$BR/$mode/eval/bundles" --new-bundles "$O/eval/bundles" --out "$H/strict-eval-$mode.md"
     # The report of the plan (its own gate is a tempo gate for analyzer changes: C1b moves `tempo` by design).
     run plan-report-$mode sh -c "'$BIN/plan_eval' compare '$BR/$mode/plan' '$O/plan' --base-charts '$BR/$mode/eval/charts' --new-charts '$O/eval/charts' --split dev --md '$H/plan-$mode.md'; echo \"compare rc=\$?\"; true"
-    lm=(); [ $R1 = 1 ] && lm=(--live-moves)
+    lm=(); [ $R1 = 1 ] && [ $STRICT = 0 ] && lm=(--live-moves)
     run plan-structure-$mode python3 -I -B "$T/plan_structure.py" ${lm[@]+"${lm[@]}"} "$H/plan-$mode.md"
   done
   # I-compat-bit: the 285-D of every dev track is the base's, byte for byte.
@@ -199,8 +225,13 @@ for m in ('chart','live'):
   # base's, so the analyzer's change cannot move the live path's time; the 20 rounds are skipped. Refused when
   # `visualizer/` or `playback/` differ from WC_BASE at all. The full run is due again at CP5.
   if [ "${WC_WAIVE_BENCH_STATIC:-0}" = 1 ]; then
-    [ "$STAGE" = c2abc ] || { echo "WC_WAIVE_BENCH_STATIC is for the stage c2abc only" >&2; exit 2; }
-    run bench-waived-vz-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer playback)"
+    case $STAGE in c2abc|c2fh) ;; *) echo "WC_WAIVE_BENCH_STATIC is for the stages c2abc and c2fh only" >&2; exit 2 ;; esac
+    if [ "$STAGE" = c2fh ]; then
+      # The live rhythm path (`rhythm.rs`, its audio input and the player's playback code) is the base's byte for byte.
+      run bench-waived-rhythm-path-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer/src/rhythm.rs visualizer/src/scene/audio.rs playback)"
+    else
+      run bench-waived-vz-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer playback)"
+    fi
   else
   # rhythm_bench: A/A calibration (the base twice), then 5 paired ABBA rounds, base against head.
   RB=$G/rhythm-bench; mkdir -p "$RB"
