@@ -1,5 +1,5 @@
-//! The seven note constants of the visualizer made sweepable for Phase 5d (design 5.3 and 5.4,
-//! V3 and L4). Each is read through [`knob`] (or [`knob32`]) with its own value as the default.
+//! The note constants of the visualizer made sweepable for Phase 5d (design 5.3 and 5.4, V3 and
+//! L4), and the live onset constants of Wave C C2e. Each is read through [`knob`] (or [`knob32`]) with its own value as the default.
 //!
 //! In every normal build the two functions are `#[inline(always)]` and return the default: the
 //! compiled code is the constant's. With the cargo feature `sweep-literals` (only `note_eval` is
@@ -24,10 +24,26 @@ pub enum Knob {
     LevelRelease,
     /// `LEVEL_AVERAGE` (`scene/audio.rs`): the time constant of the level's own average.
     LevelAverage,
+    /// `LIVE_HIT_MIN` (`scene/signals.rs`): the live onset a hit must rise above (Wave C C2e).
+    LiveHitMin,
+    /// `FLUX_AVERAGE_SECONDS` (`rhythm.rs`): the time constant of a band's average flux.
+    FluxAverage,
+    /// `ONSET_DECAY_SECONDS` (`rhythm.rs`): the decay of the band onsets handed out.
+    OnsetDecay,
+    /// `PEAK_DECAY_SECONDS` (`rhythm.rs`): the decay of their peak.
+    PeakDecay,
+    /// `MIN_PEAK` (`rhythm.rs`): the least peak, in units of the band's average flux.
+    MinPeak,
+    /// The edge of `rhythm.rs::BANDS` between the kick band and the snare band (160 Hz).
+    BandKickHigh,
+    /// The upper edge of the snare band of `rhythm.rs::BANDS` (4000 Hz).
+    BandSnareHigh,
+    /// The lower edge of the hat band of `rhythm.rs::BANDS` (5000 Hz).
+    BandHatLow,
 }
 
 /// The names `set` knows, in the order of [`Knob`].
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 15] = [
     "CHART_NOTE_MIN",
     "NOTE_GAP",
     "NOTE_RISE",
@@ -35,6 +51,14 @@ pub const NAMES: [&str; 7] = [
     "LEVEL_ATTACK",
     "LEVEL_RELEASE",
     "LEVEL_AVERAGE",
+    "LIVE_HIT_MIN",
+    "FLUX_AVERAGE_SECONDS",
+    "ONSET_DECAY_SECONDS",
+    "PEAK_DECAY_SECONDS",
+    "MIN_PEAK",
+    "BAND_KICK_HIGH",
+    "BAND_SNARE_HIGH",
+    "BAND_HAT_LOW",
 ];
 
 #[cfg(not(feature = "sweep-literals"))]
@@ -56,7 +80,7 @@ mod active {
 
     const UNSET: u64 = u64::MAX;
     /// The bits of an override, or [`UNSET`].
-    static CELLS: [AtomicU64; 7] = [const { AtomicU64::new(UNSET) }; 7];
+    static CELLS: [AtomicU64; 15] = [const { AtomicU64::new(UNSET) }; 15];
 
     pub fn get(which: Knob, default: f64) -> f64 {
         match CELLS[which as usize].load(Ordering::Relaxed) {

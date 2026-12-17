@@ -25,8 +25,8 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 
 use chart_analyzer::loudness::{
-    FLOOR_LUFS, KWeighting, LRA_LOW_PERCENTILE, LRA_RELATIVE_GATE_LU, MOMENTARY_S, SHORT_TERM_S,
-    lufs, silent_power,
+    FLOOR_LUFS, KWeighting, LRA_LOW_PERCENTILE, LRA_RELATIVE_GATE_LU, LUFS_OFFSET, MOMENTARY_S,
+    SHORT_TERM_S, lufs, silent_power,
 };
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 
@@ -74,10 +74,11 @@ const PEAK_DECAY_SECONDS: f64 = 5.0;
 /// The least peak, in units of the band's average flux: steady music does not make every
 /// small change a full hit.
 const MIN_PEAK: f32 = 3.0;
-/// Time constants of the loudness averages, in seconds: the short one is the S time weighting of
-/// the chart's gate, one number in both crates.
+/// The short loudness average is the S time weighting of the chart's gate, one number in both
+/// crates (seconds); the long one is the integrated loudness since the song began: the blocks over
+/// the relative gate, this many LU under the mean of the blocks over the absolute gate (BS.1770).
 const ENERGY_SHORT_SECONDS: f64 = chart_analyzer::loudness::S_WEIGHTING_S;
-const ENERGY_LONG_SECONDS: f64 = 20.0;
+const INTEGRATED_GATE_LU: f64 = -10.0;
 /// The momentary blocks overlap by this share (BS.1770-5): one starts every
 /// `(1 - BLOCK_OVERLAP) * MOMENTARY_S` seconds, 100 ms.
 const BLOCK_OVERLAP: f64 = 0.75;
@@ -110,6 +111,8 @@ struct LiveLoudness {
     /// The loudness of the relative gate and the 10th percentile above it (LUFS) as of the last block.
     gate: f64,
     p10: f64,
+    /// The integrated power since the song began (see [`INTEGRATED_GATE_LU`]); 0 before a block.
+    integrated: f64,
     /// The power under which a block is under the absolute gate.
     silent: f64,
 }
@@ -135,6 +138,7 @@ impl LiveLoudness {
             histogram: vec![0; BINS],
             gate: FLOOR_LUFS,
             p10: FLOOR_LUFS,
+            integrated: 0.0,
             silent: silent_power(),
         }
     }
@@ -187,6 +191,26 @@ impl LiveLoudness {
                 break;
             }
         }
+        self.integrated = self.integrate();
+    }
+
+    /// The integrated power: the mean of the blocks over the relative gate, each at the energy of its
+    /// bin's lower edge, as libebur128 sums its histogram; until [`SHORT_TERM_S`] of blocks are
+    /// over the absolute gate, the mean of those blocks alone.
+    fn integrate(&self) -> f64 {
+        let mean = self.power_sum / self.blocks as f64;
+        if (self.blocks as f64) * (1.0 - BLOCK_OVERLAP) * MOMENTARY_S < SHORT_TERM_S {
+            return mean;
+        }
+        let relative = lufs(mean) + INTEGRATED_GATE_LU;
+        let from = (((relative - FLOOR_LUFS) / BIN_LU) as usize).min(BINS - 1);
+        let (mut sum, mut n) = (0.0, 0u64);
+        for (i, &c) in self.histogram.iter().enumerate().skip(from) {
+            let edge = FLOOR_LUFS + i as f64 * BIN_LU;
+            sum += f64::from(c) * 10f64.powf((edge - LUFS_OFFSET) / 10.0);
+            n += u64::from(c);
+        }
+        if n > 0 { sum / n as f64 } else { mean }
     }
 
     /// Whether the momentary loudness is under the absolute gate of BS.1770-5 (-70 LUFS).
@@ -250,7 +274,6 @@ pub struct BeatTracker {
 
     // Loudness
     power_short: f64,
-    power_long: f64,
     loud: LiveLoudness,
     /// The power under which the K-weighted power is silent (BS.1770-5's -70 LUFS).
     silent: f64,
@@ -272,7 +295,7 @@ impl BeatTracker {
             .collect::<Vec<_>>();
         let bin_hz = f64::from(sample_rate) / size as f64;
         let nyquist_bin = size / 2;
-        let bins = BANDS.map(|(lo, hi)| {
+        let bins = swept::bands(BANDS).map(|(lo, hi)| {
             let lo = ((lo / bin_hz).round() as usize).clamp(1, nyquist_bin);
             let hi = ((hi / bin_hz).round() as usize).clamp(lo + 1, nyquist_bin + 1);
             (lo, hi)
@@ -300,10 +323,9 @@ impl BeatTracker {
             hops: 0,
             flux_average: [0.0; 3],
             recent: [[0.0; 8]; 3],
-            peak: [MIN_PEAK; 3],
+            peak: [swept::min_peak(MIN_PEAK); 3],
             onset: [0.0; 3],
             power_short: 0.0,
-            power_long: 0.0,
             loud: LiveLoudness::new(sample_rate, rate),
             silent: silent_power(),
         }
@@ -342,8 +364,13 @@ impl BeatTracker {
     /// The rhythm at the last sample pushed: the onsets and the energy; `bpm`, `beat` and
     /// `confidence` are 0 (see the head of the file).
     pub fn rhythm(&self) -> Rhythm {
-        let energy = if self.power_long > self.silent {
-            (self.power_short / self.power_long).sqrt().min(4.0)
+        // `10^((L_S - L_I) / 20)`: the short loudness against the integrated one (the offsets of
+        // both cancel). Before the first block the song has no integrated loudness yet: 1 if it
+        // is heard at all.
+        let energy = if self.loud.integrated > 0.0 {
+            (self.power_short / self.loud.integrated).sqrt().min(4.0)
+        } else if self.power_short > self.silent {
+            1.0
         } else {
             0.0
         };
@@ -369,19 +396,14 @@ impl BeatTracker {
         // The exact discrete step of an exponential average of time constant tau over a hop of
         // `1 / rate` seconds: `1 - exp(-dt / tau)`.
         let short = 1.0 - (-1.0 / (ENERGY_SHORT_SECONDS * self.rate)).exp();
-        let long = 1.0 / (ENERGY_LONG_SECONDS * self.rate);
         self.power_short += (power - self.power_short) * short;
-        self.power_long = if self.power_long == 0.0 {
-            power
-        } else {
-            self.power_long + (power - self.power_long) * long
-        };
 
         let flux = self.flux();
         // The plain mean of everything so far until there is enough for the running average.
-        let average = (1.0 / (FLUX_AVERAGE_SECONDS * self.rate)).max(1.0 / self.hops as f64) as f32;
-        let onset_decay = (-1.0 / (ONSET_DECAY_SECONDS * self.rate)).exp();
-        let peak_decay = (-1.0 / (PEAK_DECAY_SECONDS * self.rate)).exp() as f32;
+        let average = (1.0 / (swept::flux_average(FLUX_AVERAGE_SECONDS) * self.rate))
+            .max(1.0 / self.hops as f64) as f32;
+        let onset_decay = (-1.0 / (swept::onset_decay(ONSET_DECAY_SECONDS) * self.rate)).exp();
+        let peak_decay = (-1.0 / (swept::peak_decay(PEAK_DECAY_SECONDS) * self.rate)).exp() as f32;
         for (b, flux) in flux.into_iter().enumerate() {
             self.flux_average[b] += (flux - self.flux_average[b]) * average;
             // Under the absolute gate there is no onset to find; over it the flux is read against
@@ -401,7 +423,9 @@ impl BeatTracker {
             // The peak grows by at most double per hop, so that the first hits after silence do
             // not make the next seconds' look small.
             let peak = self.peak[b];
-            self.peak[b] = (peak * peak_decay).max(hit.min(2.0 * peak)).max(MIN_PEAK);
+            self.peak[b] = (peak * peak_decay)
+                .max(hit.min(2.0 * peak))
+                .max(swept::min_peak(MIN_PEAK));
             let level = f64::from((hit / self.peak[b]).min(1.0));
             self.onset[b] = (self.onset[b] * onset_decay).max(level);
         }
@@ -453,6 +477,41 @@ impl BeatTracker {
     /// 20 s.
     pub fn restart(&mut self) {
         *self = Self::new(self.sample_rate);
+    }
+}
+
+/// The constants of the live onsets above as a sweep (`sweep-literals`, Wave C C2e) may set them;
+/// in every other build they are the constants themselves.
+mod swept {
+    use crate::sweep::{Knob, knob, knob32};
+
+    pub fn flux_average(default: f64) -> f64 {
+        knob(Knob::FluxAverage, default)
+    }
+
+    pub fn onset_decay(default: f64) -> f64 {
+        knob(Knob::OnsetDecay, default)
+    }
+
+    pub fn peak_decay(default: f64) -> f64 {
+        knob(Knob::PeakDecay, default)
+    }
+
+    pub fn min_peak(default: f32) -> f32 {
+        knob32(Knob::MinPeak, default)
+    }
+
+    /// `bands` (`BANDS`) with the three inner edges the sweep may move.
+    pub fn bands(bands: [(f64, f64); 3]) -> [(f64, f64); 3] {
+        let [kick, snare, hat] = bands;
+        [
+            (kick.0, knob(Knob::BandKickHigh, kick.1)),
+            (
+                knob(Knob::BandKickHigh, snare.0),
+                knob(Knob::BandSnareHigh, snare.1),
+            ),
+            (knob(Knob::BandHatLow, hat.0), hat.1),
+        ]
     }
 }
 
@@ -525,7 +584,7 @@ mod tests {
     use super::tests_support::*;
     use super::{
         BIN_LU, BINS, BeatTracker, COMPRESSION, ENERGY_SHORT_SECONDS, FLUX_LAG, HOPS_PER_SECOND,
-        LiveLoudness,
+        INTEGRATED_GATE_LU, LiveLoudness,
     };
     use chart_analyzer::loudness::{FLOOR_LUFS, lufs};
     use std::f64::consts::TAU;
@@ -572,7 +631,7 @@ mod tests {
         let mut played = BeatTracker::new(RATE);
         feed(&mut played, first, &SIZES);
         assert!(played.pending > 0, "the first song ends inside a hop");
-        assert!(played.power_long > 0.0);
+        assert!(played.loud.integrated > 0.0);
         played.restart();
         assert_eq!(feed(&mut played, &second, &SIZES), fresh);
 
@@ -678,6 +737,33 @@ mod tests {
             live.hop(441);
         }
         assert!(live.gated() && live.audible() == 0.0);
+    }
+
+    /// The integrated loudness gates as BS.1770 does (the clause is not read, so the row is `C`):
+    /// 30 s of a 997 Hz tone at -23 LUFS and then 10 s at about -50 LUFS. The quiet blocks are over
+    /// the absolute gate but under the relative one (10 LU under the mean of all), so they are out
+    /// of the integrated loudness, which reads -23; the mean over the absolute gate alone reads
+    /// about -24.2.
+    #[test]
+    fn conformance_the_live_integrated_loudness_leaves_out_blocks_under_the_relative_gate() {
+        let mut live = LiveLoudness::new(44_100, 100.0);
+        for n in 0..4000usize {
+            let amplitude = if n < 3000 {
+                0.1
+            } else {
+                0.1 * 10f64.powf(-27.0 / 20.0)
+            };
+            for i in 0..441 {
+                let t = (n * 441 + i) as f64 / 44_100.0;
+                live.push(&[(amplitude * (TAU * 997.0 * t).sin()) as f32]);
+            }
+            live.hop(441);
+        }
+        assert_eq!(INTEGRATED_GATE_LU, -10.0);
+        let integrated = lufs(live.integrated);
+        let absolute_only = lufs(live.power_sum / live.blocks as f64);
+        assert!((integrated + 23.0).abs() < 0.15, "{integrated}");
+        assert!(absolute_only < integrated - 0.8, "{absolute_only}");
     }
 
     /// `ENERGY_SHORT_SECONDS` is the time constant of the S time weighting: after a second of a

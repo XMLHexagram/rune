@@ -202,8 +202,8 @@ impl HitCounter {
     /// A hit when the strongest live onset rises above [`LIVE_HIT_MIN`].
     fn live_onset(&mut self, rhythm: &Rhythm, song_time: f64, steady: bool) -> (u32, f64) {
         let onset = rhythm.kick.max(rhythm.snare).max(rhythm.hat);
-        let rising = onset >= LIVE_HIT_MIN && !self.above;
-        self.above = onset >= LIVE_HIT_MIN;
+        let rising = onset >= knob(Knob::LiveHitMin, LIVE_HIT_MIN) && !self.above;
+        self.above = onset >= knob(Knob::LiveHitMin, LIVE_HIT_MIN);
         if steady && rising && song_time - self.last_hit >= HIT_GAP {
             self.last_hit = song_time;
             return (1, onset);

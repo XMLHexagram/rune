@@ -1217,7 +1217,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 27] = [
+const WAVE_C: [WaveC; 29] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1537,6 +1537,30 @@ const WAVE_C: [WaveC; 27] = [
         evidence: "test:the_level_time_constants_are_the_iec_impulse_rise_and_fast_fall;anchor:P5-PARAMS.md#wc-c2d",
         commit: "1c5827489",
     },
+    WaveC {
+        // C2e (pre-registered behaviour change, `P5-PARAMS.md#wc-c2e`): the long energy is the integrated loudness.
+        id: "ENERGY_LONG_SECONDS",
+        kind: WaveCKind::StructuralDelete {
+            mechanism_test: "the_long_energy_is_the_integrated_loudness_since_the_song_began",
+        },
+        dest: Dest::Delete,
+        value: "",
+        parent: "",
+        evidence: "test:the_long_energy_is_the_integrated_loudness_since_the_song_began;anchor:P5-PARAMS.md#wc-c2e",
+        commit: "ddf3c5b99",
+    },
+    WaveC {
+        // C2e (`P5-PARAMS.md#wc-c2e`): the gate of the integrated loudness, a new constant.
+        id: "INTEGRATED_GATE_LU",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: BS.1770 relative gate of -10 LU under the mean of the blocks over the absolute gate; the clause is not read, R11)",
+        ),
+        value: "-10.0",
+        parent: "",
+        evidence: "test:conformance_the_live_integrated_loudness_leaves_out_blocks_under_the_relative_gate;anchor:P5-PARAMS.md#wc-c2e",
+        commit: "ddf3c5b99",
+    },
 ];
 
 /// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
@@ -1548,7 +1572,7 @@ const NONE_START_VZ_OUT: usize = 13;
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
 const NONE_CEILING_VZ: usize = 23;
-const NONE_CEILING_VZ_OUT: usize = 7;
+const NONE_CEILING_VZ_OUT: usize = 6;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;
@@ -1567,7 +1591,7 @@ fn effective() -> Vec<Migration> {
 /// The 13 rows of the "Out of scope" table of `PARAMS.md` (the live tracker, `rhythm.rs`) when
 /// Wave C starts. A row that Wave C deletes is no longer in the table, so the scope of a Wave C
 /// entry is read from this list.
-const OUT_OF_SCOPE_IDS: [&str; 16] = [
+const OUT_OF_SCOPE_IDS: [&str; 17] = [
     "HOPS_PER_SECOND",
     "WINDOW_SECONDS",
     "FLUX_LAG",
@@ -1585,6 +1609,8 @@ const OUT_OF_SCOPE_IDS: [&str; 16] = [
     "BLOCK_OVERLAP",
     "BINS",
     "BIN_LU",
+    // A row of Wave C C2e.
+    "INTEGRATED_GATE_LU",
 ];
 
 /// How many Wave C rows leave `none` in scope and out of scope (a new row leaves none).

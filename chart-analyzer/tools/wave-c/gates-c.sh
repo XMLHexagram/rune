@@ -25,6 +25,11 @@
 #              `Params::v1_frozen` is the literal of WC_BASE); the 864-dev and the aux-dev runs are compared
 #              with WC_BASE_RUN and WC_AUX_BASE (R1: stratified, no failing rule; `aux_compare.py` gates a fall of
 #              more than 0.01), and the 285-D of every dev track stays byte-equal (`features-bytes-equal`).
+#              c2de (CP5: C2d signal-layer flash limiter and the melody-note and level fit, C2e live drum fit and the
+#              integrated loudness): as c2abc on the CP4 head, and the analyzer's `src/` is the base's byte for byte
+#              (`chart-analyzer-src-unchanged`: every change of the batch is in `visualizer/`); the full `rhythm_bench`
+#              (A/A and 5 ABBA rounds) always runs (no waiver); `wave_c_c2d`, `wave_c_c2e` and `odd_meter_clock` run,
+#              and `note_calib` reports the three melody domains at the head.
 #   WC_BASE    the Wave B freeze commit W_B (default 6c22f7570)
 #   WC_REPO    the worktree     WC_TARGET   CARGO_TARGET_DIR     WC_TMP   TMPDIR
 #   WC_GATES   output directory (head, status, summary, logs)
@@ -32,8 +37,8 @@
 #              their counts only): pins are checked and the annotation exclusion asserted
 set -u
 STAGE=${WC_STAGE:-c0}
-case $STAGE in c0|c1ab|c1cde|c2abc) ;; *) echo "WC_STAGE is c0, c1ab, c1cde or c2abc, not $STAGE" >&2; exit 2 ;; esac
-R1=0; case $STAGE in c1cde|c2abc) R1=1 ;; esac
+case $STAGE in c0|c1ab|c1cde|c2abc|c2de) ;; *) echo "WC_STAGE is c0, c1ab, c1cde, c2abc or c2de, not $STAGE" >&2; exit 2 ;; esac
+R1=0; case $STAGE in c1cde|c2abc|c2de) R1=1 ;; esac
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=${WC_TARGET:?set WC_TARGET} TMPDIR=${WC_TMP:?set WC_TMP} PYTHONDONTWRITEBYTECODE=1 CARGO_INCREMENTAL=0 GIT_LFS_SKIP_SMUDGE=1
 V=${WC_REPO:?set WC_REPO}; G=${WC_GATES:?set WC_GATES}
 R_BASE=${WC_BASE:-6c22f7570}
@@ -65,13 +70,14 @@ fi
 # C1c-0 made `compat_v1::onset_strength` `pub(crate)` (c0ae77750, the one line of its signature, pre-registered).
 if [ "$STAGE" = c0 ]; then
   run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
-elif [ "$STAGE" = c2abc ]; then
+elif [ "$STAGE" = c2abc ] || [ "$STAGE" = c2de ]; then
   run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
 else
   $GIT diff "$R_BASE"..HEAD -U0 -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/ | /usr/bin/grep -E '^[-+][^-+]' > "$G/compat-v1.changed"
   run compat-v1-only-the-visibility-of-onset-strength test "$(/bin/cat "$G/compat-v1.changed")" = "-fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {
 +pub(crate) fn onset_strength(f: &Front, nf: usize) -> Vec<f64> {"
 fi
+[ "$STAGE" = c2de ] && run chart-analyzer-src-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- chart-analyzer/src)"
 run weights-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- semantic-tone/weights)"
 if [ "$STAGE" = c0 ]; then
   run params-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/params.rs)"
@@ -91,8 +97,9 @@ run test-guard-aux-eval-example $C test -p chart_analyzer --example aux_eval
 run test-visualizer-clock-record $C test -p visualizer --example clock_record
 
 # ---- The tools: each has a selftest, run isolated (-I).
-for t in wc_common plan_structure aux_compare annot_stats bench_noise_floor extract_guitarset extract_groove extract_slakh build_aux_annot build_aux_manifest pin_aux_hashes; do
-  run selftest-$t python3 -I -B "$T/$t.py" --selftest
+for t in build_melody_tracks build_drum_tracks calib_select gen_grid wc_common plan_structure aux_compare annot_stats bench_noise_floor extract_guitarset extract_groove extract_slakh build_aux_annot build_aux_manifest pin_aux_hashes; do
+  tp=$T; case $t in build_melody_tracks|build_drum_tracks|calib_select|gen_grid) tp=visualizer/tools/wave-c ;; esac
+  run selftest-$t python3 -I -B "$tp/$t.py" --selftest
 done
 
 # ---- The default build refuses the holdout and the frozen splits: no `final-test-confirm`.
@@ -124,6 +131,10 @@ if [ "$STAGE" != c0 ]; then
   run test-chart-analyzer-lib $C test --release -p chart_analyzer --lib
   run test-visualizer-lib $C test --release -p visualizer --lib
   run test-visualizer-mechanism $C test --release -p visualizer --test wave_c_c1b
+  if [ "$STAGE" = c2de ]; then
+    run test-visualizer-c2de $C test --release -p visualizer --test wave_c_c2d --test wave_c_c2e --test odd_meter_clock --test engine
+    run test-visualizer-examples $C test --release -p visualizer --examples
+  fi
   run test-chart-analyzer-mechanism $C test --release -p chart_analyzer --test wave_c_c1c --test wave_c_c1d --test wave_c_c2 --test odd_meter
   run test-chart-analyzer-synthetic $C test --release -p chart_analyzer --test synthetic --test synthetic_genres
   run test-chart-analyzer-compat $C test --release -p chart_analyzer --test compat_v1_parity
@@ -167,6 +178,23 @@ if [ "$STAGE" != c0 ]; then
   run live-base-series "$BB/live_eval" run "${common[@]}" --tracks "$TRACKS" --series "$L/series-base" --out "$L/base-series.json"
   run live-head-series "$BIN/live_eval" run "${common[@]}" --tracks "$TRACKS" --series "$L/series-head" --out "$L/head-series.json"
   run live-series-diff-report sh -c "'$BIN/live_eval' series-diff '$L/series-base' '$L/series-head' --md '$L/series-diff.md'; true"
+  if [ "$STAGE" = c2de ]; then
+    # The three melody domains at the head (a grid of the incumbent alone): chart notes and live notes,
+    # `aux-dev` and the SMD dev tracks only (the guards of `note_calib` refuse the rest).
+    NC=$G/note-calib; mkdir -p "$NC"
+    run build-note-calib $C build --release -p visualizer --example note_calib
+    printf '{"points":[{"label":"inc","sets":{}}]}' > "$NC/inc.json"
+    run note-calib-chart "$CARGO_TARGET_DIR/release/examples/note_calib" grid chart --tracks "${WC_NOTE_TRACKS:?set WC_NOTE_TRACKS}" --grid "$NC/inc.json" --charts "${WC_NOTE_CHARTS:?set WC_NOTE_CHARTS}" --split-file "$WC_FROZEN_SPLIT" --manifest "$WC_MANIFEST" --aux-split "$WC_AUX_ROOT/aux-split.json" --aux-manifest "$WC_AUX_ROOT/aux-manifest.json" --workers 6 --out "$NC/chart.json"
+    run note-calib-live "$CARGO_TARGET_DIR/release/examples/note_calib" grid live --tracks "$WC_NOTE_TRACKS" --grid "$NC/inc.json" --split-file "$WC_FROZEN_SPLIT" --manifest "$WC_MANIFEST" --aux-split "$WC_AUX_ROOT/aux-split.json" --aux-manifest "$WC_AUX_ROOT/aux-manifest.json" --workers 6 --out "$NC/live.json"
+    python3 -I -B -c "
+import json,sys
+for m in ('chart','live'):
+    d=json.load(open('$NC/%s.json'%m))['points'][0]['rows']
+    by={}
+    for r in d: by.setdefault(r['domain'],[]).append(r['f50'])
+    print(m,{k:round(sum(v)/len(v),4) for k,v in by.items()})
+" > "$NC/domains.txt" 2>&1
+  fi
   # WC_WAIVE_BENCH_STATIC=1 (c2abc only): the visualizer and the player's playback code are the same bytes as the
   # base's, so the analyzer's change cannot move the live path's time; the 20 rounds are skipped. Refused when
   # `visualizer/` or `playback/` differ from WC_BASE at all. The full run is due again at CP5.
@@ -205,7 +233,7 @@ $GIT log --format='%H%n%B%n----' "$R_BASE"..HEAD > "$G/messages.txt"
 $GIT diff "$R_BASE"..HEAD > "$G/diff.txt"
 $GIT diff "$R_BASE"..HEAD -- '*.rs' '*.sh' '*.py' ':!chart-analyzer/tools/wave-c/gates-c.sh' > "$G/diff-code.txt"
 run no-hardcoded-paths test -z "$(/usr/bin/grep -E '^\+' "$G/diff.txt" | /usr/bin/grep -E '/Vol[u]mes|/Users/hexagr[a]m')"
-run no-pycache test -z "$(find chart-analyzer/tools -name __pycache__)"
+run no-pycache test -z "$(find chart-analyzer/tools visualizer/tools -name __pycache__)"
 run no-test-split-flags test -z "$(/usr/bin/grep -E '^\+' "$G/diff-code.txt" | /usr/bin/grep -E '(--all-features|--features final-test-confirm)')"
 $GIT status --short > "$G/status-at-end.txt"
 [ ! -s "$G/status-at-end.txt" ] && echo "status-clean-at-end rc=0" >> "$S" || echo "status-clean-at-end rc=1" >> "$S"
