@@ -12,7 +12,7 @@
 
 use super::level::Level;
 use crate::moments::{self, Strength};
-use crate::scene::MusicValues;
+use crate::scene::{DYNAMICS_UNKNOWN, MusicValues};
 use std::fmt;
 
 /// How much is heard in this frame's music: 1 from the song's 10th percentile of the loudness
@@ -60,6 +60,10 @@ pub struct Source {
     pub tier: Tier,
     /// One line for the lab.
     pub about: &'static str,
+    /// The value that says "an average song" for a source that is a property of the song: a
+    /// binding's `contrast` widens or narrows its swing by the source's ratio to it (see
+    /// [`super::eval`]). None for every source that is not such a property.
+    pub neutral: Option<f32>,
     read: fn(&MusicValues, &Frame) -> Reading,
 }
 
@@ -106,6 +110,16 @@ impl Source {
     }
 }
 
+impl Source {
+    /// The source with the value that stands for an average song.
+    const fn neutral_at(self, neutral: f32) -> Self {
+        Self {
+            neutral: Some(neutral),
+            ..self
+        }
+    }
+}
+
 const ALL: [bool; 3] = [true, true, true];
 const A_ONLY: [bool; 3] = [true, false, false];
 const A_AND_B: [bool; 3] = [true, true, false];
@@ -123,6 +137,7 @@ const fn level_source(
         levels,
         tier,
         about,
+        neutral: None,
         read,
     }
 }
@@ -140,6 +155,7 @@ const fn event_source(
         levels,
         tier,
         about,
+        neutral: None,
         read,
     }
 }
@@ -441,7 +457,8 @@ pub static SOURCES: &[Source] = &[
         Tier::Core,
         "How widely the loudness of this song moves, 0 to 1: a brick-walled master is low, a solo piano piece high. A property of the song, 0.5 where its range is not known.",
         |m, _| value(m.dynamics),
-    ),
+    )
+    .neutral_at(DYNAMICS_UNKNOWN as f32),
 ];
 
 /// The names of the sources that count events, for messages.

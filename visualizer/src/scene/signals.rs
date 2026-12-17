@@ -9,7 +9,7 @@
 //! the chart is the same as before. A seek, a stall, a new song and the chart arriving fire
 //! nothing.
 
-use crate::chart::{ChartState, DRUMLESS_BELOW, LatestOnset, section_level};
+use crate::chart::{ChartState, DRUMLESS_BELOW, LatestOnset, lifts, section_level};
 use crate::rhythm::Rhythm;
 use crate::sweep::{Knob, knob};
 
@@ -857,7 +857,7 @@ impl Signals {
     fn cues(&mut self, input: &SignalInput, m: &MusicValues, steady: bool, dt: f64) -> u32 {
         self.cue *= (-dt / CUE_DECAY).exp();
         let section = (input.chart.is_some() && m.sections > 0).then(|| {
-            let lift = f64::from(m.section_energy) > self.section_energy + CUE_LIFT;
+            let lift = lifts(self.section_energy, f64::from(m.section_energy));
             if lift {
                 section_cue_strengths()[0]
             } else {

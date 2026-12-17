@@ -2281,6 +2281,29 @@ pub(crate) mod clock_replay {
     }
 }
 
+/// Whether a section of energy `next` lifts over one of energy `prev`: by more than
+/// [`CUE_LIFT`]. The cue of the signal layer and the planner of Auto Mode both read it here, so a
+/// change of what a lift is changes both.
+pub fn lifts(prev: f64, next: f64) -> bool {
+    use crate::scene::signals::CUE_LIFT;
+    next > prev + CUE_LIFT
+}
+
+impl Chart {
+    /// Whether each section of the song starts by a lift (see [`lifts`]) over the one before it.
+    /// The first section has none before it, so it does not. The energies are read as a frame's
+    /// `section_energy` has them (`f32`), so a section reads the same here as in the signal
+    /// layer's cue.
+    pub fn section_lifts(&self) -> Vec<bool> {
+        let energy = |s: &Section| f64::from(s.energy as f32);
+        self.sections
+            .iter()
+            .enumerate()
+            .map(|(i, s)| i > 0 && lifts(energy(&self.sections[i - 1]), energy(s)))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::env;

@@ -353,7 +353,7 @@ mod tests {
             take(bind.get("source"));
             take(bind.get("fallback"));
             if let Some(when) = bind.get("when") {
-                for key in ["mul", "reset", "phase", "on", "from", "to"] {
+                for key in ["mul", "reset", "phase", "on", "from", "to", "contrast"] {
                     take(when.get(key));
                 }
             }
@@ -477,13 +477,19 @@ mod tests {
         }
     }
 
-    /// A hash of what a plan decides: its sections, cuts, looks, moments and hits, and every
-    /// column of the lab's series but those of the signals added after `a86fe6351` (`build`,
-    /// `dynamics`).
-    fn plan_hash(chart: &crate::Chart, scene: &str) -> u64 {
+    /// Three hashes of a plan: of what it decides (its sections, cuts, looks, moments and hits),
+    /// of every column of the lab's series but those of the signals added after `a86fe6351`
+    /// (`build`, `dynamics`), and of the two together (decided first, then the series, as one
+    /// hash: the one `DRUM_PLANS` pinned before it was split in two).
+    fn plan_hashes(chart: &crate::Chart, scene: &str) -> PlanHashes {
         let (plan, columns) =
             crate::plan_builtin(chart, scene, 1, crate::Chances::default()).unwrap();
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let basis = 0xcbf2_9ce4_8422_2325_u64;
+        let mut hashes = PlanHashes {
+            decided: basis,
+            series: basis,
+            both: basis,
+        };
         let decided = format!(
             "{:?}",
             (
@@ -494,18 +500,27 @@ mod tests {
                 &plan.hits
             )
         );
-        fnv(&mut hash, decided.as_bytes());
+        fnv(&mut hashes.decided, decided.as_bytes());
+        fnv(&mut hashes.both, decided.as_bytes());
         let series = plan.series.as_ref().expect("the plan has its series");
         for (c, column) in columns.columns.iter().enumerate() {
             if matches!(column.id.as_str(), "build" | "dynamics") {
                 continue;
             }
-            fnv(&mut hash, column.id.as_bytes());
-            for v in series.column(c) {
-                fnv(&mut hash, &v.to_bits().to_le_bytes());
+            for hash in [&mut hashes.series, &mut hashes.both] {
+                fnv(hash, column.id.as_bytes());
+                for v in series.column(c) {
+                    fnv(hash, &v.to_bits().to_le_bytes());
+                }
             }
         }
-        hash
+        hashes
+    }
+
+    struct PlanHashes {
+        decided: u64,
+        series: u64,
+        both: u64,
     }
 
     /// The hash of each built-in scene's plan over [`drum_chart`], made at `a86fe6351` before the
@@ -529,27 +544,78 @@ mod tests {
         ("Torii Sea", 0x28896ae576256e81),
     ];
 
+    /// What each plan decides over [`drum_chart`] (`PlanHashes::decided`): its sections, cuts,
+    /// looks, moments and hits. Frozen: a change to what a scene decides moves these.
+    const DRUM_DECIDED: &[(&str, u64)] = &[
+        ("Aquarium", 0x6331aa9d615df52b),
+        ("Armillary", 0x5b451cc1e5782ff8),
+        ("Bellamy", 0x6331aa9d615df52b),
+        ("CRT Wall", 0x97cbe3e2b87d3815),
+        ("Emoji Tunnel", 0xea5e88e869a479f9),
+        ("Endless Subway", 0x6331aa9d615df52b),
+        ("Growth", 0x41f536faaed62e52),
+        ("Neon Street", 0x296c435fc3fc3e1c),
+        ("Paperclip", 0x5c25fc05b6401fd1),
+        ("City Craft", 0x6331aa9d615df52b),
+        ("Torii Sea", 0x0dbadb08e8ffb354),
+    ];
+
+    /// The columns of each plan's lab series over [`drum_chart`] (`PlanHashes::series`), without
+    /// the `build` and `dynamics` columns. A column a later change adds or moves re-pins these,
+    /// never `DRUM_DECIDED`. The two together are `DRUM_PLANS`, which this commit keeps: since
+    /// that merged hash still holds, neither half's input moved when the hash was split.
+    const DRUM_SERIES: &[(&str, u64)] = &[
+        ("Aquarium", 0x14d964787528ed74),
+        ("Armillary", 0x4bde8c9f3e27df16),
+        ("Bellamy", 0xf67dd8bd51078144),
+        ("CRT Wall", 0x75b3b587232c45bb),
+        ("Emoji Tunnel", 0x193ea152f04b4aed),
+        ("Endless Subway", 0x522a0c5677b03faf),
+        ("Growth", 0xd4ba87d8053a10dc),
+        ("Neon Street", 0xa810b6d4e45f5def),
+        ("Paperclip", 0x21abe0ef76a2f07a),
+        ("City Craft", 0x14d964787528ed74),
+        ("Torii Sea", 0x27a603ea531d058c),
+    ];
+
     #[test]
     fn every_builtin_scene_plans_the_same_as_before_on_a_drum_chart() {
         let chart = drum_chart();
         let mut now = Vec::new();
         for scene in scenes() {
-            now.push((scene.name.clone(), plan_hash(&chart, &scene.name)));
+            now.push((scene.name.clone(), plan_hashes(&chart, &scene.name)));
         }
         if std::env::var_os("PRINT_PLAN_HASHES").is_some() {
-            for (name, hash) in &now {
-                println!("        ({name:?}, 0x{hash:016x}),");
+            for (name, h) in &now {
+                println!("DECIDED        ({name:?}, 0x{:016x}),", h.decided);
+            }
+            for (name, h) in &now {
+                println!("SERIES        ({name:?}, 0x{:016x}),", h.series);
             }
         }
-        for (name, hash) in &now {
-            let want = DRUM_PLANS.iter().find(|(n, _)| n == name);
+        for (name, hashes) in &now {
+            let find = |table: &'static [(&'static str, u64)]| {
+                table.iter().find(|(n, _)| n == name).map(|(_, h)| h)
+            };
             assert_eq!(
-                Some(hash),
-                want.map(|(_, h)| h),
+                Some(&hashes.both),
+                find(DRUM_PLANS),
                 "the plan of {name} over a drum chart changed"
+            );
+            assert_eq!(
+                Some(&hashes.decided),
+                find(DRUM_DECIDED),
+                "what {name} decides over a drum chart changed"
+            );
+            assert_eq!(
+                Some(&hashes.series),
+                find(DRUM_SERIES),
+                "the series of {name} over a drum chart changed"
             );
         }
         assert_eq!(DRUM_PLANS.len(), now.len());
+        assert_eq!(DRUM_DECIDED.len(), now.len());
+        assert_eq!(DRUM_SERIES.len(), now.len());
     }
 
     /// What a plan over `chart` decides and every column of its series, by column id.

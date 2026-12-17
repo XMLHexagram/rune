@@ -210,6 +210,13 @@ const SPECS: &[Spec] = &[
         several: false,
     },
     Spec {
+        target: "auto.switch",
+        hows: &[],
+        kind: Kind::None,
+        keys: &["gap", "lead"],
+        several: false,
+    },
+    Spec {
         target: "look.change",
         hows: TRIGGER,
         kind: Kind::Event,
@@ -776,6 +783,40 @@ impl DirectorBinds {
     }
 }
 
+/// `auto.switch`: when the visualizer may change the scene by itself (see `auto`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoBinds {
+    /// The least seconds of shown time between two automatic switches.
+    pub(crate) gap: f32,
+    /// Seconds before a switch within which the next scene is built: `director.cadence`'s
+    /// `lead` where `auto.switch` leaves it out.
+    pub(crate) lead: f32,
+}
+
+impl AutoBinds {
+    fn new(binds: &[&Bound], director_lead: f32) -> Result<Self> {
+        let switch = binds
+            .iter()
+            .find(|b| b.spec.target == "auto.switch")
+            .expect("checked");
+        let gap = switch.num("gap", 24.0)?;
+        switch.require(gap >= 0.0, "`when.gap` must not be negative")?;
+        let lead = switch.num("lead", director_lead)?;
+        switch.require(lead >= 0.0, "`when.lead` must not be negative")?;
+        Ok(Self { gap, lead })
+    }
+
+    /// The least seconds of shown time between two automatic switches.
+    pub fn gap(&self) -> f32 {
+        self.gap
+    }
+
+    /// Seconds before a switch within which the next scene is built.
+    pub fn lead(&self) -> f32 {
+        self.lead
+    }
+}
+
 /// `look.change`: when a scene's look changes and over how long (see `scene::looks`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LookBinds {
@@ -986,6 +1027,7 @@ pub struct RuntimeBindings {
     pub director: Arc<DirectorBinds>,
     pub looks: Arc<LookBinds>,
     pub course: CourseBinds,
+    pub auto: AutoBinds,
     rows: Vec<Row>,
     text: String,
 }
@@ -1035,9 +1077,11 @@ impl RuntimeBindings {
                 .filter(|b| b.spec.target.starts_with(prefix))
                 .collect()
         };
+        let director = Arc::new(DirectorBinds::new(&area("director."))?);
         Ok(Self {
             moments: Arc::new(MomentBinds::new(&area("moments."))?),
-            director: Arc::new(DirectorBinds::new(&area("director."))?),
+            auto: AutoBinds::new(&area("auto."), director.lead())?,
+            director,
             looks: Arc::new(LookBinds::new(&area("look."))?),
             course: CourseBinds::new(&area("course."))?,
             rows: bound
@@ -1165,6 +1209,42 @@ pub(crate) mod tests {
             "to = \"next_energy\", lift = 0.25,",
         );
         assert_eq!(custom.director.lift, 0.25);
+    }
+
+    #[test]
+    fn the_auto_lead_is_the_cadence_lead_and_runtime_toml_does_not_repeat_it() {
+        // The `auto.switch` bind holds the gap only: the lead it builds ahead by is the camera's.
+        let table: toml::Table = EMBEDDED.parse().unwrap();
+        let switch = table["bind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["target"].as_str() == Some("auto.switch"))
+            .expect("runtime.toml has an auto.switch bind");
+        let keys: Vec<&String> = switch["when"].as_table().unwrap().keys().collect();
+        assert_eq!(keys, ["gap"]);
+        let embedded = RuntimeBindings::embedded();
+        assert_eq!(
+            embedded.auto.lead().to_bits(),
+            embedded.director.lead().to_bits()
+        );
+        assert_eq!(embedded.auto.gap(), 24.0);
+        // A file that does say it still wins, and the lead follows the cadence's where it does not.
+        let custom = embedded_with("when = { gap = 24.0 }", "when = { gap = 16.0, lead = 7.5 }");
+        assert_eq!((custom.auto.gap(), custom.auto.lead()), (16.0, 7.5));
+        let moved = embedded_with(
+            "seconds = [24.0, 16.0, 10.0], gap = 6.0, lead = 4.0",
+            "seconds = [24.0, 16.0, 10.0], gap = 6.0, lead = 5.0",
+        );
+        assert_eq!(moved.auto.lead(), 5.0);
+        assert!(error_of("when = { gap = 24.0 }", "when = { gap = -1.0 }").contains("`when.gap`"));
+        assert!(
+            error_of(
+                "when = { gap = 24.0 }",
+                "when = { gap = 24.0, lead = -1.0 }"
+            )
+            .contains("`when.lead`")
+        );
     }
 
     #[test]

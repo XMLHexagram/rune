@@ -2,6 +2,8 @@
 //! [`FrameSnapshot`] frames and [`CoverPayload`] updates for Flutter's `FragmentProgram` shader
 //! graph renderer.
 
+#[allow(dead_code, reason = "Auto Mode is wired into the worker in Wave D2")]
+mod auto;
 pub mod bind;
 mod builtin;
 pub mod character;

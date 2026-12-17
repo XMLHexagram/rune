@@ -159,3 +159,15 @@ source = "beats"
 how = "step"
 when = { phase = "clock", push_least = 0.3, beat_seconds = 0.5 }
 fallback = "hits"
+
+# --- Auto Mode: when the visualizer may change the scene by itself (src/auto.rs) ---------------
+
+# Off unless the user turns it on. A switch lands on the start of a section of the chart that the
+# scene on screen does not suit, or that lifts into a label with a scene of its own, by a dissolve.
+# Two automatic switches are at least `gap` seconds of shown time apart, across songs too. What a
+# section start is, and how far ahead the next scene is built, are not repeated here: the
+# planner reads the chart's own section starts and `director.cadence`'s `lead` (a lab may still
+# write `lead` here).
+[[bind]]
+target = "auto.switch"
+when = { gap = 24.0 }

@@ -1,5 +1,6 @@
 //! `scene.toml`: what a scene is made of. See `docs/scenes.md` for every key.
 
+use super::DeviceTier;
 use crate::bind::{Evaluator, Level, find};
 use std::collections::{BTreeMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -101,6 +102,56 @@ pub struct Manifest {
     /// The transitions and lens effects the scene takes (see [`Effects`]).
     #[serde(default)]
     pub effects: Effects,
+    /// How the scene fits Auto Mode, which picks a scene for each part of a song (see
+    /// [`AutoFit`]). Without it the scene suits every part, with or without drums, on any device.
+    #[serde(default)]
+    pub auto: AutoFit,
+}
+
+/// `[auto]`: which parts of a song a scene is picked for when the visualizer changes the scene
+/// by itself, and the least device it runs on. Words only, no numbers. A scene that leaves it out
+/// fits everything.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoFit {
+    /// The tiers of section the scene suits (see [`TIERS`]); empty for all of them.
+    pub tiers: Vec<String>,
+    /// Whether the scene wants drums in the section.
+    pub drums: AutoDrums,
+    /// The weakest device tier the scene may be picked on.
+    pub min_device: DeviceTier,
+}
+
+impl Default for AutoFit {
+    fn default() -> Self {
+        Self {
+            tiers: Vec::new(),
+            drums: AutoDrums::Any,
+            // Any device (the tier type's own default is the best one).
+            min_device: DeviceTier::T0,
+        }
+    }
+}
+
+/// Whether a scene suits a section with drums, one without, or either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoDrums {
+    #[default]
+    Any,
+    With,
+    Without,
+}
+
+impl AutoDrums {
+    /// Whether a scene that wants `self` suits a section that has drums (`drums`) or has none.
+    pub fn suits(self, drums: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::With => drums,
+            Self::Without => !drums,
+        }
+    }
 }
 
 /// The inputs a scene requires to produce the picture it was designed for.
@@ -970,6 +1021,12 @@ impl Manifest {
                 );
             }
         }
+        for tier in &self.auto.tiers {
+            ensure!(
+                TIERS.contains(&tier.as_str()),
+                "[auto]: tiers takes \"quiet\", \"normal\" and \"high\", not {tier:?}"
+            );
+        }
         ensure!(
             self.shots.is_empty() || self.shots.iter().any(|shot| shot.weight > 0.0),
             "the [[shot]]s all have weight = 0, so the director could never pick one: give at least one a weight above 0"
@@ -1704,5 +1761,34 @@ fallback = { value = 0.25 }
                 && message.contains("lens"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn an_auto_table_is_optional_and_holds_words_only() {
+        let manifest = |extra: &str| Manifest::parse(&format!("{SMALL}\n{extra}"));
+        // Left out: every tier, with or without drums, on any device.
+        let none = manifest("").unwrap();
+        assert!(none.auto.tiers.is_empty());
+        assert_eq!(none.auto.drums, AutoDrums::Any);
+        assert_eq!(none.auto.min_device, DeviceTier::T0);
+        let fit = manifest(
+            "[auto]\ntiers = [\"quiet\", \"normal\"]\ndrums = \"with\"\nmin_device = \"t2\"",
+        )
+        .unwrap()
+        .auto;
+        assert_eq!(fit.tiers, ["quiet", "normal"]);
+        assert_eq!(fit.drums, AutoDrums::With);
+        assert_eq!(fit.min_device, DeviceTier::T2);
+        assert!(AutoDrums::With.suits(true) && !AutoDrums::With.suits(false));
+        assert!(AutoDrums::Without.suits(false) && !AutoDrums::Without.suits(true));
+        assert!(AutoDrums::Any.suits(true) && AutoDrums::Any.suits(false));
+        for bad in [
+            "[auto]\ntiers = [\"loud\"]",
+            "[auto]\ndrums = \"some\"",
+            "[auto]\nmin_device = \"t9\"",
+            "[auto]\nweight = 2",
+        ] {
+            assert!(manifest(bad).is_err(), "{bad}");
+        }
     }
 }
