@@ -1,9 +1,10 @@
 {
+ "bootstrap": "cluster by group (player, song, performer), B=2000; the guitarset domain has no drums and is not scored, only its false alarms",
  "groups": {
   "d1": {
    "agree": 2,
    "chosen": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
-   "chosen_J": 0.3890640349098244,
+   "chosen_J": 0.5835960523647366,
    "chosen_sets": {
     "BAND_HAT_LOW": 7000.0,
     "BAND_KICK_HIGH": 112.0,
@@ -12,21 +13,15 @@
    "domains": {
     "groove": {
      "delta": 0.0027778979818279268,
-     "lower": -0.0030054954241415816,
+     "lower": -0.0035713160910496797,
      "n": 120,
-     "upper": 0.008678318420698388
-    },
-    "guitarset": {
-     "delta": 0.0,
-     "lower": 0.0,
-     "n": 60,
-     "upper": 0.0
+     "upper": 0.01191946940367578
     },
     "slakh": {
      "delta": 0.007518522489687701,
-     "lower": 0.0020408647874658463,
+     "lower": 0.001938705054008667,
      "n": 120,
-     "upper": 0.012896053448163807
+     "upper": 0.013024327556684394
     }
    },
    "edges": {
@@ -62,11 +57,10 @@
    },
    "folds": 5,
    "group": "d1",
-   "incumbent_J": 0.3839297447672679,
+   "incumbent_J": 0.5758946171509018,
    "incumbent_n_est": 32635,
    "insample_delta": {
     "groove": 0.003072716656190556,
-    "guitarset": 0.0,
     "slakh": 0.012330153771478695
    },
    "interior": true,
@@ -77,16 +71,20 @@
     "slakh": 1.0085203464009684
    },
    "oof_ci": [
-    0.0008635492076237743,
-    0.006113409840693053
+    0.0010198642763288091,
+    0.010458540956163286
    ],
-   "oof_delta": 0.003432140157171876,
-   "p_one_sided": 0.14942528735632185,
+   "oof_delta": 0.005148210235757814,
+   "p_one_sided": 0.07446276861569215,
    "points": 125,
    "response": 0.6766666666666666,
+   "scored_domains": [
+    "groove",
+    "slakh"
+   ],
    "top": [
     {
-     "J": 0.3890640349098244,
+     "J": 0.5835960523647366,
      "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
      "n_est": 32895,
      "sets": {
@@ -96,7 +94,7 @@
      }
     },
     {
-     "J": 0.3889088189299181,
+     "J": 0.5833632283948771,
      "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=7000",
      "n_est": 32961,
      "sets": {
@@ -106,7 +104,7 @@
      }
     },
     {
-     "J": 0.3888085651805006,
+     "J": 0.5832128477707509,
      "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=7000",
      "n_est": 33025,
      "sets": {
@@ -116,7 +114,7 @@
      }
     },
     {
-     "J": 0.38875112258606564,
+     "J": 0.5831266838790985,
      "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=7000",
      "n_est": 33075,
      "sets": {
@@ -126,7 +124,7 @@
      }
     },
     {
-     "J": 0.3885195955931229,
+     "J": 0.5827793933896843,
      "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=10000",
      "n_est": 32807,
      "sets": {
@@ -136,7 +134,7 @@
      }
     },
     {
-     "J": 0.3883829141851794,
+     "J": 0.5825743712777691,
      "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=5600,BAND_HAT_LOW=10000",
      "n_est": 32885,
      "sets": {
@@ -146,7 +144,7 @@
      }
     },
     {
-     "J": 0.3881986416579093,
+     "J": 0.5822979624868639,
      "label": "BAND_KICK_HIGH=112,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=10000",
      "n_est": 32923,
      "sets": {
@@ -156,7 +154,7 @@
      }
     },
     {
-     "J": 0.38813912246797283,
+     "J": 0.5822086837019592,
      "label": "BAND_KICK_HIGH=80,BAND_SNARE_HIGH=4000,BAND_HAT_LOW=10000",
      "n_est": 32985,
      "sets": {
@@ -170,7 +168,7 @@
   "d2": {
    "agree": 3,
    "chosen": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
-   "chosen_J": 0.3949133627454504,
+   "chosen_J": 0.5923700441181756,
    "chosen_sets": {
     "FLUX_AVERAGE_SECONDS": 6.0,
     "LIVE_HIT_MIN": 0.25,
@@ -179,21 +177,15 @@
    "domains": {
     "groove": {
      "delta": 0.018823370836720595,
-     "lower": 0.01014373653341973,
+     "lower": 0.010277122781885964,
      "n": 120,
-     "upper": 0.02802314979482667
-    },
-    "guitarset": {
-     "delta": 0.0,
-     "lower": 0.0,
-     "n": 60,
-     "upper": 0.0
+     "upper": 0.031353355523897015
     },
     "slakh": {
      "delta": 0.011051088307287528,
-     "lower": 0.0029471294635495136,
+     "lower": 0.002863042049100395,
      "n": 120,
-     "upper": 0.019342762088242867
+     "upper": 0.018968963274859012
     }
    },
    "edges": {
@@ -229,11 +221,10 @@
    },
    "folds": 5,
    "group": "d2",
-   "incumbent_J": 0.3839297447672679,
+   "incumbent_J": 0.5758946171509018,
    "incumbent_n_est": 32635,
    "insample_delta": {
     "groove": 0.021659428110611664,
-    "guitarset": 0.0,
     "slakh": 0.01129142582393573
    },
    "interior": false,
@@ -244,16 +235,20 @@
     "slakh": 1.1739919918055686
    },
    "oof_ci": [
-    0.005933498271044006,
-    0.014127820876180206
+    0.009035603733216976,
+    0.022507147699575247
    ],
-   "oof_delta": 0.009958153048002709,
+   "oof_delta": 0.014937229572004062,
    "p_one_sided": 0.0004997501249375312,
    "points": 125,
    "response": 0.83,
+   "scored_domains": [
+    "groove",
+    "slakh"
+   ],
    "top": [
     {
-     "J": 0.3949133627454504,
+     "J": 0.5923700441181756,
      "label": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
      "n_est": 37603,
      "sets": {
@@ -263,7 +258,7 @@
      }
     },
     {
-     "J": 0.3948810236506703,
+     "J": 0.5923215354760054,
      "label": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
      "n_est": 37682,
      "sets": {
@@ -273,7 +268,7 @@
      }
     },
     {
-     "J": 0.39475864098298813,
+     "J": 0.5921379614744822,
      "label": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=3,LIVE_HIT_MIN=0.25",
      "n_est": 37662,
      "sets": {
@@ -283,7 +278,7 @@
      }
     },
     {
-     "J": 0.3947057569061591,
+     "J": 0.5920586353592386,
      "label": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=3,LIVE_HIT_MIN=0.25",
      "n_est": 37743,
      "sets": {
@@ -293,7 +288,7 @@
      }
     },
     {
-     "J": 0.3946724367998078,
+     "J": 0.5920086551997117,
      "label": "FLUX_AVERAGE_SECONDS=12,MIN_PEAK=6,LIVE_HIT_MIN=0.25",
      "n_est": 37589,
      "sets": {
@@ -303,7 +298,7 @@
      }
     },
     {
-     "J": 0.3946442060310494,
+     "J": 0.5919663090465741,
      "label": "FLUX_AVERAGE_SECONDS=3,MIN_PEAK=4.2,LIVE_HIT_MIN=0.25",
      "n_est": 37669,
      "sets": {
@@ -313,7 +308,7 @@
      }
     },
     {
-     "J": 0.3946061429346721,
+     "J": 0.5919092144020082,
      "label": "FLUX_AVERAGE_SECONDS=6,MIN_PEAK=6,LIVE_HIT_MIN=0.25",
      "n_est": 37503,
      "sets": {
@@ -323,7 +318,7 @@
      }
     },
     {
-     "J": 0.39449286300061703,
+     "J": 0.5917392945009256,
      "label": "FLUX_AVERAGE_SECONDS=3,MIN_PEAK=3,LIVE_HIT_MIN=0.25",
      "n_est": 37713,
      "sets": {
@@ -337,7 +332,7 @@
   "d3": {
    "agree": 2,
    "chosen": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
-   "chosen_J": 0.38921598308670186,
+   "chosen_J": 0.5838239746300528,
    "chosen_sets": {
     "ONSET_DECAY_SECONDS": 0.06,
     "PEAK_DECAY_SECONDS": 1.25
@@ -345,21 +340,15 @@
    "domains": {
     "groove": {
      "delta": 0.008028109738652851,
-     "lower": 0.001249168006519645,
+     "lower": 0.001013016747330876,
      "n": 120,
-     "upper": 0.01621413898781657
-    },
-    "guitarset": {
-     "delta": 0.0,
-     "lower": 0.0,
-     "n": 60,
-     "upper": 0.0
+     "upper": 0.017247278746627296
     },
     "slakh": {
      "delta": 0.004539099562726864,
-     "lower": -0.0024017096212002485,
+     "lower": -0.0022959276179422322,
      "n": 120,
-     "upper": 0.011111631415799076
+     "upper": 0.011033574817384723
     }
    },
    "edges": {
@@ -389,11 +378,10 @@
    },
    "folds": 5,
    "group": "d3",
-   "incumbent_J": 0.3839297447672679,
+   "incumbent_J": 0.5758946171509018,
    "incumbent_n_est": 32635,
    "insample_delta": {
     "groove": 0.010656855894784215,
-    "guitarset": 0.0,
     "slakh": 0.005201859063517448
    },
    "interior": false,
@@ -404,16 +392,20 @@
     "slakh": 1.164540460005587
    },
    "oof_ci": [
-    0.0010814232316919232,
-    0.007573189618497383
+    0.001367874072145636,
+    0.011988889139901086
    ],
-   "oof_delta": 0.004189069767126572,
-   "p_one_sided": 0.08545727136431784,
+   "oof_delta": 0.006283604650689858,
+   "p_one_sided": 0.041979010494752625,
    "points": 25,
    "response": 0.7966666666666666,
+   "scored_domains": [
+    "groove",
+    "slakh"
+   ],
    "top": [
     {
-     "J": 0.38921598308670186,
+     "J": 0.5838239746300528,
      "label": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=1.25",
      "n_est": 37194,
      "sets": {
@@ -422,7 +414,7 @@
      }
     },
     {
-     "J": 0.38912798937020304,
+     "J": 0.5836919840553045,
      "label": "ONSET_DECAY_SECONDS=0.06,PEAK_DECAY_SECONDS=2.5",
      "n_est": 34901,
      "sets": {
@@ -431,7 +423,7 @@
      }
     },
     {
-     "J": 0.3883182228371788,
+     "J": 0.5824773342557682,
      "label": "ONSET_DECAY_SECONDS=0.12,PEAK_DECAY_SECONDS=2.5",
      "n_est": 34944,
      "sets": {
@@ -440,7 +432,7 @@
      }
     },
     {
-     "J": 0.38809036304316463,
+     "J": 0.5821355445647469,
      "label": "ONSET_DECAY_SECONDS=0.12,PEAK_DECAY_SECONDS=1.25",
      "n_est": 37029,
      "sets": {
@@ -449,7 +441,7 @@
      }
     },
     {
-     "J": 0.38700206789312297,
+     "J": 0.5805031018396845,
      "label": "ONSET_DECAY_SECONDS=0.03,PEAK_DECAY_SECONDS=1.25",
      "n_est": 36919,
      "sets": {
@@ -458,7 +450,7 @@
      }
     },
     {
-     "J": 0.38517346484270104,
+     "J": 0.5777601972640516,
      "label": "ONSET_DECAY_SECONDS=0.03,PEAK_DECAY_SECONDS=2.5",
      "n_est": 34461,
      "sets": {
@@ -467,7 +459,7 @@
      }
     },
     {
-     "J": 0.3843923079946898,
+     "J": 0.5765884619920347,
      "label": "ONSET_DECAY_SECONDS=0.015,PEAK_DECAY_SECONDS=1.25",
      "n_est": 36386,
      "sets": {
@@ -476,7 +468,7 @@
      }
     },
     {
-     "J": 0.38406109092171503,
+     "J": 0.5760916363825725,
      "label": "ONSET_DECAY_SECONDS=0.12,PEAK_DECAY_SECONDS=5",
      "n_est": 32842,
      "sets": {
@@ -494,11 +486,11 @@
    "group": "d1",
    "holm_pass": false,
    "holm_threshold": 0.025,
-   "oof_delta": 0.003432140157171876,
-   "p": 0.14942528735632185,
+   "oof_delta": 0.005148210235757814,
+   "p": 0.07446276861569215,
    "why": [
     "only 2 of 5 folds choose it",
-    "Holm: p 0.1494 over 0.0250"
+    "Holm: p 0.0745 over 0.0250"
    ]
   },
   {
@@ -507,7 +499,7 @@
    "group": "d2",
    "holm_pass": true,
    "holm_threshold": 0.008333333333333333,
-   "oof_delta": 0.009958153048002709,
+   "oof_delta": 0.014937229572004062,
    "p": 0.0004997501249375312,
    "why": [
     "the optimum is at an edge of the grid",
@@ -521,12 +513,12 @@
    "group": "d3",
    "holm_pass": false,
    "holm_threshold": 0.0125,
-   "oof_delta": 0.004189069767126572,
-   "p": 0.08545727136431784,
+   "oof_delta": 0.006283604650689858,
+   "p": 0.041979010494752625,
    "why": [
     "the optimum is at an edge of the grid",
     "only 2 of 5 folds choose it",
-    "Holm: p 0.0855 over 0.0125",
+    "Holm: p 0.0420 over 0.0125",
     "false alarms on the real recordings x1.14, over x1.10"
    ]
   }

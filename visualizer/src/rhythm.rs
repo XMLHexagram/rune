@@ -1,5 +1,5 @@
 //! A real-time onset tracker, so that scenes can move with the music's drums and loudness: the
-//! onsets of three drum-like bands and the loudness of the last second against the last twenty.
+//! onsets of three drum-like bands and the loudness of the last second against the song so far.
 //!
 //! The method is the textbook one (Müller, *Fundamentals of Music Processing*, ch. 6):
 //!
@@ -8,7 +8,7 @@
 //!    Widmer 2013), summed over three bands: kick (30 to 160 Hz), snare and the rest (160 Hz to
 //!    4 kHz) and hats (5 to 16 kHz). Each band is divided by its own running average, so a quiet
 //!    track and a loud one look alike.
-//! 2. **Energy.** The K-weighted power of the last second against that of the last twenty.
+//! 2. **Energy.** The K-weighted power of the last second against the loudness integrated since the song began.
 //! 3. **Loudness gate.** The K-weighted momentary loudness (400 ms blocks every 100 ms, EBU Tech
 //!    3341) of the song so far in a histogram of 0.1 LU bins (libebur128's), for the absolute gate
 //!    of BS.1770-5 (-70 LUFS) and the 10th percentile of what is above the relative gate (`audible`).
@@ -46,7 +46,7 @@ pub struct Rhythm {
     pub kick: f64,
     pub snare: f64,
     pub hat: f64,
-    /// Loudness of the last second against the last 20 seconds: about 1, more in a chorus or a
+    /// Loudness of the last second against the song so far (integrated): about 1, more in a chorus or a
     /// drop, less in a break. 0 in silence.
     pub energy: f64,
     /// How much is heard, 0 to 1: the momentary loudness against the song's 10th percentile above
@@ -216,7 +216,7 @@ impl LiveLoudness {
     }
 
     /// The integrated power: the mean of the blocks over the relative gate, each at the energy of its
-    /// bin's lower edge, as libebur128 sums its histogram; until [`SHORT_TERM_S`] of blocks are
+    /// bin's lower edge; until [`SHORT_TERM_S`] of blocks are
     /// over the absolute gate, the mean of those blocks alone.
     fn integrate(&self) -> f64 {
         let mean = self.power_sum / self.blocks as f64;
@@ -645,7 +645,7 @@ mod tests {
     /// A change of song at the same sample rate (`playback.generation`, `lib.rs`): after
     /// `restart` the second song's whole output is that of a tracker made for it, bit for bit,
     /// however the first ended: here in the middle of a hop, after empty frames, with a loud song
-    /// behind a quiet one. Without the restart the 20 s power average of the first song is still
+    /// behind a quiet one. Without the restart the integrated loudness of the first song is still
     /// there (the test says so, so that it can fail).
     #[test]
     fn a_new_song_at_the_same_rate_starts_the_tracker_over() {

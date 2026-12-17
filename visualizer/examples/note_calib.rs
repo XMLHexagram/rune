@@ -1,6 +1,6 @@
 //! The melody-note fit of Wave C C2d (S12): the note streams of the visualizer scored against the
 //! melody onsets of three domains (GuitarSet solos, the Slakh melody stems, SMD piano), over a grid
-//! of the seven constants of `visualizer::sweep`, with every track decoded or analysed once.
+//! of the constants of `visualizer::sweep` (the note and level ones), with every track decoded or analysed once.
 //!
 //! ```text
 //! note_calib analyze --tracks T.json --charts DIR --split-file F --manifest M --aux-split A --aux-manifest AM
@@ -160,6 +160,7 @@ fn grid(mode: &str, args: &[String]) -> Result<()> {
             let mut row = score(&truths[i], &est);
             row["key"] = json!(tracks[i].key);
             row["domain"] = json!(tracks[i].domain);
+            row["group"] = json!(tracks[i].group);
             row["fold"] = json!(tracks[i].fold);
             Ok(row)
         })?;

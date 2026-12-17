@@ -1,5 +1,6 @@
-//! The note constants of the visualizer made sweepable for Phase 5d (design 5.3 and 5.4, V3 and
-//! L4), and the live onset constants of Wave C C2e. Each is read through [`knob`] (or [`knob32`]) with its own value as the default.
+//! The note and level constants of the visualizer made sweepable for Phase 5d (design 5.3 and 5.4,
+//! V3 and L4) and Wave C C2d, and the live onset constants of Wave C C2e. Each is read through
+//! [`knob`] (or [`knob32`]) with its own value as the default.
 //!
 //! In every normal build the two functions are `#[inline(always)]` and return the default: the
 //! compiled code is the constant's. With the cargo feature `sweep-literals` (only `note_eval` is

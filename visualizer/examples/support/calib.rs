@@ -27,6 +27,8 @@ pub struct Track {
     pub key: String,
     pub audio: PathBuf,
     pub domain: String,
+    /// The player, the song or the performer the bootstrap resamples as one.
+    pub group: String,
     pub fold: u64,
     /// Melody onsets (a list) or drum onsets by class (an object).
     pub truth: Value,
@@ -54,6 +56,7 @@ pub fn read_tracks(path: &Path) -> Result<Vec<Track>> {
                 key: s("key")?,
                 audio: PathBuf::from(s("audio")?),
                 domain: s("domain")?,
+                group: s("group")?,
                 fold: e["fold"].as_u64().context("fold")?,
                 truth: e["truth"].clone(),
             })

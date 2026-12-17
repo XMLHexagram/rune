@@ -24,8 +24,8 @@ const RANGE_DB: f32 = 70.0;
 const PEAK_FALL_DB: f32 = 3.0;
 /// Bands of the live levels, in Hz.
 const BANDS: [(f32, f32); 3] = [(20.0, 250.0), (250.0, 4_000.0), (4_000.0, 16_000.0)];
-/// Time constants of the levels: rising, falling, and the long average they are measured against.
-const LEVEL_ATTACK: f32 = 0.035;
+/// Time constants of the levels: rising, falling (`LEVEL_RELEASE` is the IEC 61672-1 F time weighting, 125 ms), and the long average they are measured against.
+const LEVEL_ATTACK: f32 = 0.03;
 const LEVEL_RELEASE: f32 = 0.125;
 const LEVEL_AVERAGE: f32 = 5.0;
 /// The perceived speed: the spectrum's change over this many seconds, measured this often, up to
@@ -641,11 +641,12 @@ mod tests {
         );
     }
 
-    /// `LEVEL_ATTACK` and `LEVEL_RELEASE` are the time constants of the IEC 61672-1 time weightings
-    /// I (rise, 35 ms) and F (fall, 125 ms).
+    /// `LEVEL_RELEASE` is the time constant of the IEC 61672-1 F (fast) time weighting, 125 ms.
+    /// `LEVEL_ATTACK` is not the standard's I (35 ms): on its own that was worse than 0.03 s on
+    /// the real recordings (`P5-PARAMS.md#wc-c2d`).
     #[test]
-    fn the_level_time_constants_are_the_iec_impulse_rise_and_fast_fall() {
-        assert_eq!(LEVEL_ATTACK, 0.035);
+    fn the_level_release_is_the_iec_fast_fall() {
         assert_eq!(LEVEL_RELEASE, 0.125);
+        assert_eq!(LEVEL_ATTACK, 0.03);
     }
 }

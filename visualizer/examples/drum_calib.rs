@@ -148,6 +148,7 @@ fn grid(args: &[String]) -> Result<()> {
             let mut row = score(&tracks[i].truth, &told, max_seconds);
             row["key"] = json!(tracks[i].key);
             row["domain"] = json!(tracks[i].domain);
+            row["group"] = json!(tracks[i].group);
             row["fold"] = json!(tracks[i].fold);
             Ok(row)
         })?;

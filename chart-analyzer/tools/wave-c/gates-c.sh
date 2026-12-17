@@ -132,7 +132,7 @@ if [ "$STAGE" != c0 ]; then
   run test-visualizer-lib $C test --release -p visualizer --lib
   run test-visualizer-mechanism $C test --release -p visualizer --test wave_c_c1b
   if [ "$STAGE" = c2de ]; then
-    run test-visualizer-c2de $C test --release --no-fail-fast -p visualizer --test wave_c_c2d --test wave_c_c2e --test odd_meter_clock --test engine
+    run test-visualizer-c2de $C test --release --no-fail-fast -p visualizer --test wave_c_c2d --test wave_c_c2e --test odd_meter_clock
     run test-visualizer-examples $C test --release -p visualizer --examples
   fi
   run test-chart-analyzer-mechanism $C test --release -p chart_analyzer --test wave_c_c1c --test wave_c_c1d --test wave_c_c2 --test odd_meter

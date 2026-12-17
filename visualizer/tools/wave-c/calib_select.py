@@ -4,7 +4,9 @@
 For one group of at most 3 fields and its grid (`note_calib grid ... --out G.json`):
 
 1. The objective of a point on a set of tracks is the macro mean over the domains of the mean F of
-   the tracks of the domain (each domain counts once, whatever its size).
+   the tracks of the domain (each domain counts once, whatever its size). A domain with no truth at
+   all (`n_truth` is 0 on every track: the real recordings of C2e have no drums) is left out of the
+   objective and the bootstrap; it only counts in `n_est_ratio`, its false alarms.
 2. `chosen`: the point of the highest objective on all tracks. `interior`: in none of the fields it
    is the least or the greatest value of the grid (an edge is `swept, unstable`).
 3. For each outer fold k: the point of the highest objective on the tracks of the other folds, and
@@ -12,7 +14,8 @@ For one group of at most 3 fields and its grid (`note_calib grid ... --out G.jso
    tracks have one out-of-fold change each. `agree`: the number of folds whose point is `chosen`.
 4. `response`: the share of tracks whose number of estimated notes at `chosen` is not the
    incumbent's (the counter in the branch).
-5. The cluster bootstrap (groups resampled within each domain, B = 2000, seed fixed) of the
+5. The cluster bootstrap (the `group` of a row - a player, a song, a performer - resampled as one
+   within each domain, B = 2000, seed fixed) of the
    out-of-fold macro change `delta` and of each domain's: `p` is the share of resamples with
    `delta <= MARGIN` (one-sided H0: delta <= 0.002), the lower bound of a domain is its 2.5th
    percentile.
@@ -60,6 +63,14 @@ def objective(point, keys, domain_of, metric="f50"):
     return macro(by)
 
 
+def scored_domains(rows):
+    """The domains with any truth: a row without `n_truth` (a melody grid) counts as having it."""
+    truth = {}
+    for r in rows.values():
+        truth[r["domain"]] = truth.get(r["domain"], 0) + r.get("n_truth", 1)
+    return {d for d, n in truth.items() if n > 0}
+
+
 def edges(points, fields):
     """`{field: (least, greatest)}` of the values a field takes on the grid."""
     out = {}
@@ -94,11 +105,13 @@ def pct(sorted_vals, q):
 
 def select(doc, points, fields, group_name, incumbent="inc"):
     inc = points[incumbent]
-    keys = sorted(inc["rows"])
+    all_keys = sorted(inc["rows"])
     rows0 = inc["rows"]
-    domain_of = {k: rows0[k]["domain"] for k in keys}
+    domain_of = {k: rows0[k]["domain"] for k in all_keys}
+    scored = scored_domains(rows0)
+    keys = [k for k in all_keys if domain_of[k] in scored]
     fold_of = {k: rows0[k]["fold"] for k in keys}
-    group_of = {k: k for k in keys}
+    group_of = {k: rows0[k].get("group", k) for k in keys}
     labels = [l for l in points if l != incumbent and not l.startswith("iec:")]
     best = lambda ks: max(labels, key=lambda l: (objective(points[l], ks, domain_of), l))  # noqa: E731
     chosen = best(keys)
@@ -119,11 +132,11 @@ def select(doc, points, fields, group_name, incumbent="inc"):
             delta[k] = points[pick]["rows"][k]["f50"] - inc["rows"][k]["f50"]
     agree = sum(1 for l in fold_choice.values() if l == chosen)
     changed = sum(
-        1 for k in keys if points[chosen]["rows"][k]["n_est"] != inc["rows"][k]["n_est"]
+        1 for k in all_keys if points[chosen]["rows"][k]["n_est"] != inc["rows"][k]["n_est"]
     )
-    response = changed / len(keys)
+    response = changed / len(all_keys)
     rng = random.Random(SEED)
-    macros, per = boot(delta, {k: group_of[k] for k in keys}, domain_of, rng)
+    macros, per = boot(delta, group_of, domain_of, rng)
     macros.sort()
     by = {}
     for k, d in delta.items():
@@ -151,7 +164,7 @@ def select(doc, points, fields, group_name, incumbent="inc"):
                 "label": l,
                 "sets": points[l]["sets"],
                 "J": objective(points[l], keys, domain_of),
-                "n_est": sum(points[l]["rows"][k]["n_est"] for k in keys),
+                "n_est": sum(points[l]["rows"][k]["n_est"] for k in all_keys),
             }
             for l in labels
         ),
@@ -176,19 +189,19 @@ def select(doc, points, fields, group_name, incumbent="inc"):
         best_share = 0.0
         for group in slices.values():
             ref = next((l for l in group if all(
-                points[l]["rows"][k]["n_est"] == inc["rows"][k]["n_est"] for k in keys)), None)
+                points[l]["rows"][k]["n_est"] == inc["rows"][k]["n_est"] for k in all_keys)), None)
             if ref is None:
                 continue
             for l in group:
-                share = sum(1 for k in keys if points[l]["rows"][k]["n_est"] != inc["rows"][k]["n_est"]) / len(keys)
+                share = sum(1 for k in all_keys if points[l]["rows"][k]["n_est"] != inc["rows"][k]["n_est"]) / len(all_keys)
                 best_share = max(best_share, share)
         field_response[f] = best_share
     # The estimates at `chosen` against the incumbent's, by domain: a domain with no truth (the real
     # recordings of C2e have no drums) reads this as its false alarms.
     n_ratio = {}
     for d in sorted(set(domain_of.values())):
-        a = sum(inc["rows"][k]["n_est"] for k in keys if domain_of[k] == d)
-        b = sum(points[chosen]["rows"][k]["n_est"] for k in keys if domain_of[k] == d)
+        a = sum(inc["rows"][k]["n_est"] for k in all_keys if domain_of[k] == d)
+        b = sum(points[chosen]["rows"][k]["n_est"] for k in all_keys if domain_of[k] == d)
         n_ratio[d] = (b / a) if a else None
     return {
         "n_est_ratio": n_ratio,
@@ -197,7 +210,8 @@ def select(doc, points, fields, group_name, incumbent="inc"):
         "group": group_name,
         "fields": fields,
         "incumbent_J": objective(inc, keys, domain_of),
-        "incumbent_n_est": sum(inc["rows"][k]["n_est"] for k in keys),
+        "incumbent_n_est": sum(inc["rows"][k]["n_est"] for k in all_keys),
+        "scored_domains": sorted(scored),
         "chosen": chosen,
         "chosen_sets": points[chosen]["sets"],
         "chosen_J": objective(points[chosen], keys, domain_of),
@@ -258,10 +272,13 @@ def verdict(r, h):
 def compare(points, a, b, incumbent="inc"):
     """Non-inferiority of point `b` against point `a` (no fit): the paired change per domain and its
     bootstrap interval."""
-    keys = sorted(points[a]["rows"])
+    scored = scored_domains(points[a]["rows"])
+    keys = sorted(k for k, r in points[a]["rows"].items() if r["domain"] in scored)
     domain_of = {k: points[a]["rows"][k]["domain"] for k in keys}
     delta = {k: points[b]["rows"][k]["f50"] - points[a]["rows"][k]["f50"] for k in keys}
-    macros, per = boot(delta, {k: k for k in keys}, domain_of, random.Random(SEED))
+    macros, per = boot(
+        delta, {k: points[a]["rows"][k].get("group", k) for k in keys}, domain_of, random.Random(SEED)
+    )
     macros.sort()
     by = {}
     for k, d in delta.items():
@@ -321,6 +338,17 @@ def selftest():
     assert ok, why
     c = compare(points, "inc", "a")
     assert c["noninferior"] and abs(c["delta"] - 0.05) < 1e-9
+    # The cluster bootstrap resamples a group as one: tracks of one group move together, so the
+    # interval of 40 tracks in 2 groups is wider than that of 40 tracks in 40 groups.
+    delta = {f"t{i}": (0.1 if i < 20 else -0.1) for i in range(40)}
+    dom = {k: "d" for k in delta}
+    wide, _ = boot(delta, {k: ("a" if int(k[1:]) < 20 else "b") for k in delta}, dom, random.Random(2))
+    narrow, _ = boot(delta, {k: k for k in delta}, dom, random.Random(2))
+    assert max(wide) - min(wide) > 1.5 * (max(narrow) - min(narrow))
+    # A domain with no truth is not scored (only its false alarms count).
+    rows = {"x": {"domain": "real", "n_truth": 0}, "y": {"domain": "music", "n_truth": 5},
+            "z": {"domain": "mel"}}
+    assert scored_domains(rows) == {"music", "mel"}
     print("selftest ok")
     return 0
 

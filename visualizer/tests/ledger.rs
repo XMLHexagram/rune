@@ -1217,7 +1217,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 29] = [
+const WAVE_C: [WaveC; 28] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1506,7 +1506,7 @@ const WAVE_C: [WaveC; 29] = [
         id: "FLASH_COUNT",
         kind: WaveCKind::NewRow,
         dest: Dest::Class(
-            "C (derivation: WCAG 2.3.1 count, 3 flashes/s, applied conservatively to every flash-capable signal event as a signal-layer upper bound; pixel-level 10-degree luminance & red-flash WCAG 2.2 SC 2.3.1 is a separate Flutter/Shader track)",
+            "C (derivation: WCAG 2.3.1 count, 3 flashes/s, applied to cues, impacts and notes at the signal layer (hits and director hard cuts are outside this limiter); pixel-level 10-degree luminance & red-flash WCAG 2.2 SC 2.3.1 is a separate Flutter/Shader track)",
         ),
         value: "3",
         parent: "",
@@ -1514,27 +1514,15 @@ const WAVE_C: [WaveC; 29] = [
         commit: "657c03cc4",
     },
     WaveC {
-        // C2d-1 (`P5-PARAMS.md#wc-c2d`): the standard time weighting, not worse than the incumbent.
-        id: "LEVEL_ATTACK",
-        kind: WaveCKind::NewEvidence,
-        dest: Dest::Class(
-            "C (derivation: IEC 61672-1 time weightings, I rises in 35 ms and F in 125 ms; class C pending the verbatim standard, R11)",
-        ),
-        value: "0.035",
-        parent: "",
-        evidence: "test:the_level_time_constants_are_the_iec_impulse_rise_and_fast_fall;anchor:P5-PARAMS.md#wc-c2d",
-        commit: "1c5827489",
-    },
-    WaveC {
-        // C2d-1 (`P5-PARAMS.md#wc-c2d`): the standard time weighting, not worse than the incumbent.
+        // C2d-1 (`P5-PARAMS.md#wc-c2d`): the standard F time weighting, not worse than the incumbent.
         id: "LEVEL_RELEASE",
         kind: WaveCKind::NewEvidence,
         dest: Dest::Class(
-            "C (derivation: IEC 61672-1 time weightings, I rises in 35 ms and F in 125 ms; class C pending the verbatim standard, R11)",
+            "C (derivation: IEC 61672-1 F time weighting, 125 ms; class C pending the verbatim standard, R11)",
         ),
         value: "0.125",
         parent: "",
-        evidence: "test:the_level_time_constants_are_the_iec_impulse_rise_and_fast_fall;anchor:P5-PARAMS.md#wc-c2d",
+        evidence: "test:the_level_release_is_the_iec_fast_fall;anchor:P5-PARAMS.md#wc-c2d",
         commit: "1c5827489",
     },
     WaveC {
@@ -1571,7 +1559,7 @@ const NONE_START_VZ_OUT: usize = 13;
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 23;
+const NONE_CEILING_VZ: usize = 24;
 const NONE_CEILING_VZ_OUT: usize = 6;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.

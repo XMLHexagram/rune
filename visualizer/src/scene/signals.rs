@@ -980,13 +980,16 @@ impl Signals {
     }
 }
 
-/// The window (seconds) and the count of the flash limiter: at most [`FLASH_COUNT`] flash-capable
-/// signal events (a cue, which is also a section's lift, an impact or a note) in any
-/// [`FLASH_WINDOW`] seconds of wall time; a fourth is dropped (its envelope is not raised). The
-/// count of WCAG 2.2 SC 2.3.1 (3 flashes in any 1 s), applied to every event that can make the
-/// screen jump in brightness, so it over-counts and is a safe upper bound. It is a signal-layer
-/// bound, not the pixel-level 10-degree luminance and red-flash test, which is a separate track
-/// of the Flutter and shader side.
+/// The window (seconds) and the count of the flash limiter: at most [`FLASH_COUNT`] cues (a
+/// section's lift is a cue), impacts and notes together in any [`FLASH_WINDOW`] seconds of wall
+/// time, closed at both ends; a fourth is dropped (its envelope is not raised). The count of
+/// WCAG 2.2 SC 2.3.1 (3 flashes in any 1 s), applied to those three kinds of event. Hits
+/// (`HIT_GAP`) and the director's hard cuts are outside this limiter. It is a signal-layer bound
+/// on those events, not the pixel-level 10-degree luminance and red-flash test, which is a
+/// separate track of the Flutter and shader side.
+///
+/// A cue the bar grid asks for and the limiter drops is asked for again on the next frame (the
+/// count of bars is not cleared); an idle cue, an impact and a note that are dropped are gone.
 pub const FLASH_WINDOW: f64 = 1.0;
 pub const FLASH_COUNT: usize = 3;
 
@@ -1014,7 +1017,7 @@ impl FlashLimiter {
         let oldest = (0..FLASH_COUNT)
             .min_by(|&a, &b| self.times[a].total_cmp(&self.times[b]))
             .unwrap_or(0);
-        if now - self.times[oldest] < FLASH_WINDOW {
+        if now - self.times[oldest] <= FLASH_WINDOW {
             return false;
         }
         self.times[oldest] = now;
@@ -1029,6 +1032,49 @@ mod tests {
 
     /// The wall time of one frame in these tests.
     const DT: f64 = 0.05;
+
+    /// The window is closed: events at 0, 0.1 and 0.2 s leave none for 1.0 s, so a closed window
+    /// `[t, t + 1.0]` never holds more than three; one at 1.0 s waits until after it.
+    #[test]
+    fn the_flash_window_is_closed_at_both_ends() {
+        let mut limiter = FlashLimiter::default();
+        assert!(limiter.take(0.0) && limiter.take(0.1) && limiter.take(0.2));
+        assert!(!limiter.take(0.5));
+        assert!(!limiter.take(1.0));
+        assert!(limiter.take(1.01));
+    }
+
+    /// A frame with a cue, an impact and a note to give has the places left in the window go in
+    /// that order: with one place the cue has it; with two, the cue and the impact; the ones
+    /// dropped do not raise their envelope.
+    #[test]
+    fn the_places_of_the_window_go_to_a_cue_then_an_impact_then_a_note() {
+        for (used, want) in [(2, (1, 0, 0)), (1, (1, 1, 0))] {
+            let mut rig = Rig::default();
+            let loud = MusicValues {
+                loudness: 0.9,
+                mids: 1.0,
+                ..Default::default()
+            };
+            let kick = |kick| Rhythm {
+                kick,
+                ..Default::default()
+            };
+            rig.hold(loud, None, &kick(0.0), 30.0);
+            let now = rig.signals.now + DT;
+            for i in 0..used {
+                assert!(rig.signals.flash.take(now - 0.05 + 0.01 * f64::from(i)));
+            }
+            let all = MusicValues {
+                mids: 1.6,
+                hits: 1,
+                ..loud
+            };
+            let m = rig.step(all, None, &kick(1.0));
+            assert_eq!((m.cues, m.impacts, m.notes), want, "used {used}");
+            assert_eq!(m.note == 0.0, want.2 == 0);
+        }
+    }
 
     /// The three mirrors hold the number of the constant they are defined as (the value the scene
     /// had before they were mirrors).
