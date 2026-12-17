@@ -1567,7 +1567,7 @@ const NONE_START_CA: usize = 71;
 const NONE_CEILING_CA: usize = 56;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
-const WAVE_C_FINAL: bool = false;
+const WAVE_C_FINAL: bool = true;
 
 /// The P5 table with the Wave A and Wave B moves laid over it: where the Wave C moves start from.
 fn effective_before_wave_c() -> Vec<Migration> {

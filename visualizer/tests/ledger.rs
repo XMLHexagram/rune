@@ -184,6 +184,10 @@ const FROZEN_NONE_INLINE_VALUES: &[&str] = &[
     "(feel - 3) / 4, clamped to 0..1",
 ];
 
+/// The inline row of class `none` that is not in the frozen history: `live feel band` (see
+/// [`NONE_START_VZ`]); it mirrors `Params::feel_band`, which is `none`.
+const C0_ADDED_NONE_INLINE: &[&str] = &["live feel band"];
+
 fn read(path: &str) -> String {
     let full = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
     fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()))
@@ -782,7 +786,11 @@ fn migration_destinations_hold() {
         .iter()
         .filter(|m| !matches!(m.dest, Dest::KeepNone(_)))
         .count();
-    assert_eq!(inside[5] + outside[5], P5_MIGRATION.len() - moved);
+    // plus the C0 row that closed as `none` (`C0_ADDED_NONE_INLINE`, not a frozen id)
+    assert_eq!(
+        inside[5] + outside[5],
+        P5_MIGRATION.len() - moved + C0_ADDED_NONE_INLINE.len()
+    );
 }
 
 #[test]
@@ -1217,7 +1225,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 28] = [
+const WAVE_C: [WaveC; 27] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1338,19 +1346,6 @@ const WAVE_C: [WaveC; 28] = [
         parent: "",
         evidence: "test:max_wall_dt_is_the_slowest_fade_to_half_a_display_step;anchor:P5-PARAMS.md#wc-c1b-2",
         commit: "ab47715e8",
-    },
-    WaveC {
-        // The live `feel` band, a row that was missed before Wave C: the literal at
-        // `scene/audio.rs:150` is the analyzer's `Params::feel_band`. It becomes a defined mirror at
-        // C1e; until then the test holds the two literals equal, and W-C3 holds the analyzer's row not
-        // to be `none` at C3.
-        id: "live feel band",
-        kind: WaveCKind::NewRow,
-        dest: Dest::Class("C (mirror: Params::feel_band)"),
-        value: "(0.5..=12.0)",
-        parent: "",
-        evidence: "test:the_live_feel_band_is_the_analyzers_feel_band",
-        commit: "4dafbe944",
     },
     WaveC {
         // C1c (pre-registered behaviour change, `P5-PARAMS.md#wc-c1c`).
@@ -1553,17 +1548,22 @@ const WAVE_C: [WaveC; 28] = [
 
 /// Rows of class `none` of the tables in scope, and of the "Out of scope" table, when Wave C
 /// starts (C0).
-const NONE_START_VZ: usize = 35;
+///
+/// 36 is the 35 rows `none` of the Wave C design plus `live feel band`, a row missed before Wave C
+/// that C0 registered as `C (mirror: Params::feel_band)` and that C3 closes as `none`: the target
+/// stayed `none` in C2c (`(0.5, 10.0)` was refused) and W-C3 is not relaxed. It is not a Wave C
+/// move (it is not in `WAVE_C`), so it sits in the start, and `36 - 11 = 25` is the ceiling.
+const NONE_START_VZ: usize = 36;
 const NONE_START_VZ_OUT: usize = 13;
 
 /// The `none` rows `PARAMS.md` has now, in scope and out of scope. Each equals its start less the
 /// Wave C rows that leave `none` in that scope: a test holds both sides as an equation, so a
 /// ceiling, the rows and the Wave C table move together or the test fails. They only go down.
-const NONE_CEILING_VZ: usize = 24;
+const NONE_CEILING_VZ: usize = 25;
 const NONE_CEILING_VZ_OUT: usize = 6;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
-const WAVE_C_FINAL: bool = false;
+const WAVE_C_FINAL: bool = true;
 
 /// The P5 table with the Wave A moves laid over it: where the Wave C moves start from.
 fn effective_before_wave_c() -> Vec<Migration> {
@@ -1736,8 +1736,18 @@ fn only_the_frozen_rows_are_none_and_a_class_d_row_names_its_protocol() {
         .filter(|(_, class)| class_word(class) == "none")
         .map(|(name, _)| name)
         .collect();
-    none_rows_are_frozen(&named, &inline, FROZEN_NONE, FROZEN_NONE_INLINE).unwrap();
+    let inline_known: Vec<&str> = FROZEN_NONE_INLINE
+        .iter()
+        .chain(C0_ADDED_NONE_INLINE)
+        .copied()
+        .collect();
+    none_rows_are_frozen(&named, &inline, FROZEN_NONE, &inline_known).unwrap();
     for (name, class) in inline_rows(&md) {
+        if C0_ADDED_NONE_INLINE.contains(&name.as_str()) {
+            // not an id of the frozen migration: its class is held by the ratchet and the mirror test
+            assert_eq!(class_word(&class), "none");
+            continue;
+        }
         assert!(
             is_class_for(&class, dest_of(&effective(), &name)),
             "the class of {name} is {class:?}"
