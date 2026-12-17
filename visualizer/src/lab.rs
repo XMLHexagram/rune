@@ -12,7 +12,6 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::bind::{Bindings, Frame, Level, SOURCES, find};
-use crate::chart::Chart;
 use crate::inspect::Inspect;
 use crate::scene::{Bind, FallbackDecl, InputDecl, LabRow, MusicValues, Param, STEP, mix_seed};
 use std::iter;
@@ -645,7 +644,7 @@ impl SeriesRecorder {
 
     /// Take step `step` of the song, in which the music was `music`, the decider was in `row`
     /// and the director did (`cut`) or did not cut.
-    pub fn step(&mut self, step: u32, music: &MusicValues, row: &LabRow, cut: bool, chart: &Chart) {
+    pub fn step(&mut self, step: u32, music: &MusicValues, row: &LabRow, cut: bool) {
         // A plan is of the song: the time of day is not in it (`local_time` is live only).
         let not_music = Frame {
             cut,
@@ -674,14 +673,7 @@ impl SeriesRecorder {
         }
         if let Some(bindings) = &mut self.bindings {
             let seed = mix_seed(self.seed, step);
-            let values = bindings.tick_with_chart(
-                STEP as f32,
-                music,
-                &self.params,
-                seed,
-                not_music,
-                Some(chart),
-            );
+            let values = bindings.tick_frame(STEP as f32, music, &self.params, seed, not_music);
             for (slot, value) in at[LabColumns::inputs_at()..].iter_mut().zip(values) {
                 *slot = *value;
             }

@@ -730,14 +730,7 @@ impl Scene {
         };
         let inputs = self
             .bindings
-            .tick_with_chart(
-                dt,
-                &music,
-                &bind_params,
-                seed,
-                self.bound,
-                input.song_chart.map(|song| song.chart.as_ref()),
-            )
+            .tick_frame(dt, &music, &bind_params, seed, self.bound)
             .to_vec();
 
         let shot = self.shot_floats(since_step);

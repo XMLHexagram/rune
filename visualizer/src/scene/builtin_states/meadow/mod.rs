@@ -997,7 +997,7 @@ impl MeadowTimeline {
             let from = self.last_chart_t.max(now - 0.25);
             let to = now + 4.0;
             if to > from + 0.04 {
-                ch.motion_events_in(f64::from(from).next_up(), f64::from(to), &mut self.scratch);
+                ch.events_in(f64::from(from), f64::from(to), &mut self.scratch);
                 let eff_bpm = if (45.0..=220.0).contains(&bpm) {
                     bpm
                 } else {
