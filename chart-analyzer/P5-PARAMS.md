@@ -2245,3 +2245,52 @@ Fit (2329 tracks with a truth meter of 3 or 4 and at least 9 beats and 2 annotat
 **S3 (rows 4, 6 to 9) not applied.** The window pulse as the probability that its grid is right, `P = sigmoid((clarity - clarity_from) / clarity_range)` (the logistic fit of "the window's beats agree with the annotation, F at least 0.5"; 345,691 windows of 3119 tracks): `clarity_from` 0.0553 and `clarity_range` 0.2816 (`a` = -0.197 [-0.414, 0.063], `b` = 3.551 [3.039, 4.014] for `a + b clarity`), the song's pulse the mean of its windows' probabilities (replacing the 75th percentile), beats shown when it is at least 1/2. The out-of-fold Brier score of the window pulse falls from 0.149 to 0.126, and the pooled ECE of the beats' confidence in dev-864 falls by 0.141 [-0.161, -0.122] (with S4 on), but the dev-864 compare has 16 failing rules: four drum tracks (`gtzan/hiphop` `00028`, `gtzan/pop` `00012` and `00017`, `gtzan/rock` `00058`) change their tempo class and drop under 0.98 beat agreement (the mean of the windows' probabilities and the 0.5 threshold move which songs have a grid and which grid is kept), and in ten cells the upper bound of the ECE change is beyond +0.01 (a recalibration moves the cells in both directions and the cells' intervals are wider than the margin). The drum-beatless guard and the tempo-class guard do not allow a waiver, so `clarity_from`, `clarity_range`, `min_pulse` (Bayes 0.5 would be the derivation, but it is the one that moves the four tracks) and `pulse_percentile` stay as they were, and `local_seconds` (row 4) goes to C2c with the other tempo rows.
 
 `none` 59 to 56 (`PARAMS.md`: 224 rows, A 23 / B 15 / C 96 / D 24 / E 10 / none 56).
+
+## wc-c2c
+
+Wave C C2c: the tempo, feel and chart rows. **No row of this group moves in C2c: every one stays `none` (or its earlier class) at its value.** The evidence is below; it was fitted or swept on `864-dev` and `aux-dev` only (never the 888-test split).
+
+**Method.** Each candidate value is one `eval --set name=value` run on the 864-dev tracks (`none` priors, the S4 state `bb167a8bf` as the base), compared with `eval compare` (stratified, margin 0.01, the hard drum guards: tempo class and beat agreement >= 0.98 on drum tracks). `FAIL cells` is the number of dataset/genre cells with a failing rule.
+
+| row | name | value | candidates and result (FAIL cells; `0` = no failing rule) |
+|---|---|---|---|
+| 10 | `half_beat_span` | 16 | 8: 20 cells (ChaChaCha beat agreement on 34 tracks); 24: 16 cells (19 tracks). A tight optimum for the drum guard. |
+| 11 | `bpm_span` | 16 | 8: 1 (asap tempo_acc2); 12: 1 (asap); 24: **0**; 32: 1 (gtzan/jazz tempo_acc2). The median of the spacing over a span is the robust form of the OLS slope of the beat times; a plain OLS slope (the derivation that would delete the row) is not robust to a missed beat, and the sweep shows the value sits on a plateau of 12 to 24 only. The row stays `none` (no TOST of equivalence was run, no gain was found). |
+| 4 | `local_seconds` | 3.0 | 2: 20 cells; 4: 18 cells (beat agreement on drum tracks). Moves the beat tracker: not waivable. |
+| 20 | `multiples` | `0.5,1,2,3,4` | without 3: 0; without 0.5: 0 (both non-inferior). No candidate is better either; the row stays `none`. |
+| 24 | `tempo_win` | 8.0 | 6: 21 cells; 10: 19 cells. |
+| 25 | `tempo_step` | 1.0 | 0.5: 12 cells; 2: 14 cells. Both move the drum guard: no plateau of +-0.005, so no `D (plateau)`. |
+| 26 | `feel_win` | 8.0 | 6: **0**; 10: 1 (gtzan/hiphop tempo class). |
+| 27 | `feel_step` | 2.0 | 1: **0**; 4: 1 (Samba). |
+| 28 | `feel_band` | `(0.5, 12.0)` | `(1.0, 12.0)`: **0**; `(0.5, 10.0)`: **0**. Non-inferior but not better; the VZ mirror (`scene/audio.rs:150`, 0.5 to 12 Hz) is unchanged. |
+| 29 | `feel_fast` | 5.8 | 5.0: 14 cells; 7.0: 7 cells (tempo class). The octave logistic is not identifiable (earlier fit), so no new D. |
+| 30 | `fast_below` | 108 | 100: 7 cells; 120: 3 cells. |
+| 23 | `prior_bpm` | 140 | 120: 20 cells; 110: 20 cells. |
+
+Where a candidate shows `0` the row is non-inferior at that value, not improved: with no gain and no equivalence test (TOST) there is no `D` label to earn, so the row keeps its value and its class `none`. The real-audio non-inferiority run (aux-dev) was therefore not needed for any of them.
+
+**Row 23, `prior_bpm = 140`: `none (owner policy)`.** The value is the owner's choice of the centre of the tempo prior (a policy, not an estimate). The tempo centre of the truth in the dev and aux-dev data against it (geometric mean of the annotated bpm; the ratio shows how far 140 sits above it):
+
+| set | n | geo-mean bpm | median | q25..q75 | geo-mean / 140 |
+|---|---|---|---|---|---|
+| asap | 19 | 98.4 | 95.0 | 68..131 | 0.70 |
+| ballroom | 352 | 124.4 | 124.2 | 100..171 | 0.89 |
+| corpus | 13 | 114.6 | 125.0 | 91..135 | 0.82 |
+| groove (aux-dev) | 818 | 113.0 | 116.0 | 96..128 | 0.81 |
+| gtzan | 442 | 113.7 | 114.8 | 93..136 | 0.81 |
+| guitarset (aux-dev) | 240 | 118.6 | 118.0 | 98..142 | 0.85 |
+| slakh2100 (aux-dev) | 1197 | 101.6 | 108.0 | 82..123 | 0.73 |
+| all | 3081 | 110.0 | 114.0 | 92..128 | 0.79 |
+| aux-dev pooled | 2255 | 107.3 | 113.0 | | 0.77 |
+
+The data centre is 107 to 125 bpm, below 140; but moving the prior to 120 or 110 fails the drum guard in 20 cells, so the owner's 140 stays (a policy that the data would not move without a new tuning of the tempo stage).
+
+**Rows 80 and 81 (`TEMPO_FEEL_SLOW`/`TEMPO_FEEL_FAST`, visualizer `signals.rs`).** OLS of the annotated bpm on `clamp((feel - 3) / 4, 0, 1)` over the tracks with a truth bpm and a feel (n = 2552, dev plus aux-dev): the slow end 95.7 bpm (group-bootstrap 95% CI [90.3, 101.1]), the fast end 132.9 ([128.1, 137.8]); on the real recordings only (n = 1066) 108.6 ([101.4, 114.8]) and 140.5 ([134.0, 148.5]). The incumbent 70 and 110 lie outside both intervals and the mean absolute error falls from 30.6 to 25.5 bpm (38.0 to 29.8 on the real sets), but the correlation of feel and bpm is 0.18: the map is meant for music without a beat to trust, and the tracks used here all have a beat, so the fit is not the population the map serves. The four parameters of the map are collinear and the visualizer's `plan_eval` tempo gates block a change. Both rows stay `none (diagnosed, not tuned)`, with these numbers as the evidence for a later wave.
+
+**Rows 75, 102, 103, 106 (visualizer).** `CHART_HIT_MIN` (lead stream), `FEEL_WINDOW` and `FEEL_EVERY` (the live feel) have no truth to score a change with; the live cost of `FEEL_EVERY` is one 1024-point FFT per 0.5 s, far below a frame budget, so no latency argument moves it. The 3 and 7 Hz inline values of the feel map are the pair of rows 80 and 81. All stay `none`. `LOCK_SMOOTH`, `IMPACT_*` (R8, R9, R11) are untouched.
+
+**Row 68 (the half-width of the multiple search).** An inline literal: it needs a `--features sweep-literals` build and was not swept in this wave; it stays `none`.
+
+**Citations.** Repp (2005), London (2012) and Hirsh (1959) are cited for the tempo range and the temporal resolution of the ear; the sources were not verified in this wave, so they are recorded as class C reading, not A.
+
+`none` stays 56 after C2c (no row moved).
