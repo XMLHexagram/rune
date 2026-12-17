@@ -427,14 +427,14 @@ fn fit(sessions: &[Session]) -> String {
             share(back),
             share(jumps)
         );
-        // The constraint: the shown time never runs backwards while it plays.
-        if share(back) == 0.0 && rms < best.0 {
+        // The constraints: no frame runs backwards while it plays and none jumps out of the window.
+        if share(back) == 0.0 && share(jumps) == 0.0 && rms < best.0 {
             best = (rms, pull);
         }
     }
     let _ = writeln!(
         out,
-        "best (no backwards frame): pull {:.3}, rms {:.3} ms; chart.rs has {CLOCK_PULL}",
+        "best (no backwards frame, no visible jump): pull {:.3}, rms {:.3} ms; chart.rs has {CLOCK_PULL}",
         best.1,
         best.0 * 1000.0
     );
@@ -662,6 +662,6 @@ mod tests {
     fn fit_prints_a_row_per_pull() {
         let out = fit(&[simulate("t", 60.0, 0.03, 3, &SCRIPT)]);
         assert_eq!(out.lines().count(), 43);
-        assert!(out.contains("best (no backwards frame)"));
+        assert!(out.contains("best (no backwards frame, no visible jump)"));
     }
 }

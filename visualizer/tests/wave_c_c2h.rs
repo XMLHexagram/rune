@@ -29,18 +29,25 @@ fn the_clock_fit_says_it_is_scripted_and_scores_the_incumbent() {
     assert!(strata.iter().all(|s| s["incumbent"]["feasible"] == true));
 }
 
-/// Why no row moves: at every jitter above zero the best feasible pull is the least one scored but 0,
-/// on every fold (the script has no clock drift, so the optimum runs to the edge of the grid), and a
-/// pull of 1 (no smoothing) runs frames backwards from 10 ms of jitter. So `CLOCK_PULL` is neither a
-/// fit (the optimum is at an edge) nor deleted (the smoothing is not noise-free).
+/// Why no row moves: the best scripted pull at every jitter above zero is 0.02, strictly inside the grid
+/// (`rms(0) > rms(0.02) < rms(0.05)`), on every fold; but the file is scripted (an assumed jitter, no
+/// drift, no recording of the engine), so the optimum is not the engine's and the row stays `none`. A
+/// pull of 1 (no smoothing) runs frames backwards from 10 ms of jitter, so the smoothing is not deleted.
 #[test]
-fn the_best_scripted_pull_is_at_the_edge_of_the_grid_so_clock_pull_stays_none() {
+fn the_best_scripted_pull_is_interior_but_scripted_so_clock_pull_stays_none() {
     let f = fits();
+    assert!(f["kind"].as_str().unwrap().starts_with("scripted sessions"));
     for s in f["strata"].as_array().unwrap() {
         let jitter = s["jitter_ms"].as_f64().unwrap();
         let pulls = s["pulls"].as_array().unwrap();
+        let rms = |pull: f64| {
+            pulls.iter().find(|p| p["pull"] == pull).unwrap()["rms_ms"]
+                .as_f64()
+                .unwrap()
+        };
         if jitter > 0.0 {
             assert_eq!(s["best_feasible"]["pull"], 0.02, "{jitter} ms");
+            assert!(rms(0.0) > rms(0.02) && rms(0.02) < rms(0.05), "{jitter} ms");
             assert!(
                 s["fold_choice"]
                     .as_array()

@@ -3,7 +3,7 @@
     c2f_fit.py grids --out DIR                  # the five grid files `c2f_sections grid` reads
     c2f_fit.py analyse --truth FILE --run G1=FILE.jsonl ... --out FILE.json [--boot B]
 
-Needs numpy (the gates do not import this file). Everything is deterministic: the folds are the FNV-1a of
+Needs numpy (the gate `c2fh` of `gates-c.sh` runs its `selftest` with WC_NUMPY_PY; it does not import this file otherwise). Everything is deterministic: the folds are the FNV-1a of
 the group, the bootstrap is seeded. The rule (pre-registered in `P5-PARAMS.md#wc-c2f`):
 
 - A cell's score on a track: group 1 (`loud_weight` x `compare_seconds` x `section_threshold`): the mean of

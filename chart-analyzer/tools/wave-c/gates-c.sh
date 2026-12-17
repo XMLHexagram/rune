@@ -37,7 +37,7 @@
 #              live move, and the 285-D is byte-equal. The analyzer's `src/` differs from the base's in `sections.rs`
 #              only and the visualizer's in `chart.rs` and `lib.rs` only (`SongClock::tick_with`, the probe re-export);
 #              `compat_v1`, the weights and `v1_frozen` are the base's. `rhythm_bench` runs in full, unless
-#              WC_WAIVE_BENCH_STATIC=1 and `visualizer/src/rhythm.rs`, `visualizer/src/scene/audio.rs` and `playback/` are
+#              WC_WAIVE_BENCH_STATIC=1 and `visualizer/src/rhythm.rs`, `scene/audio.rs`, `scene/live.rs`, `scene/inputs.rs`, `sweep.rs`, the `rhythm_bench` example and its replay support, `chart-analyzer/src/loudness.rs`, `front.rs` and `playback/` are
 #              the base's byte for byte (the live rhythm path does not read the clock or the sections). Needs
 #              WC_NUMPY_PY (a python with numpy: the `c2f_fit.py` selftest).
 #   WC_BASE    the Wave B freeze commit W_B (default 6c22f7570)
@@ -228,7 +228,7 @@ for m in ('chart','live'):
     case $STAGE in c2abc|c2fh) ;; *) echo "WC_WAIVE_BENCH_STATIC is for the stages c2abc and c2fh only" >&2; exit 2 ;; esac
     if [ "$STAGE" = c2fh ]; then
       # The live rhythm path (`rhythm.rs`, its audio input and the player's playback code) is the base's byte for byte.
-      run bench-waived-rhythm-path-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer/src/rhythm.rs visualizer/src/scene/audio.rs playback)"
+      run bench-waived-rhythm-path-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer/src/rhythm.rs visualizer/src/scene/audio.rs visualizer/src/scene/live.rs visualizer/src/scene/inputs.rs visualizer/src/sweep.rs visualizer/examples/rhythm_bench.rs visualizer/examples/support/replay.rs chart-analyzer/src/loudness.rs chart-analyzer/src/front.rs playback)"
     else
       run bench-waived-vz-unchanged test -z "$($GIT diff "$R_BASE"..HEAD --stat -- visualizer playback)"
     fi
