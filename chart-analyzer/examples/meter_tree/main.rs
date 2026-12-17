@@ -18,6 +18,7 @@ use chart_analyzer::{
 };
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const USAGE: &str = "Usage: meter_tree [OPTIONS] FILE_OR_DIRECTORY...
   -w, --workers N              Analyze up to N tracks at once (default: 1)
@@ -25,6 +26,8 @@ const USAGE: &str = "Usage: meter_tree [OPTIONS] FILE_OR_DIRECTORY...
       --shifting-baseline X    Minimum similarity for fixed meter (default: 0.13)
       --include-tempo-curve    Include tempo and clarity samples
       --compact                Write single-line JSON
+      --timeline               Write the meter tree's actions of the playback analysis instead,
+                               with the actions that run under 0.45 of the chart's tempo
   -h, --help                   Print this help";
 
 struct Options {
@@ -33,6 +36,7 @@ struct Options {
     baseline: f64,
     curve: bool,
     compact: bool,
+    timeline: bool,
 }
 
 fn arguments() -> Result<(Options, Vec<PathBuf>)> {
@@ -42,6 +46,7 @@ fn arguments() -> Result<(Options, Vec<PathBuf>)> {
         baseline: meter_tree::DEFAULT_SHIFTING_BASELINE,
         curve: false,
         compact: false,
+        timeline: false,
     };
     let mut inputs = Vec::new();
     let mut args = env::args_os().skip(1);
@@ -62,6 +67,7 @@ fn arguments() -> Result<(Options, Vec<PathBuf>)> {
             Some("--shifting-baseline") => options.baseline = number()?.parse()?,
             Some("--include-tempo-curve") => options.curve = true,
             Some("--compact") => options.compact = true,
+            Some("--timeline") => options.timeline = true,
             Some("--") => {
                 inputs.extend(args.map(PathBuf::from));
                 break;
@@ -114,7 +120,68 @@ fn collect_inputs(inputs: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// The meter tree of the whole song (`analyze_with_meter_tree`) and where it runs under 0.45 of
+/// the chart's tempo inside a steady meter: a bar of 16 slots cut into phrases `7+9` and read as
+/// two actions has a quarter of the beat's tempo.
+fn timeline(path: &Path) -> Result<Value> {
+    let mut samples = Vec::new();
+    decode_source_with(
+        Box::new(File::open(path)?),
+        path.extension().and_then(|s| s.to_str()),
+        &AtomicBool::new(false),
+        &mut |chunk| samples.extend_from_slice(chunk),
+    )
+    .with_context(|| format!("decoding {}", path.display()))?;
+    ensure!(
+        !samples.is_empty(),
+        "no audio samples in {}",
+        path.display()
+    );
+    // The SHA-256 of the playback chart, which the meter tree must not change.
+    let chart = chart_analyzer::analyze(&samples);
+    ensure!(
+        chart.meter_tree.is_none(),
+        "the default chart has a meter tree"
+    );
+    let chart_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(&chart)?));
+    let chart = chart_analyzer::analyze_with_meter_tree(&samples);
+    let chart_bpm = chart.tempo.bpm;
+    let tree = chart
+        .meter_tree
+        .context("a song shorter than one tempo window")?;
+    let action = |a: &meter_tree::MeterAction| {
+        json!({
+            "t": round_to(a.t, 3),
+            "bar": a.bar,
+            "pos": a.pos,
+            "beats_per_bar": a.beats_per_bar,
+            "bpm": round_to(a.bpm, 2),
+        })
+    };
+    let steady = |t: f64| {
+        tree.spans
+            .iter()
+            .any(|s| s.state == MeterState::Meter && s.t0 <= t && t < s.t1)
+    };
+    let collapse: Vec<Value> = tree
+        .actions
+        .iter()
+        .filter(|a| a.bpm / chart_bpm < 0.45 && steady(a.t))
+        .map(action)
+        .collect();
+    Ok(json!({
+        "file": path.file_name().unwrap().to_string_lossy(),
+        "chart_bpm": chart_bpm,
+        "chart_sha256": chart_sha256,
+        "actions": tree.actions.iter().map(action).collect::<Vec<_>>(),
+        "collapse": collapse,
+    }))
+}
+
 fn analyze(path: &Path, options: &Options) -> Result<Value> {
+    if options.timeline {
+        return timeline(path);
+    }
     let start = Instant::now();
     let mut front = MeterBuilder::with_block(64);
     decode_source_with(

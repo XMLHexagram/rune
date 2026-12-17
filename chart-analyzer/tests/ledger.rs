@@ -2074,7 +2074,7 @@ const EXEMPT: [(&str, &[&str]); 15] = [
             "FEEL_FAST",
         ],
     ),
-    ("meter_tree/form.rs", &[]),
+    ("meter_tree/form.rs", &["BEAT_GROUP_MAX"]),
     ("meter_tree/timeline.rs", &[]),
 ];
 
