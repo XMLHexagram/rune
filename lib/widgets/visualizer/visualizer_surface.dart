@@ -488,6 +488,7 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
     _sentWidth = width;
     _sentHeight = height;
     _sentQuality = quality;
+    if (_sentTier != tier) _lastPrewarmedNextScene = null;
     _sentTier = tier;
     _sentSceneId = spec.id;
     final request = SetVisualizerViewportRequest(
@@ -683,7 +684,8 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
   /// Elsewhere it calls [ShaderGraphRenderer.prewarmScene].
   void prewarmNextScene(String sceneId) {
     if (_disposed) return;
-    final spec = SceneRegistry.byName(sceneId);
+    final spec = SceneRegistry.tryByName(sceneId);
+    if (spec == null) return;
     final tier = _tierProvider.effectiveTier;
     if (_useWindowsWarmupGate) {
       _warmupProcess.prioritizeAssets(

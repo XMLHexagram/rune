@@ -292,6 +292,14 @@ class ShaderGraphRenderer {
   int? _lastTransitionSeed;
   double _lastTransitionProgress = -1.0;
   String? _activeSceneId;
+
+  /// The scene [prepareScene] is loading: at T0 it must survive a prewarm
+  /// that lands before [renderFrame] makes it the active scene.
+  String? _preparingSceneId;
+
+  /// Assets whose scene was evicted while they were still loading; their
+  /// result is dropped when it arrives unless a resident scene needs it again.
+  final Set<String> _evictedWhileLoading = {};
   _CompositeSnapshot? _composite;
 
   double _smoothedFrameMs = 0.0;
@@ -360,6 +368,7 @@ class ShaderGraphRenderer {
     VisualizerTier tier = VisualizerTier.t3,
   }) async {
     final generation = ++_prepareGeneration;
+    _preparingSceneId = spec.id;
     final needs = _startSceneLoads(spec, tier);
     _trackResidentScene(spec.id, needs, tier);
     await Future.wait(needs.loads);
@@ -444,7 +453,8 @@ class ShaderGraphRenderer {
     if (tier != VisualizerTier.t0) return;
     while (_residentScenes.length > _t0ResidentScenes) {
       final victim = _residentScenes.keys.firstWhere(
-        (id) => id != _activeSceneId && id != sceneId,
+        (id) =>
+            id != _activeSceneId && id != _preparingSceneId && id != sceneId,
         orElse: () => '',
       );
       if (victim.isEmpty) return;
@@ -464,6 +474,7 @@ class ShaderGraphRenderer {
     }
     for (final asset in needs.programAssets) {
       if (kept.contains(asset)) continue;
+      if (_loadingPrograms.contains(asset)) _evictedWhileLoading.add(asset);
       _programs.remove(asset);
       _failedPrograms.remove(asset);
       _gpuReadyPrograms.remove(asset);
@@ -479,10 +490,27 @@ class ShaderGraphRenderer {
     }
     for (final asset in needs.imageAssets) {
       if (kept.contains(asset)) continue;
+      if (_loadingAssets.contains(asset)) _evictedWhileLoading.add(asset);
       _retireImage(_assets.remove(asset));
       _failedAssets.remove(asset);
     }
   }
+
+  /// Whether the permanent assets or any resident scene needs [asset].
+  bool _isAssetReferenced(String asset) {
+    if (_permanentAssets.contains(asset)) return true;
+    for (final needs in _residentScenes.values) {
+      if (needs.programAssets.contains(asset) ||
+          needs.imageAssets.contains(asset)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// True when [asset] was evicted while loading and nothing needs it now.
+  bool _dropLateLoad(String asset) =>
+      _evictedWhileLoading.remove(asset) && !_isAssetReferenced(asset);
 
   /// Draws [asset]'s program once at 1x1 through [ui.Picture.toImage], which
   /// makes the GPU compile its pipeline without blocking the UI thread, and
@@ -1445,7 +1473,7 @@ class ShaderGraphRenderer {
       final loader =
           debugLoadProgram ?? loadProgram ?? ui.FragmentProgram.fromAsset;
       final prog = await loader(assetPath).timeout(shaderLoadTimeout);
-      if (!_disposed) {
+      if (!_disposed && !_dropLateLoad(assetPath)) {
         _programs[assetPath] = prog;
       }
     } catch (e) {
@@ -1473,8 +1501,8 @@ class ShaderGraphRenderer {
       final data = await rootBundle.load(assetPath);
       codec = await ui.instantiateImageCodec(Uint8List.sublistView(data));
       final frame = await codec.getNextFrame();
-      if (_disposed) {
-        frame.image.dispose();
+      if (_disposed || _dropLateLoad(assetPath)) {
+        _retireImage(frame.image);
         return;
       }
       _assets[assetPath] = frame.image;

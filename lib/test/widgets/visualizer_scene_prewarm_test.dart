@@ -196,6 +196,22 @@ void main() {
     expect(renderer.debugLoadedPrograms, isNot(contains(bOnly)));
   });
 
+  test('a prewarm that lands while a scene is being prepared keeps it', () async {
+    final renderer = _renderer();
+    addTearDown(renderer.dispose);
+
+    await renderer.prepareScene(a, tier: _tier);
+    renderer.debugActiveSceneId = a.id;
+    await renderer.prewarmScene(b, tier: _tier);
+    // B is prepared but `renderFrame` has not made it the active scene yet.
+    await renderer.prepareScene(b, tier: _tier);
+
+    await renderer.prewarmScene(c, tier: _tier);
+
+    expect(renderer.debugResidentSceneIds, contains(b.id));
+    expect(renderer.debugLoadedPrograms, containsAll(_programsOf(b)));
+  });
+
   test('tiers above T0 keep every loaded scene', () async {
     final renderer = _renderer();
     addTearDown(renderer.dispose);

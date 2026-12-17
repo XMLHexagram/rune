@@ -308,6 +308,18 @@ impl AutoState {
         }
     }
 
+    /// Starts with Auto Mode already on, as the user left it, so that a hand on the scene before
+    /// the first frame of the worker holds it.
+    pub fn start_on(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    /// Takes the cooldown and the lead of new bindings (a hot edit of `runtime.toml`).
+    pub fn set_binds(&mut self, binds: AutoBinds) {
+        self.gap = binds.gap();
+        self.lead = binds.lead();
+    }
+
     /// How many times the plan was made again (the first plan counts), for the tests.
     #[cfg(test)]
     pub fn plans_made(&self) -> u32 {
@@ -335,9 +347,12 @@ impl AutoState {
         }
         if self.generation != Some(input.generation) {
             // A new song: its own plan and labels. The shown time of the last switch stays, so
-            // that songs changed quickly do not change the scene each.
+            // that songs changed quickly do not change the scene each. A hand on the scene
+            // before the very first frame of the worker (`start_on`) holds that first song.
+            if self.generation.is_some() {
+                self.held = false;
+            }
             self.generation = Some(input.generation);
-            self.held = false;
             self.fresh = true;
             self.clear_song();
         }
@@ -375,6 +390,16 @@ impl AutoState {
         let Some(next) = plan.get(self.next).cloned() else {
             return actions;
         };
+        // A switch the song time has passed by a whole section (a hidden window, a jump the
+        // follower did not flag as a seek) is stale: it never cuts in the middle of a section.
+        if world
+            .sections
+            .iter()
+            .any(|s| s.start > next.at && f64::from(s.start) <= input.song_time)
+        {
+            self.replan(input, world, false, earliest);
+            return actions;
+        }
         let ahead = f64::from(next.at) - input.song_time;
         if input.device_tier != DeviceTier::T0
             && self.prebuilt.is_none()
@@ -405,6 +430,7 @@ impl AutoState {
                 });
                 self.visual_last = Some(input.visual_time);
                 self.last_song = input.song_time as f32;
+                self.live_job = None;
                 self.next += 1;
                 self.memo.insert(next.label, next.to);
             } else {
@@ -1168,11 +1194,86 @@ mod tests {
     }
 
     #[test]
+    fn a21_a_switch_due_in_a_hidden_window_is_planned_again_and_never_fires_in_a_section() {
+        let mut sim = Sim::new(abab(), "Piano");
+        sim.run(0.0625, 20.0, Flags::default());
+        let before = sim.switches().len();
+        let hidden = Flags {
+            hidden: true,
+            ..Flags::default()
+        };
+        sim.run(0.0625, 50.0, hidden);
+        assert_eq!(sim.switches().len(), before, "no switch while hidden");
+        let at = sim.auto.status().next.map(|(_, at)| at);
+        assert!(
+            at.is_none_or(|at| at >= 60.0),
+            "planned again ahead: {at:?}"
+        );
+        sim.run(0.0625, 59.0, Flags::default());
+        assert_eq!(
+            sim.switches().len(),
+            before,
+            "none in the middle of a section"
+        );
+    }
+
+    #[test]
+    fn a22_a_song_time_that_jumps_a_section_without_a_seek_drops_the_stale_switch() {
+        let mut sim = Sim::new(abab(), "Piano");
+        sim.run(0.0625, 10.0, Flags::default());
+        let before = sim.switches().len();
+        sim.song = 100.0;
+        let actions = sim.frame(0.0, Flags::default());
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, AutoAction::Switch { .. }))
+        );
+        assert_eq!(sim.switches().len(), before);
+        let at = sim.auto.status().next.map(|(_, at)| at);
+        assert!(at.is_none_or(|at| at > 100.0), "{at:?}");
+    }
+
+    #[test]
+    fn a23_a_late_token_does_not_hold_after_its_switch() {
+        let mut sim = Sim::new(abab(), "Piano");
+        let mut token = None;
+        while sim.switches().is_empty() {
+            for action in sim.frame(0.0625, Flags::default()) {
+                if let AutoAction::Prebuild(t) = action {
+                    token = Some(t);
+                }
+            }
+            assert!(sim.song < 100.0, "the song never switched");
+        }
+        let token = token.expect("a prebuild came before the switch");
+        assert!(!sim.auto.token_holds(&token, &pool(), DeviceTier::T3));
+    }
+
+    #[test]
+    fn a24_a_hand_on_the_scene_before_the_first_frame_holds_when_it_starts_on() {
+        let mut sim = Sim::new(abab(), "Piano");
+        sim.auto.start_on(true);
+        sim.auto.hold();
+        sim.run(0.0625, 100.0, Flags::default());
+        assert!(sim.switches().is_empty());
+        assert!(sim.auto.status().held);
+    }
+
+    #[test]
     fn a12_a_token_holds_only_for_its_song_job_and_target() {
         let mut sim = Sim::new(abab(), "Piano");
         let mut token = None;
         while token.is_none() {
-            for action in sim.frame(0.0625, Flags::default()) {
+            let actions = sim.frame(0.0625, Flags::default());
+            // A prebuild of a switch that is due in the same frame is spent at once.
+            if actions
+                .iter()
+                .any(|a| matches!(a, AutoAction::Switch { .. }))
+            {
+                continue;
+            }
+            for action in actions {
                 if let AutoAction::Prebuild(t) = action {
                     token = Some(t);
                 }

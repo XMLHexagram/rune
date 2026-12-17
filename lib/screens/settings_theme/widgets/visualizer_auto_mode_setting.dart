@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../../providers/visualizer_auto_mode.dart';
 import '../../../providers/visualizer_scenes.dart';
 import '../../../utils/l10n.dart';
+import '../../../utils/rune_log.dart';
 import '../../../utils/visualizer_supported.dart';
 import '../../../widgets/settings/settings_box_toggle.dart';
 
@@ -32,9 +33,13 @@ class _VisualizerAutoModeSettingState extends State<VisualizerAutoModeSetting> {
     setState(() => _enabled = stored);
   }
 
-  void _toggle(bool value) {
+  Future<void> _toggle(bool value) async {
     setState(() => _enabled = value);
-    saveVisualizerAutoMode(value);
+    try {
+      await saveVisualizerAutoMode(value);
+    } catch (e) {
+      error$('Could not save the visualizer auto mode: $e');
+    }
   }
 
   @override

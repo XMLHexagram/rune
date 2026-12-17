@@ -41,11 +41,6 @@ const IN_HIGH: usize = 3;
 const IN_IMPACT: usize = 4;
 const IN_BUILD: usize = 5;
 
-/// The depth, in metres, of the dip of the camera at full `build` before `BUILD_LEAN` takes its
-/// share. Kept this small because the raster's mean brightness is sensitive to any move of the
-/// camera: a step forward of a tenth of a metre moved it by over a step of an 8-bit display.
-const BUILD_REACH: f32 = 0.02;
-
 // `scene.toml` param indices
 const PM_SKIN: usize = 0;
 const PM_WALK_SPEED: usize = 1;
@@ -447,10 +442,9 @@ impl EndlessSubwayState {
         let hue = rt.fog.hue;
         let under = rt.flood.under;
 
-        // The camera dips as the next section is announced: in this
-        // frame's picture only. The walk, the flood, the fog and the rest read the eye as it was,
-        // and the offset is bounded, so no drift builds up.
-        let lean = BUILD_LEAN * BUILD_REACH * build_at(ctx.inputs, IN_BUILD);
+        // The step of the gait deepens as the next section is announced: in this frame's
+        // picture only. The walk, the flood, the fog and the rest read the eye as it was.
+        let lean = BUILD_LEAN * build_at(ctx.inputs, IN_BUILD) * rt.cam.bob();
         let seen = [eye[0], eye[1] - lean, eye[2]];
         let frame_params = FrameParams {
             eye: seen,

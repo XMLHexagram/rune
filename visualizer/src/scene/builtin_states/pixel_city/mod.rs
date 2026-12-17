@@ -154,6 +154,12 @@ impl Default for PixelCityState {
 }
 
 impl PixelCityState {
+    /// The camera that carries over from one frame to the next, which `build` must never move.
+    #[cfg(test)]
+    pub(super) fn carried_over(&self) -> Vec<u32> {
+        vec![self.cam_x.to_bits(), self.cam_y.to_bits()]
+    }
+
     /// Choose tier-appropriate art resolution with an exact integer `px_scale`
     /// plus a 1-art-pixel scroll guard border (`W = ceil(screen / scale) + 1`),
     /// keeping T3 at 3/4 of 640x360 = 480x270
@@ -274,9 +280,7 @@ impl PixelCityState {
         );
 
         // Camera smoothly tracks the advancing build front.
-        // As the next section is announced the camera looks further ahead along the build front
-        // (this frame's look-ahead only; what gets built, and when, does not change).
-        let ahead = 0.6 * (1.0 + BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
+        let ahead = 0.6;
         let q_s = self.timeline.q_smooth(eval_t + ahead);
         let target_y = 8.0 * q_s;
         if !self.cam_init {
@@ -314,7 +318,18 @@ impl PixelCityState {
             ctx.frame.resolution.1,
             ctx.frame.tier,
         );
-        let cam_y_shaken = self.cam_y + shake;
+        // As the next section is announced the picture looks further ahead along the build front:
+        // this frame's drawing only, `cam_y` and what gets built do not change.
+        let b = build_at(ctx.inputs, IN_BUILD);
+        let build_lead = if b > 0.0 {
+            8.0 * (self
+                .timeline
+                .q_smooth(eval_t + 0.6 * (1.0 + BUILD_LEAN * b))
+                - q_s)
+        } else {
+            0.0
+        };
+        let cam_y_shaken = self.cam_y + build_lead + shake;
         let left = self.cam_x - (art_w as f32 - 1.0) * 0.5;
         let bottom = cam_y_shaken - (art_h as f32 - 1.0) * 0.5;
         let cx = left.floor() as i32;

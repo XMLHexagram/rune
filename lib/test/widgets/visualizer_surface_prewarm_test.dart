@@ -280,6 +280,22 @@ void main() {
     },
   );
 
+  testWidgets('prewarming a scene that does not exist loads nothing', (
+    tester,
+  ) async {
+    final h = await pump(tester, windows: false, warmAssets: const []);
+    h.loadedPrograms.clear();
+
+    final state = tester.state(find.byType(VisualizerSurface)) as dynamic;
+    await tester.runAsync(() async {
+      state.prewarmNextScene('no-such-scene');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pump();
+
+    expect(h.loadedPrograms, isEmpty);
+  });
+
   testWidgets(
     'off Windows prewarming the next scene prewarms its shaders in the renderer',
     (tester) async {

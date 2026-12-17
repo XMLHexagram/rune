@@ -313,7 +313,8 @@ class SceneRegistry {
 
   static SceneSpec get defaultScene => armillary;
 
-  static SceneSpec byName(String nameOrId) {
+  /// The scene named or identified by [nameOrId], or `null` when none is.
+  static SceneSpec? tryByName(String nameOrId) {
     final norm = nameOrId.trim().toLowerCase().replaceAll(
       RegExp(r'[\s_-]+'),
       '',
@@ -328,6 +329,9 @@ class SceneRegistry {
         return spec;
       }
     }
-    return defaultScene;
+    return null;
   }
+
+  static SceneSpec byName(String nameOrId) =>
+      tryByName(nameOrId) ?? defaultScene;
 }

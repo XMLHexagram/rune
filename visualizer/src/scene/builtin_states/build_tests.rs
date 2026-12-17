@@ -277,6 +277,39 @@ fn build_moves_no_colour_slot_of_paperclip_or_bellamy() {
     assert!(moved, "the sheep does crouch");
 }
 
+/// `build` never reaches what carries over from one frame to the next: after many frames at full
+/// `build` the camera of Aquarium and City Craft, and the place of every fish, are bit for bit
+/// what they are with `build` at 0.
+#[test]
+fn build_leaves_the_camera_and_the_fish_that_carry_over_as_they_were() {
+    let frames = 60;
+    let aquarium = Parts::of("Aquarium");
+    let after = |b: f32| {
+        let state = BuiltinSceneState::from_name("Aquarium").unwrap();
+        match run(&aquarium, state, |_| (b, 0), frames, |s, c| s.update(c)).0 {
+            BuiltinSceneState::Aquarium(st) => st.carried_over(),
+            _ => unreachable!(),
+        }
+    };
+    let (rest, full) = (after(0.0), after(1.0));
+    assert!(rest.len() > 3, "the reef has fish");
+    assert_eq!(rest, full, "Aquarium: camera, pace or fish moved by build");
+
+    let city = Parts::of("City Craft");
+    let after = |b: f32| {
+        let state = BuiltinSceneState::from_name("City Craft").unwrap();
+        match run(&city, state, |_| (b, 0), frames, |s, c| s.update(c)).0 {
+            BuiltinSceneState::PixelCity(st) => st.carried_over(),
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(
+        after(0.0),
+        after(1.0),
+        "City Craft: the camera moved by build"
+    );
+}
+
 /// The three CPU scenes move a little with `build` (the walk, the look-ahead, the crouch): the
 /// pictures are not the same ones.
 #[test]

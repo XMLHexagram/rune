@@ -256,6 +256,25 @@ fn chart_pending(
 }
 
 impl AquariumState {
+    /// What carries over from one frame to the next that `build` must never move: the camera and
+    /// every school member's place, as bits.
+    #[cfg(test)]
+    pub(super) fn carried_over(&self) -> Vec<u64> {
+        let aq = &self.aquarium;
+        let mut bits = vec![
+            aq.cam_x.to_bits(),
+            aq.cam_v.to_bits(),
+            aq.speed_mul.to_bits(),
+        ];
+        for school in &aq.schools {
+            for m in &school.members {
+                bits.push(m.x.to_bits());
+                bits.push(m.y.to_bits());
+            }
+        }
+        bits
+    }
+
     fn reset_state(&mut self, song_seed: u32, has_chart: bool) {
         self.seed = session_seed();
         self.aquarium.reinit(self.seed);
@@ -332,12 +351,10 @@ impl AquariumState {
         }
 
         // Scroll speed multiplier (`0.0..=3.0`).
-        // The reef drifts faster as the next section is announced; `speed_mul` is set afresh every
-        // frame and the camera pace eases to it and back.
-        self.aquarium.speed_mul = f64::from(
-            prm(ctx, PM_SPEED, 1.0).clamp(0.0, 3.0)
-                * (1.0 + BUILD_LEAN * build_at(ctx.inputs, IN_BUILD)),
-        );
+        self.aquarium.speed_mul = f64::from(prm(ctx, PM_SPEED, 1.0).clamp(0.0, 3.0));
+        // As the next section is announced the schools draw closer to their centre: this frame's
+        // picture only (`draw_fish` moves no member, and the camera pace is as it was).
+        self.aquarium.build_gather = f64::from(BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
 
         // Time-of-day weights synced smoothly to local clock / held hour.
         let tod = time_of_day_from_clock(

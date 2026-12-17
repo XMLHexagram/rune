@@ -1426,6 +1426,7 @@ fn run(
     let mut planner = Planner::default();
     // Auto Mode starts with what the user set (`start` reset the status before the thread ran).
     let mut auto = AutoState::new(engine.runtime().auto);
+    auto.start_on(shared.auto_enabled.load(Ordering::Relaxed));
     shared.status().auto.enabled = shared.auto_enabled.load(Ordering::Relaxed);
     let mut auto_pool = {
         let library = lock(library);
@@ -1660,27 +1661,6 @@ fn run(
         }
 
         let time = (started.elapsed() - frozen).as_secs_f64();
-        if hidden {
-            let since = Instant::now();
-            match commands.recv_timeout(PAUSED_POLL) {
-                Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(command) => apply(
-                    shared,
-                    library,
-                    &mut engine,
-                    &mut hidden,
-                    &mut auto,
-                    command,
-                ),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            frozen += since.elapsed();
-            deadline = Instant::now();
-            window_start = deadline;
-            window_frames = 0;
-            continue;
-        }
-
         let chart = bind::forced_chart(engine.lab().level, chart);
         let rhythm = chart::trusted_rhythm(tracker.rhythm(), chart.as_ref());
         engine.set_rhythm(&rhythm);
@@ -1702,7 +1682,9 @@ fn run(
             local_time = Some((now, reader.and_then(|read| read())));
         }
         engine.set_local_time(local_time.and_then(|(_, hours)| hours));
-        engine.set_viewport(viewport.0, viewport.1, f32::from_bits(viewport.2), tier);
+        if !hidden {
+            engine.set_viewport(viewport.0, viewport.1, f32::from_bits(viewport.2), tier);
+        }
         engine.set_effect_chances(shared.effect_chances());
         engine.record_events(shared.inspecting.load(Ordering::Relaxed));
 
@@ -1817,6 +1799,29 @@ fn run(
             if status.auto != auto_status {
                 status.auto = auto_status;
             }
+        }
+
+        // While the window is hidden the engine stands, but Auto Mode still ticks (it cannot
+        // switch, so a due switch is dropped and planned again, never fired in a section).
+        if hidden {
+            let since = Instant::now();
+            match commands.recv_timeout(PAUSED_POLL) {
+                Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            frozen += since.elapsed();
+            deadline = Instant::now();
+            window_start = deadline;
+            window_frames = 0;
+            continue;
         }
 
         let snapshot = engine.step(time)?;
@@ -2046,6 +2051,7 @@ fn lab(
         LabCommand::ForceLevel(level) => engine.set_lab_level(level),
         LabCommand::RuntimeBindings(text) => match bind::RuntimeBindings::parse(&text) {
             Ok(runtime) => {
+                auto.set_binds(runtime.auto);
                 engine.set_runtime(Arc::new(runtime));
                 shared.status().last_error = None;
             }

@@ -654,6 +654,11 @@ impl Default for CamState {
 }
 
 impl CamState {
+    /// The rise of the eye at this step of the gait, in metres.
+    pub fn bob(&self) -> f32 {
+        0.022 * self.ph.sin().abs() * self.v.min(1.0)
+    }
+
     pub fn new() -> Self {
         Self {
             s: 0.0,
@@ -745,7 +750,7 @@ impl CamState {
         } else {
             0.0
         };
-        let ey = 1.55 + 0.022 * self.ph.sin().abs() * self.v.min(1.0) - kick_dip;
+        let ey = 1.55 + self.bob() - kick_dip;
         let ex = pose.x - self.yaw.sin() * side;
         let ez = pose.z + self.yaw.cos() * side;
         let eye = [ex, ey, ez];
