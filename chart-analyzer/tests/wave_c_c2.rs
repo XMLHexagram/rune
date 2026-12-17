@@ -71,80 +71,29 @@ fn the_onset_calibration_failed_its_gates_and_the_rows_keep_their_values() {
     assert_eq!(s2["decision"], "none");
 }
 
-/// The downbeat weights are the coefficients of the conditional logit over the (meter, phase)
-/// candidates (prior of `meters` kept as an offset), the committed estimates; each is inside its
-/// group-bootstrap interval, and out of fold the confidence is better calibrated than the old one.
+/// C2b's S4 (the downbeat weights as a conditional-logit fit, the meter confidence as the joint posterior
+/// P(top), `meter_margin` deleted) was rolled back at C3: it failed the 888-test (`meter_ece`,
+/// `meter_acc`, the cell compares) and the aux-holdout (`groove/meter_ok`). The weights, the margin and
+/// the clamped-score confidence are the ones of the Wave C start; the fit stays in the committed
+/// estimates of `wave_c2_fits.json` as a record, and is not applied.
 #[test]
-fn the_downbeat_weights_are_the_committed_conditional_logit_fit() {
+fn the_conditional_logit_meter_was_rolled_back_at_c3_and_its_fit_is_a_record() {
+    let p = Params::default();
+    assert_eq!(p.downbeat_weights, [1.0, 0.7, -0.7, 0.3]);
+    assert_eq!(p.meter_margin, 0.6);
+    assert_eq!(p.meters, vec![(4, 1.0), (3, 0.8)]);
     let f = fits();
     let m = &f["meter_fixed_prior"];
-    let p = Params::default();
     let theta = m["theta"].as_array().unwrap();
+    assert_eq!(theta.len(), 4);
+    // The fit is not applied: no weight of the defaults is the fitted one.
     for (c, w) in p.downbeat_weights.iter().enumerate() {
-        let t = theta[c].as_f64().unwrap();
-        assert!((w - t).abs() <= 0.0005, "theta {c}: {w} vs {t}");
-        let ci = m["ci"][c].as_array().unwrap();
-        assert!(ci[0].as_f64().unwrap() < t && t < ci[1].as_f64().unwrap());
+        assert!((w - theta[c].as_f64().unwrap()).abs() > 0.0005, "theta {c}");
     }
-    // The prior kept as the offset is the one of `meters`, not the maximum likelihood one.
-    let ln_prior = (p.meters[1].1 / p.meters[0].1).ln();
-    assert!((m["ln_prior_3_over_4"].as_f64().unwrap() - ln_prior).abs() < 1e-9);
-    assert_eq!(p.meters, vec![(4, 1.0), (3, 0.8)]);
-    let free = &f["meter_free_prior_reference"];
-    assert!(free["theta"][4].as_f64().unwrap() < ln_prior - 1.0);
-    // Out of fold: the meter is as often right, and its confidence is far better calibrated.
-    assert!(m["oof_meter_acc"].as_f64().unwrap() >= free["old_meter_acc"].as_f64().unwrap());
-    assert!(
-        m["oof_brier_meter_confidence"].as_f64().unwrap()
-            < free["old_brier_confidence"].as_f64().unwrap()
-    );
 }
 
-/// The confidence of the meter is the joint posterior P(top) of the chosen (meter, phase)
-/// (`meter_margin`, the scale of the old clamped score, is gone from `Params`): on a drum pattern of
-/// four beats to the bar, with the kick on the first and the snare on the third, the meter is 4 and
-/// its confidence is above one half.
-#[test]
-fn the_meter_confidence_is_the_posterior_of_the_chosen_meter() {
-    use std::f32::consts::PI;
-    let sr = 22_050usize;
-    let seconds = 48usize;
-    let mut x = vec![0.0f32; seconds * sr];
-    let bpm = 120.0f32;
-    let beat = (60.0 / bpm * sr as f32) as usize;
-    let mut state = 1u32;
-    for k in 0..(seconds * sr / beat - 1) {
-        let at = k * beat;
-        let (amp, hz) = match k % 4 {
-            0 => (0.9, 55.0),
-            2 => (0.6, 180.0),
-            _ => (0.25, 8000.0),
-        };
-        for j in 0..sr / 8 {
-            let t = j as f32 / sr as f32;
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let noise = (state >> 16) as f32 / 32768.0 - 1.0;
-            let body = (2.0 * PI * hz * t).sin() * (-t * 25.0).exp();
-            let hat = if hz > 1000.0 {
-                noise * (-t * 90.0).exp()
-            } else {
-                0.0
-            };
-            x[at + j] += amp * (body + 0.3 * hat);
-        }
-    }
-    let chart = chart_analyzer::analyze_with(&x, &Params::default()).unwrap();
-    let meter = &chart.meter;
-    assert!(!chart.beats.is_empty(), "the drum pattern has beats");
-    assert_eq!(meter.beats_per_bar, 4, "{meter:?}");
-    // The joint posterior of the meter and its phase is above one half where the accent is clear.
-    assert!(meter.confidence >= 0.5, "{meter:?}");
-    // `meter_margin` is not a field of `Params` any more.
-    assert!(!format!("{:?}", Params::default()).contains("meter_margin"));
-}
-
-/// `snap_confidence` keeps its prototype value and class `none`: a Bayes threshold of 1/2 on the
-/// joint posterior needs the owner's decision on R6 (equal costs of a wrong and a missed snap).
+/// `snap_confidence` keeps its prototype value and class `none` (R6: the owner's decision on the costs of a
+/// wrong and a missed snap).
 #[test]
 fn the_snap_confidence_keeps_its_value_pending_the_owner() {
     assert_eq!(Params::default().snap_confidence, 0.3);
@@ -169,25 +118,4 @@ fn the_pulse_calibration_and_the_minimum_of_beats_failed_their_gates_and_keep_th
     // The S3 fit exists and is better out of fold; it is not applied.
     let s3 = &f["s3_not_applied"];
     assert!(s3["oof_brier"].as_f64().unwrap() < s3["old_brier"].as_f64().unwrap());
-}
-
-/// With no accent at all (a metronome of identical clicks) every (meter, phase) is about as likely as
-/// any other: the joint posterior stays under one half (0.37 here; seven candidates), where the
-/// posterior of the meter alone, its phases summed, would be at least 4 / 6.4 = 0.63.
-#[test]
-fn a_flat_pulse_has_a_joint_posterior_under_one_half() {
-    use std::f32::consts::PI;
-    let sr = 22_050usize;
-    let seconds = 48usize;
-    let mut x = vec![0.0f32; seconds * sr];
-    let beat = sr / 2;
-    for k in 0..(seconds * sr / beat - 1) {
-        for j in 0..sr / 16 {
-            let t = j as f32 / sr as f32;
-            x[k * beat + j] += 0.5 * (2.0 * PI * 1000.0 * t).sin() * (-t * 60.0).exp();
-        }
-    }
-    let chart = chart_analyzer::analyze_with(&x, &Params::default()).unwrap();
-    assert!(!chart.beats.is_empty(), "the clicks have a beat");
-    assert!(chart.meter.confidence < 0.5, "{:?}", chart.meter);
 }

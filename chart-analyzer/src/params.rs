@@ -88,13 +88,14 @@ pub struct Params {
     pub near_frames: usize,
     /// Meter and downbeats need more beats than this.
     pub meter_min_beats: usize,
-    /// The meters tried, with their priors (a meter's score adds the log of its prior).
+    /// The meters tried, with their priors.
     pub meters: Vec<(usize, f64)>,
-    /// The logit coefficient of each feature of a downbeat: harmony change, kick, snare, loudness rise.
+    /// What each feature says about a downbeat: harmony change, kick, snare, loudness rise.
     pub downbeat_weights: [f64; 4],
-    /// Beat strength is `sigmoid(strength_slope ln(onset / strength_full))`; sound is as likely as not at `strength_full`,
+    /// How far the best meter and downbeat phase must lead the next to be sure.
+    pub meter_margin: f64,
+    /// Beat strength is `sigmoid(strength_slope ln(onset / strength_full))`: sound is as likely as not at `strength_full`, and `strength_slope` is the slope of that logit.
     pub strength_full: f64,
-    /// and the slope of that logit.
     pub strength_slope: f64,
     /// The width (s) of the Gaussian that smooths the percussive and harmonic energy.
     pub percussive_sigma: f64,
@@ -103,8 +104,7 @@ pub struct Params {
     pub bright_high_percentile: f64,
     /// The loudness (0 to 1) above which a moment has sound, for the brightness curve.
     pub bright_sound: f32,
-    /// The loudness curve spans the floor to the top percentile of the song, at most
-    /// `loud_range_db` dB.
+    /// The loudness curve spans the floor to the top percentile of the song, at most `loud_range_db` dB.
     pub loud_top_percentile: f64,
     pub loud_floor_percentile: f64,
     pub loud_range_db: f64,
@@ -318,7 +318,8 @@ impl Default for Params {
             near_frames: 3,
             meter_min_beats: 16,
             meters: vec![(4, 1.0), (3, 0.8)],
-            downbeat_weights: [2.4210, 1.3500, -1.3120, 0.7190],
+            downbeat_weights: [1.0, 0.7, -0.7, 0.3],
+            meter_margin: 0.6,
             strength_full: 1.2137,
             strength_slope: 3.1334,
             percussive_sigma: 0.1,
@@ -619,6 +620,7 @@ impl Params {
             "must be finite",
         )?;
         positive(p.strength_full, "strength_full")?;
+        positive(p.meter_margin, "meter_margin")?;
         positive(p.strength_slope, "strength_slope")?;
         positive(p.percussive_sigma, "percussive_sigma")?;
         percentile(p.bright_low_percentile, "bright_low_percentile")?;

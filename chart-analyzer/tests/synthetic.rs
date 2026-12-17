@@ -58,11 +58,9 @@ fn rhythm_matches_the_python() {
         (chart.tempo.bpm, chart.tempo.confidence, chart.tempo.feel),
         (119.97, 1.0, 5.79)
     );
-    // The Python's confidence is 0.39 (the old clamped score margin); Wave C C2b reads it as the joint
-    // posterior of the meter and its phase (`P5-PARAMS.md#wc-c2b`), so only the meter is the Python's.
     assert_eq!(
         (chart.meter.beats_per_bar, chart.meter.confidence),
-        (4, 0.3)
+        (4, 0.39)
     );
     assert_eq!(chart.beats.len(), 47);
     let (first, last) = (&chart.beats[0], &chart.beats[46]);

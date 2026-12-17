@@ -1366,7 +1366,7 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 18] = [
+const WAVE_C: [WaveC; 16] = [
     // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
     // a commit cannot name itself.
     WaveC {
@@ -1522,28 +1522,8 @@ const WAVE_C: [WaveC; 18] = [
         evidence: "test:the_beat_strength_is_the_committed_logistic_fit;anchor:P5-PARAMS.md#wc-c2a;aux:AUX_MANIFEST_SHA256",
         commit: "5cbd1de8c",
     },
-    // C2b (`P5-PARAMS.md#wc-c2b`): the meter as a conditional logit. The commit each move is laid on is its
-    // parent (C2a).
-    WaveC {
-        id: "Params::downbeat_weights",
-        kind: WaveCKind::NewEvidence,
-        dest: Dest::Class("D (fit)"),
-        value: "[2.421, 1.35, -1.312, 0.719]",
-        parent: "",
-        evidence: "test:the_downbeat_weights_are_the_committed_conditional_logit_fit;anchor:P5-PARAMS.md#wc-c2b;aux:AUX_MANIFEST_SHA256",
-        commit: "5c0181381",
-    },
-    WaveC {
-        id: "Params::meter_margin",
-        kind: WaveCKind::StructuralDelete {
-            mechanism_test: "the_meter_confidence_is_the_posterior_of_the_chosen_meter",
-        },
-        dest: Dest::Delete,
-        value: "",
-        parent: "",
-        evidence: "test:the_meter_confidence_is_the_posterior_of_the_chosen_meter;anchor:P5-PARAMS.md#wc-c2b",
-        commit: "5c0181381",
-    },
+    // C2b's S4 (`downbeat_weights` as a conditional-logit fit and `meter_margin` deleted) was rolled back at C3
+    // (`P5-PARAMS.md#wc-c3`): both rows are `none` again, so neither is a Wave C move.
     // C2f (pre-registered, `P5-PARAMS.md#wc-c2f`): the section and phrase rows were scored on the Slakh constructed proxy;
     // only `phrase_unit` is a plateau (its value kept), the other nine did not move and stay `none`.
     WaveC {
@@ -1564,7 +1544,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 56;
+const NONE_CEILING_CA: usize = 58;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = true;

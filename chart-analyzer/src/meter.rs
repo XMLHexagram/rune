@@ -771,14 +771,13 @@ fn build(s: &Search, r: &Rhythm, params: &Params, scaled: bool) -> Option<Plan> 
     for (k, &(mi, w0)) in stretches.iter().enumerate() {
         let m = &CATALOG[mi];
         let w1 = stretches.get(k + 1).map_or(windows.len(), |s| s.1);
-        // The posterior of the meter in each window: the softmax of the windows' scores.
         let margin: Vec<f64> = (w0..w1)
             .map(|wi| {
-                let top = score[wi][mi];
-                1.0 / (0..nm)
-                    .filter(|&j| score[wi][j] > f64::NEG_INFINITY)
-                    .map(|j| (score[wi][j] - top).exp())
-                    .sum::<f64>()
+                let rival = (0..nm)
+                    .filter(|&j| j != mi)
+                    .map(|j| score[wi][j])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                ((score[wi][mi] - rival.max(0.0)) / params.meter_margin).clamp(0.0, 1.0)
             })
             .collect();
         segments.push(MeterSegment {

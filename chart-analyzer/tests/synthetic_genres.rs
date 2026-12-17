@@ -601,9 +601,7 @@ fn waltz_piano_72_reads_in_four() {
     near(r.chart.tempo.bpm, 144.04, 4.0, "bpm");
     assert_eq!(class(&r, 72.0), metrics::TempoClass::Double);
     assert_eq!(r.chart.meter.beats_per_bar, 4, "today's reading is 4/4");
-    // Wave C C2b: the confidence is the joint posterior of the chosen meter and phase (0.48), not a
-    // score margin (0.31).
-    near(r.chart.meter.confidence, 0.48, 0.15, "meter confidence");
+    near(r.chart.meter.confidence, 0.31, 0.15, "meter confidence");
     near(r.beat_f, 0.64, 0.12, "beat F");
 }
 
@@ -620,8 +618,7 @@ fn rubato_piano_gets_a_steady_grid() {
         "{} beats",
         r.chart.beats.len()
     );
-    // today: the meter is not believed (confidence 0.28, the joint posterior of the meter and phase;
-    // a score margin gave 0.11), a third of the beats are confident.
+    // today: the meter is not believed (confidence 0.11), a third of the beats are confident.
     assert!(
         r.chart.meter.confidence < 0.3,
         "meter confidence {}",

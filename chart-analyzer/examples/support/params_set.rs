@@ -172,6 +172,7 @@ fields! {
     meter_min_beats: usize,
     meters: Vec<(usize, f64)>,
     downbeat_weights: [f64; 4],
+    meter_margin: f64,
     strength_full: f64,
     strength_slope: f64,
     pulse_percentile: f64,
