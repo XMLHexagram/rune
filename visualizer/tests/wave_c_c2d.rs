@@ -57,8 +57,8 @@ fn busiest(times: &[f64]) -> usize {
 #[test]
 fn a_dense_burst_never_flashes_more_than_three_times_in_a_second() {
     // A rise of the mids every 0.1 s (the least gap of two notes).
-    let pulse = |i: usize| if (i / 5) % 2 == 0 { 0.0 } else { 1.0 };
-    let kick = |i: usize| if i % 25 == 0 { 1.0 } else { 0.0 };
+    let pulse = |i: usize| if (i / 5).is_multiple_of(2) { 0.0 } else { 1.0 };
+    let kick = |i: usize| if i.is_multiple_of(25) { 1.0 } else { 0.0 };
     let times = events(1500, pulse, kick);
     // The window and the count of the success criterion.
     assert_eq!((FLASH_WINDOW, FLASH_COUNT), (1.0, 3));
@@ -73,7 +73,7 @@ fn a_dense_burst_never_flashes_more_than_three_times_in_a_second() {
 #[test]
 fn ordinary_music_is_not_touched() {
     // A note every 1 s (a rise, then a fall): well under the limit, so every note is told.
-    let pulse = |i: usize| if (i / 25) % 2 == 0 { 0.0 } else { 1.0 };
+    let pulse = |i: usize| if (i / 25).is_multiple_of(2) { 0.0 } else { 1.0 };
     let times = events(1500, pulse, |_| 0.0);
     assert!(times.len() >= 10, "{}", times.len());
     assert!(busiest(&times) <= 2, "{}", busiest(&times));
