@@ -124,7 +124,7 @@ if [ "$STAGE" != c0 ]; then
   run test-chart-analyzer-lib $C test --release -p chart_analyzer --lib
   run test-visualizer-lib $C test --release -p visualizer --lib
   run test-visualizer-mechanism $C test --release -p visualizer --test wave_c_c1b
-  run test-chart-analyzer-mechanism $C test --release -p chart_analyzer --test wave_c_c1c --test wave_c_c1d
+  run test-chart-analyzer-mechanism $C test --release -p chart_analyzer --test wave_c_c1c --test wave_c_c1d --test wave_c_c2 --test odd_meter
   run test-chart-analyzer-synthetic $C test --release -p chart_analyzer --test synthetic --test synthetic_genres
   run test-chart-analyzer-compat $C test --release -p chart_analyzer --test compat_v1_parity
   run test-database-compat-285 $C test --release -p database --test compat_v1_285_parity

@@ -53,7 +53,10 @@
   ],
   "oof_meter_acc": 0.948905109489051,
   "oof_meter_phase_acc": 0.7063117217689996,
-  "oof_brier_meter_confidence": 0.05575537360911563
+  "oof_brier_meter_confidence": 0.16906822952647405,
+  "oof_brier_meter_phase_confidence": 0.16626396003104763,
+  "oof_brier_marginal_reference": 0.05575537360911563,
+  "share_below_half": 0.3185916702447402
  },
  "meter_free_prior_reference": {
   "n_tracks": 2329,

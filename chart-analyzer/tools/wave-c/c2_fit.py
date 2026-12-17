@@ -139,7 +139,7 @@ PRIOR_LN = math.log(0.8)  # the retained prior of the 3/4 meter against 4/4 (`Pa
 
 def meter_fixed_prior(cases, D, T, groups, folds, boot):
     """The four coefficients with the prior of `Params::meters` kept (ln 0.8 an offset): what the
-    chart ships. The confidence is the posterior of the chosen meter (its phases summed)."""
+    chart ships. The confidence is the joint posterior P(top) of the chosen (meter, phase)."""
     X = [d[:, :4] for d in D]
     off = [d[:, 4] * PRIOR_LN for d in D]
     th, ok, ll = cond_logit(X, T, offsets=off)
@@ -156,24 +156,30 @@ def meter_fixed_prior(cases, D, T, groups, folds, boot):
         labels = cases[i][2]
         m = labels[top][0]
         marg = sum(pr[j] for j, (mm, _) in enumerate(labels) if mm == m)
-        return top, m, marg
+        return top, m, marg, float(pr[top])
 
     ths = {f: fit([i for i in idx_all if folds[i] != f]) for f in range(5)}
     rm = rp = 0
-    brier = []
+    brier, brier_phase, brier_marg, low = [], [], [], 0
     for i in idx_all:
-        top, m, marg = read(i, ths[folds[i]])
+        top, m, marg, ptop = read(i, ths[folds[i]])
         labels = cases[i][2]
         ok_m = float(m == labels[T[i]][0])
         rm += ok_m
         rp += top == T[i]
-        brier.append((marg - ok_m) ** 2)
+        brier.append((ptop - ok_m) ** 2)
+        brier_phase.append((ptop - float(top == T[i])) ** 2)
+        brier_marg.append((marg - ok_m) ** 2)
+        low += ptop < 0.5
     boots = np.array([fit(idx) for idx in group_bootstrap(groups, boot)])
     n = len(cases)
     return {
         "theta": th.tolist(), "ln_prior_3_over_4": PRIOR_LN, "converged": ok, "loglik": ll,
         "ci": [percentile_ci(boots[:, j]) for j in range(4)],
         "oof_meter_acc": rm / n, "oof_meter_phase_acc": rp / n, "oof_brier_meter_confidence": float(np.mean(brier)),
+        "oof_brier_meter_phase_confidence": float(np.mean(brier_phase)),
+        "oof_brier_marginal_reference": float(np.mean(brier_marg)),
+        "share_below_half": low / n,
     }
 
 

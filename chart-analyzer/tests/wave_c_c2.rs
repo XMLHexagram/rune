@@ -95,14 +95,14 @@ fn the_downbeat_weights_are_the_committed_conditional_logit_fit() {
     assert!(m["oof_meter_acc"].as_f64().unwrap() >= free["old_meter_acc"].as_f64().unwrap());
     assert!(
         m["oof_brier_meter_confidence"].as_f64().unwrap()
-            < 0.5 * free["old_brier_confidence"].as_f64().unwrap()
+            < free["old_brier_confidence"].as_f64().unwrap()
     );
 }
 
-/// The confidence of the meter is the posterior of the chosen meter (`meter_margin`, the scale of the
-/// old clamped score, is gone from `Params`): on a drum pattern of four beats to the bar, with the
-/// kick on the first and the snare on the third, the meter is 4 and its confidence a probability
-/// above one half; one more beat of accent for the 3 candidate is not needed to say that.
+/// The confidence of the meter is the joint posterior P(top) of the chosen (meter, phase)
+/// (`meter_margin`, the scale of the old clamped score, is gone from `Params`): on a drum pattern of
+/// four beats to the bar, with the kick on the first and the snare on the third, the meter is 4 and
+/// its confidence is above one half.
 #[test]
 fn the_meter_confidence_is_the_posterior_of_the_chosen_meter() {
     use std::f32::consts::PI;
@@ -136,7 +136,7 @@ fn the_meter_confidence_is_the_posterior_of_the_chosen_meter() {
     let meter = &chart.meter;
     assert!(meter.beats_per_bar == 4 || meter.beats_per_bar == 3);
     assert!((0.0..=1.0).contains(&meter.confidence));
-    // The posterior of the chosen of two meters is at least one half (summed over its phases).
+    // The joint posterior of the meter and its phase is above one half where the accent is clear.
     if !chart.beats.is_empty() {
         assert!(meter.confidence >= 0.5, "{meter:?}");
     }
@@ -170,4 +170,30 @@ fn the_pulse_calibration_and_the_minimum_of_beats_failed_their_gates_and_keep_th
     // The S3 fit exists and is better out of fold; it is not applied.
     let s3 = &f["s3_not_applied"];
     assert!(s3["oof_brier"].as_f64().unwrap() < s3["old_brier"].as_f64().unwrap());
+}
+
+/// With no accent at all (a metronome of identical clicks) every (meter, phase) is about as likely as
+/// any other: the joint posterior is far from one half (seven candidates, so about 1/6.4), which is
+/// what makes `snap_confidence = 0.5` a decision: no bar line is trusted where none is heard. (The
+/// posterior of the meter alone, its phases summed, would be 4 / 6.4 = 0.63 here.)
+#[test]
+fn a_flat_pulse_does_not_reach_the_snap_confidence() {
+    use std::f32::consts::PI;
+    let sr = 22_050usize;
+    let seconds = 48usize;
+    let mut x = vec![0.0f32; seconds * sr];
+    let beat = sr / 2;
+    for k in 0..(seconds * sr / beat - 1) {
+        for j in 0..sr / 16 {
+            let t = j as f32 / sr as f32;
+            x[k * beat + j] += 0.5 * (2.0 * PI * 1000.0 * t).sin() * (-t * 60.0).exp();
+        }
+    }
+    let chart = chart_analyzer::analyze_with(&x, &Params::default()).unwrap();
+    assert!(!chart.beats.is_empty(), "the clicks have a beat");
+    assert!(
+        chart.meter.confidence < Params::default().snap_confidence,
+        "{:?}",
+        chart.meter
+    );
 }

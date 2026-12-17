@@ -58,11 +58,11 @@ fn rhythm_matches_the_python() {
         (chart.tempo.bpm, chart.tempo.confidence, chart.tempo.feel),
         (119.97, 1.0, 5.79)
     );
-    // The Python's confidence is 0.39 (the old clamped score margin); Wave C C2b reads it as the
-    // posterior of the meter (`P5-PARAMS.md#wc-c2b`), so only the meter is the Python's.
+    // The Python's confidence is 0.39 (the old clamped score margin); Wave C C2b reads it as the joint
+    // posterior of the meter and its phase (`P5-PARAMS.md#wc-c2b`), so only the meter is the Python's.
     assert_eq!(
         (chart.meter.beats_per_bar, chart.meter.confidence),
-        (4, 0.65)
+        (4, 0.3)
     );
     assert_eq!(chart.beats.len(), 47);
     let (first, last) = (&chart.beats[0], &chart.beats[46]);
@@ -160,8 +160,10 @@ fn structure_matches_the_python() {
     assert_structure(
         &analyze_with(&song(), &Params::v1_frozen()).unwrap(),
         &[
-            (0.0, 10.746, "A", 0.54, 0, 1.0),
-            (10.746, 24.0, "B", 0.56, 0, 0.21),
+            // The boundary is the novelty peak (11.743 s): the meter's confidence (0.30) is under
+            // `snap_confidence`, so it is not moved to a bar line (the Python's 10.746 s).
+            (0.0, 11.743, "A", 0.54, 0, 1.0),
+            (11.743, 24.0, "B", 0.56, 0, 0.27),
         ],
         [
             (48, [0.249, 1.0], [23.746, 1.0]),
