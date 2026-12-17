@@ -92,8 +92,7 @@ pub struct Params {
     pub meters: Vec<(usize, f64)>,
     /// The logit coefficient of each feature of a downbeat: harmony change, kick, snare, loudness rise.
     pub downbeat_weights: [f64; 4],
-    /// A beat's strength is `sigmoid(strength_slope ln(onset strength / strength_full))`: the onset
-    /// strength at which sound is as likely as not within 50 ms of the beat,
+    /// Beat strength is `sigmoid(strength_slope ln(onset / strength_full))`; sound is as likely as not at `strength_full`,
     pub strength_full: f64,
     /// and the slope of that logit.
     pub strength_slope: f64,
