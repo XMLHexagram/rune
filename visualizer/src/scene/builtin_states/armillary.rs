@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{UpdateContext, V2, V3, V4, fract, rv_linear_to_oklab, rv_unit, v2, v3, v4};
 
 const CENTRE: V3 = V3(0.0, 0.0, 0.0);
@@ -144,6 +145,7 @@ const IN_KICK: usize = 5;
 const IN_SECTION: usize = 6;
 const IN_CORE_BASS: usize = 7;
 const IN_BEAT_TEMPO: usize = 16;
+const IN_BUILD: usize = 17;
 const IN_SPIN: usize = 12;
 const IN_CAM_DRIFT: usize = 13;
 
@@ -984,7 +986,8 @@ impl ArmillaryState {
         self.cam_fwd = fwd;
         self.cam_right = level_right * roll.cos() + level_up * roll.sin();
         self.cam_up = level_up * roll.cos() - level_right * roll.sin();
-        self.focal = focal;
+        // The lean-in of an announced section: this frame's value only, `focal` is rebuilt every frame.
+        self.focal = focal / (1.0 - BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
 
         if ctx.post.len() > 4 {
             ctx.post[4] = 0.003;
@@ -1236,5 +1239,29 @@ mod tests {
             prev_spin = spin;
             prev_planet = planet_turn;
         }
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// While the next section is announced, the camera leans in: `focal` grows.
+    #[test]
+    fn a_full_build_leans_the_camera_in() {
+        let parts = Parts::of("Armillary");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                ArmillaryState::default(),
+                |_| (b, 0),
+                4,
+                |s, c| s.update(c),
+            );
+            state.focal
+        };
+        let (rest, full) = (at(0.0), at(1.0));
+        assert!(full > rest, "{full} against {rest}");
     }
 }

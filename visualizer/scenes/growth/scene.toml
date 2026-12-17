@@ -179,6 +179,10 @@ id = "beat_tempo"
 label = "The length of a beat, in beats a minute (`beat_tempo`)"
 range = [0.0, 1000.0]
 
+[[input]]
+id = "build"
+label = "How strongly the next section is announced"
+
 [[bind]]
 target = "beat"
 source = "hits"
@@ -242,14 +246,21 @@ when = { smooth = 0.5 }
 target = "fill"
 source = "intensity"
 how = "follow"
-when = { from = [0.2, 0.85] }
+when = { from = [0.2, 0.85], contrast = "dynamics" }
 
 # The rod up the core breathes with the energy, smoothed over a beat: no flashes.
 [[bind]]
 target = "rod"
 source = "intensity"
 how = "follow"
-when = { smooth = 1.0 }
+when = { smooth = 1.0, contrast = "dynamics" }
+
+[[bind]]
+target = "build"
+source = "build"
+how = "follow"
+when = { smooth = 0.5 }
+fallback = "rest"
 
 # ---- Beat ----
 
@@ -547,3 +558,8 @@ default = 0.5
 min = -3.0
 max = 3.0
 step = 0.05
+
+[auto]
+tiers = ["quiet", "normal"]
+drums = "any"
+min_device = "t0"

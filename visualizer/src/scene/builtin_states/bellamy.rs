@@ -19,6 +19,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use super::build_at;
 use crate::scene::rv::{UpdateContext, rv_hash2, rv_unit};
 
 /// Seconds a tick of the original's clock lasts.
@@ -43,6 +44,10 @@ const IN_IMPACT: usize = 5;
 const IN_TREBLE: usize = 6;
 const IN_SNARE: usize = 7;
 const IN_LOCAL_TIME: usize = 8;
+const IN_BUILD: usize = 9;
+
+/// How far the sheep crouches (in pixels of its stage) at full `build`: the wind-up of the next section.
+const BUILD_CROUCH: f32 = 2.0;
 
 // scene.toml declares the parameters in this order.
 const PM_BUSY_AT: usize = 0;
@@ -1740,9 +1745,19 @@ impl BellamyState {
 
         let mut out = Out::new();
         let spin = self.ps.spin;
+        // The wind-up: a sheep that stands on the ground sinks as the next section is announced.
+        // This tick's drawing only (`ps` and the pose the other parts read stay as they were).
+        let crouch = if pose.y >= 0 {
+            (BUILD_CROUCH * build_at(ctx.inputs, IN_BUILD)).round() as i32
+        } else {
+            0
+        };
         self.sheep(
             &mut out,
-            pose,
+            PoseArgs {
+                y: pose.y + crouch,
+                ..pose
+            },
             spin,
             prm(ctx, PM_SKIN).round().clamp(0.0, 7.0) as i32,
         );

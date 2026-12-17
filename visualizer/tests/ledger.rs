@@ -35,7 +35,7 @@ use p5_ledger::{
 /// The files (under `src/`) whose constants the ledger covers. `scene/moments.rs` does not
 /// exist; the moments are in `moments.rs`. `rhythm.rs` is the live tracker: out of scope for the
 /// analysis but ledgered.
-const SOURCES: [&str; 13] = [
+const SOURCES: [&str; 14] = [
     "chart.rs",
     "scene/signals.rs",
     "scene/inputs.rs",
@@ -49,6 +49,7 @@ const SOURCES: [&str; 13] = [
     "bind/eval.rs",
     "rhythm.rs",
     "auto.rs",
+    "scene/builtin_states/mod.rs",
 ];
 
 /// The longest value a row spells out.

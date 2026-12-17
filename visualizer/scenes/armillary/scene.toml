@@ -227,6 +227,10 @@ id = "beat_tempo"
 label = "The length of a beat (`beat_tempo`), held at 40 or more"
 range = [40, 1000]
 
+[[input]]
+id = "build"
+label = "How strongly the next section is announced"
+
 # How much is heard.
 [[bind]]
 target = "audible"
@@ -238,7 +242,7 @@ when = { smooth = 0.5, per = "second" }
 target = "energy"
 source = "intensity"
 how = "follow"
-when = { from = [0.2, 0.85], smooth = 1.0, per = "second" }
+when = { from = [0.2, 0.85], smooth = 1.0, per = "second", contrast = "dynamics" }
 
 [[bind]]
 target = "hit"
@@ -335,6 +339,13 @@ target = "planet_turn"
 source = "input:planet_pace"
 how = "accumulate"
 when = { per = "second", mul = "input:heard_tempo", rate = { param = "flow", mul = 0.0043633231 }, wrap = 6.2831853 }
+
+[[bind]]
+target = "build"
+source = "build"
+how = "follow"
+when = { smooth = 0.5 }
+fallback = "rest"
 
 # ---- Beat ----
 
@@ -614,3 +625,8 @@ default = 0.2
 min = 0.1
 max = 1.0
 step = 0.05
+
+[auto]
+tiers = ["quiet", "normal", "high"]
+drums = "any"
+min_device = "t0"

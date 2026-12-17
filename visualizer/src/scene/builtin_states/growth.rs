@@ -2,6 +2,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{UpdateContext, V3, fract, rv_linear_to_oklab, rv_noise, rv_unit, v2, v3};
 
 const CELL: V3 = V3(1.6, 0.9, 1.6);
@@ -106,6 +107,7 @@ const IN_AUDIBLE: usize = 7;
 const IN_FILL: usize = 8;
 const IN_ROD: usize = 9;
 const IN_BEAT_TEMPO: usize = 10;
+const IN_BUILD: usize = 11;
 
 // Params order from growth/scene.toml (all 1-float):
 const PM_HITS: usize = 0;
@@ -512,7 +514,10 @@ impl GrowthState {
             out_vec.1 * self.dist * 0.1,
         );
         self.roll = self.tilt;
-        self.lens = self.fov * (1.0 - prm(ctx, PM_ZOOM) * self.kick);
+        // `self.fov` carries over; the lean-in of an announced section is on this frame's lens only.
+        self.lens = self.fov
+            * (1.0 - prm(ctx, PM_ZOOM) * self.kick)
+            * (1.0 - BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
         self.focus = if self.view <= 2 {
             self.dist * 0.85
         } else {
@@ -627,5 +632,51 @@ mod tests {
             }
         }
         assert!(last_state.iter().any(|&v| v != 0.0));
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    #[test]
+    fn a_full_build_leans_the_camera_in_and_leaves_the_fov_alone() {
+        let parts = Parts::of("Growth");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                GrowthState::default(),
+                |_| (b, 0),
+                40,
+                |s, c| s.update(c),
+            );
+            (state.lens, state.fov)
+        };
+        let ((rest_lens, rest_fov), (full_lens, full_fov)) = (at(0.0), at(1.0));
+        assert!(full_lens < rest_lens, "{full_lens} against {rest_lens}");
+        assert_eq!(
+            full_fov.to_bits(),
+            rest_fov.to_bits(),
+            "the fov carries over"
+        );
+    }
+
+    #[test]
+    fn the_lean_leaves_nothing_behind_after_a_cut() {
+        let parts = Parts::of("Growth");
+        let plan = |b: f32| move |i: u32| (if i < 30 { b } else { 0.0 }, u32::from(i >= 30));
+        let end = |b: f32| {
+            let (state, outs) = run(&parts, GrowthState::default(), plan(b), 60, |s, c| {
+                s.update(c)
+            });
+            let last = outs.last().unwrap();
+            (
+                state.fov.to_bits(),
+                state.lens.to_bits(),
+                last.state.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(end(1.0), end(0.0));
     }
 }
