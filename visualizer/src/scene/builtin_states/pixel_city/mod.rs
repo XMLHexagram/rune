@@ -50,6 +50,7 @@ use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{DeviceTier, UpdateContext};
 
 #[cfg(not(test))]
@@ -68,6 +69,7 @@ const IN_MID: usize = 2;
 const IN_HIGH: usize = 3;
 const IN_IMPACT: usize = 4;
 const IN_LOCAL_TIME: usize = 5;
+const IN_BUILD: usize = 6;
 
 // `scene.toml` param indices
 const PM_STYLE: usize = 0;
@@ -272,7 +274,10 @@ impl PixelCityState {
         );
 
         // Camera smoothly tracks the advancing build front.
-        let q_s = self.timeline.q_smooth(eval_t + 0.6);
+        // As the next section is announced the camera looks further ahead along the build front
+        // (this frame's look-ahead only; what gets built, and when, does not change).
+        let ahead = 0.6 * (1.0 + BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
+        let q_s = self.timeline.q_smooth(eval_t + ahead);
         let target_y = 8.0 * q_s;
         if !self.cam_init {
             self.cam_y = target_y;
@@ -1248,5 +1253,33 @@ mod tests {
                 assert_eq!(got.rgba, want.rgba, "hour {hour}: {label}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// `build` moves where the camera looks, not the graded palette the city is drawn in.
+    #[test]
+    fn build_leaves_the_graded_palette_as_it_was() {
+        let parts = Parts::of("City Craft");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                PixelCityState::default(),
+                |_| (b, 0),
+                12,
+                |s, c| s.update(c),
+            );
+            state
+                .palette
+                .iter()
+                .flatten()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at(0.0), at(1.0));
     }
 }

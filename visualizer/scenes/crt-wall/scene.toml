@@ -204,6 +204,10 @@ label = "How long a beat is, against a song of 90 bpm (`beat_tempo`, held to 0.2
 range = [0.25, 3.0]
 rest = 1.0
 
+[[input]]
+id = "build"
+label = "How strongly the next section is announced"
+
 [[bind]]
 target = "beat"
 source = "hits"
@@ -267,7 +271,14 @@ how = "follow"
 target = "energy"
 source = "intensity"
 how = "follow"
-when = { from = [0.2, 0.85], smooth = 1.0, per = "second" }
+when = { from = [0.2, 0.85], smooth = 1.0, per = "second", contrast = "dynamics" }
+
+[[bind]]
+target = "build"
+source = "build"
+how = "follow"
+when = { smooth = 0.5 }
+fallback = "rest"
 
 # ---- Screens ----
 
@@ -630,3 +641,8 @@ default = 0.045
 min = 0.0
 max = 0.2
 step = 0.005
+
+[auto]
+tiers = ["normal", "high"]
+drums = "any"
+min_device = "t0"

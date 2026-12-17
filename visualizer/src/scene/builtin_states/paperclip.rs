@@ -2,6 +2,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{
     UpdateContext, V2, V3, V4, fract, rv_linear_to_oklab, rv_oklab_to_linear, rv_rotate, v2, v3, v4,
 };
@@ -75,6 +76,9 @@ pub struct PaperclipState {
     view: f32,
     pol_from: V3,
     lens_from: f32,
+    /// The `build` input of this frame: the lean-in is written out with it and never kept in `lens`,
+    /// which the next cut starts from.
+    build_now: f32,
     aim_from: V3,
     roll_from: f32,
     side: f32,
@@ -126,6 +130,7 @@ impl Default for PaperclipState {
             view: 0.0,
             pol_from: V3::ZERO,
             lens_from: 0.42,
+            build_now: 0.0,
             aim_from: V3::ZERO,
             roll_from: 0.0,
             side: 1.0,
@@ -224,6 +229,7 @@ const IN_SECTION: usize = 12;
 const IN_IMPACT_ENV: usize = 13;
 const IN_LIFT_ENV: usize = 14;
 const IN_BAR_CLOCK: usize = 15;
+const IN_BUILD: usize = 16;
 
 // Params order from paperclip/scene.toml (Color expands to 3 floats):
 const PM_DANCE: usize = 0;
@@ -712,6 +718,7 @@ impl PaperclipState {
         let dt = ctx.dt();
         let t = ctx.frame.time;
         let meter = inp(ctx, IN_METER).max(1.0);
+        self.build_now = build_at(ctx.inputs, IN_BUILD);
 
         if ctx.frame.first {
             self.level = 0.5;
@@ -876,7 +883,7 @@ impl PaperclipState {
             self.cam.0,
             self.cam.1,
             self.cam.2,
-            self.lens,
+            self.lens * (1.0 - BUILD_LEAN * self.build_now),
             self.aim.0,
             self.aim.1,
             self.aim.2,
@@ -946,5 +953,49 @@ mod tests {
             }
         }
         assert!(last_state.iter().any(|&v| v != 0.0));
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// Where the state vector holds the lens.
+    const LENS_AT: usize = 3;
+
+    #[test]
+    fn a_full_build_leans_in_what_is_written_out_and_keeps_the_lens_clean() {
+        let parts = Parts::of("Paperclip");
+        let at = |b: f32| {
+            let (state, outs) = run(
+                &parts,
+                PaperclipState::default(),
+                |_| (b, 0),
+                40,
+                |s, c| s.update(c),
+            );
+            (state.lens, outs.last().unwrap().state[LENS_AT])
+        };
+        let ((rest_lens, rest_out), (full_lens, full_out)) = (at(0.0), at(1.0));
+        assert_eq!(full_lens.to_bits(), rest_lens.to_bits(), "the kept lens");
+        assert!(full_out < rest_out, "{full_out} against {rest_out}");
+    }
+
+    #[test]
+    fn the_lean_leaves_nothing_behind_after_a_cut() {
+        let parts = Parts::of("Paperclip");
+        let plan = |b: f32| move |i: u32| (if i < 30 { b } else { 0.0 }, u32::from(i >= 30));
+        let end = |b: f32| {
+            let (state, outs) = run(&parts, PaperclipState::default(), plan(b), 60, |s, c| {
+                s.update(c)
+            });
+            let last = outs.last().unwrap();
+            (
+                (state.lens.to_bits(), state.lens_from.to_bits()),
+                last.state.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(end(1.0), end(0.0));
     }
 }

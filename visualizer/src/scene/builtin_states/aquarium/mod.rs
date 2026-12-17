@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::{BUILD_LEAN, build_at};
 use crate::chart::{ChartEvent, ChartEventKind};
 use crate::scene::rv::{DeviceTier, UpdateContext};
 
@@ -29,6 +30,7 @@ const IN_MID: usize = 2;
 const IN_HIGH: usize = 3;
 const IN_IMPACT: usize = 4;
 const IN_LOCAL_TIME: usize = 5;
+const IN_BUILD: usize = 6;
 
 // `scene.toml` param indices
 const PM_BIOME: usize = 0;
@@ -330,7 +332,12 @@ impl AquariumState {
         }
 
         // Scroll speed multiplier (`0.0..=3.0`).
-        self.aquarium.speed_mul = f64::from(prm(ctx, PM_SPEED, 1.0).clamp(0.0, 3.0));
+        // The reef drifts faster as the next section is announced; `speed_mul` is set afresh every
+        // frame and the camera pace eases to it and back.
+        self.aquarium.speed_mul = f64::from(
+            prm(ctx, PM_SPEED, 1.0).clamp(0.0, 3.0)
+                * (1.0 + BUILD_LEAN * build_at(ctx.inputs, IN_BUILD)),
+        );
 
         // Time-of-day weights synced smoothly to local clock / held hour.
         let tod = time_of_day_from_clock(
@@ -1262,5 +1269,28 @@ mod tests {
         assert_eq!(pending.len(), 1, "{pending:?}");
         assert_eq!(pending[0].0, EV_KICK);
         assert!(pending[0].1 >= 0.1, "the low onset keeps its own strength");
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// `build` moves how fast the reef drifts, not the colours of its time of day.
+    #[test]
+    fn build_leaves_the_palette_of_the_time_of_day_as_it_was() {
+        let parts = Parts::of("Aquarium");
+        let at = |b: f32| {
+            let (state, _) = run(
+                &parts,
+                AquariumState::default(),
+                |_| (b, 0),
+                12,
+                |s, c| s.update(c),
+            );
+            format!("{:?}", state.aquarium.tod)
+        };
+        assert_eq!(at(0.0), at(1.0));
     }
 }

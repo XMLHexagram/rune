@@ -1,5 +1,6 @@
 //! 1:1 CPU state simulation port of `HEAD:visualizer/scenes/crt-wall/{state.wgsl,update.wgsl,plan.wgsl}`.
 
+use super::{BUILD_LEAN, build_at};
 use crate::scene::rv::{
     UpdateContext, V2, V3, V4, fract, mix, rv_linear_to_oklab, rv_oklab_to_linear, rv_unit,
     smoothstep, v2, v3,
@@ -60,6 +61,7 @@ const IN_AUDIBLE: usize = 4;
 const IN_SECTION_LEVEL: usize = 5;
 const IN_ENERGY: usize = 6;
 const IN_BEAT_PACE: usize = 7;
+const IN_BUILD: usize = 8;
 
 // Params order from crt-wall/scene.toml (40 params -> 41 floats).
 const P_SHARE: usize = 0;
@@ -832,7 +834,10 @@ impl CrtWallState {
 
         // 0..48: Scene scalars & theme ramp
         out.extend_from_slice(&[self.cam.0, self.cam.1, self.cam.2, self.yaw]);
-        out.extend_from_slice(&[self.pitch, self.lens, self.view, self.roll]);
+        // The lean-in of an announced section is applied here, to the value written out: `self.lens`
+        // carries over between frames (a burst picks it, the next cut starts from it) and stays clean.
+        let lens = self.lens * (1.0 - BUILD_LEAN * build_at(ctx.inputs, IN_BUILD));
+        out.extend_from_slice(&[self.pitch, lens, self.view, self.roll]);
         out.extend_from_slice(&[self.count, self.step_age, self.bar, self.trig]);
         out.extend_from_slice(&[self.gain, self.dark, self.section, self.way]);
         out.extend_from_slice(&[self.hero_on, self.hero_id.0, self.hero_id.1, self.hero_kind]);
@@ -999,5 +1004,49 @@ mod tests {
         assert!(last_state.iter().any(|&v| v != 0.0));
         assert!(last_post.len() >= 7);
         assert!((last_post[0] - (-1.6)).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod build_lean {
+    use super::*;
+    use crate::scene::builtin_states::testkit::{Parts, run};
+
+    /// Where the state vector holds the lens.
+    const LENS_AT: usize = 5;
+
+    #[test]
+    fn a_full_build_leans_in_what_is_written_out_and_keeps_the_lens_clean() {
+        let parts = Parts::of("CRT Wall");
+        let at = |b: f32| {
+            let (state, outs) = run(
+                &parts,
+                CrtWallState::default(),
+                |_| (b, 0),
+                40,
+                |s, c| s.update(c),
+            );
+            (state.lens, outs.last().unwrap().state[LENS_AT])
+        };
+        let ((rest_lens, rest_out), (full_lens, full_out)) = (at(0.0), at(1.0));
+        assert_eq!(full_lens.to_bits(), rest_lens.to_bits(), "the kept lens");
+        assert!(full_out < rest_out, "{full_out} against {rest_out}");
+    }
+
+    #[test]
+    fn the_lean_leaves_nothing_behind_after_a_cut() {
+        let parts = Parts::of("CRT Wall");
+        let plan = |b: f32| move |i: u32| (if i < 30 { b } else { 0.0 }, u32::from(i >= 30));
+        let end = |b: f32| {
+            let (state, outs) = run(&parts, CrtWallState::default(), plan(b), 60, |s, c| {
+                s.update(c)
+            });
+            let last = outs.last().unwrap();
+            (
+                state.lens.to_bits(),
+                last.state.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(end(1.0), end(0.0));
     }
 }
