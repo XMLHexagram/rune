@@ -87,6 +87,16 @@ const BLOCK_OVERLAP: f64 = 0.75;
 const BINS: usize = 1000;
 const BIN_LU: f64 = 0.1;
 
+/// The power at the lower edge of each bin of the histogram, made once.
+fn bin_energies() -> &'static [f64] {
+    static TABLE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..BINS)
+            .map(|i| 10f64.powf((FLOOR_LUFS + i as f64 * BIN_LU - LUFS_OFFSET) / 10.0))
+            .collect()
+    })
+}
+
 /// The momentary loudness of what has been played so far, kept in a histogram: every update is
 /// O(1) per block and a read is a walk over the bins.
 #[derive(Clone)]
@@ -108,6 +118,9 @@ struct LiveLoudness {
     blocks: u64,
     power_sum: f64,
     histogram: Vec<u32>,
+    /// The lowest and the highest bin with a block in it (`BINS` and 0 before the first).
+    min_bin: usize,
+    max_bin: usize,
     /// The loudness of the relative gate and the 10th percentile above it (LUFS) as of the last block.
     gate: f64,
     p10: f64,
@@ -136,6 +149,8 @@ impl LiveLoudness {
             blocks: 0,
             power_sum: 0.0,
             histogram: vec![0; BINS],
+            min_bin: BINS,
+            max_bin: 0,
             gate: FLOOR_LUFS,
             p10: FLOOR_LUFS,
             integrated: 0.0,
@@ -174,17 +189,23 @@ impl LiveLoudness {
         }
         let bin = (((lufs(self.momentary) - FLOOR_LUFS) / BIN_LU) as usize).min(BINS - 1);
         self.histogram[bin] += 1;
+        self.min_bin = self.min_bin.min(bin);
+        self.max_bin = self.max_bin.max(bin);
         self.blocks += 1;
         self.power_sum += self.momentary;
         // The relative gate and the 10th percentile above it.
         let mean = lufs(self.power_sum / self.blocks as f64);
         self.gate = (mean + LRA_RELATIVE_GATE_LU).max(FLOOR_LUFS);
         let from = (((self.gate - FLOOR_LUFS) / BIN_LU) as usize).min(BINS - 1);
-        let kept: u64 = self.histogram[from..].iter().map(|&c| u64::from(c)).sum();
+        let (lo, hi) = (from.max(self.min_bin), self.max_bin);
+        let kept: u64 = self.histogram[lo..=hi.max(lo)]
+            .iter()
+            .map(|&c| u64::from(c))
+            .sum();
         let want = (LRA_LOW_PERCENTILE / 100.0 * kept as f64).ceil().max(1.0) as u64;
         let mut seen = 0;
         self.p10 = FLOOR_LUFS + BINS as f64 * BIN_LU;
-        for (i, &c) in self.histogram.iter().enumerate().skip(from) {
+        for (i, &c) in self.histogram.iter().enumerate().take(hi + 1).skip(lo) {
             seen += u64::from(c);
             if seen >= want {
                 self.p10 = FLOOR_LUFS + (i as f64 + 0.5) * BIN_LU;
@@ -205,10 +226,19 @@ impl LiveLoudness {
         let relative = lufs(mean) + INTEGRATED_GATE_LU;
         let from = (((relative - FLOOR_LUFS) / BIN_LU) as usize).min(BINS - 1);
         let (mut sum, mut n) = (0.0, 0u64);
-        for (i, &c) in self.histogram.iter().enumerate().skip(from) {
-            let edge = FLOOR_LUFS + i as f64 * BIN_LU;
-            sum += f64::from(c) * 10f64.powf((edge - LUFS_OFFSET) / 10.0);
-            n += u64::from(c);
+        let energies = bin_energies();
+        let lo = from.max(self.min_bin);
+        for (&c, &energy) in self
+            .histogram
+            .iter()
+            .zip(energies)
+            .take(self.max_bin + 1)
+            .skip(lo)
+        {
+            if c > 0 {
+                sum += f64::from(c) * energy;
+                n += u64::from(c);
+            }
         }
         if n > 0 { sum / n as f64 } else { mean }
     }
@@ -470,11 +500,11 @@ impl BeatTracker {
     }
 
     /// Start over for another song at the same sample rate: the sample ring, the part of a hop
-    /// pushed, the spectra, the flux averages, the peaks, the onsets and both power averages all go,
-    /// so that the next samples give what a tracker made for them gives, bit for bit. The player
-    /// does this when `playback.generation` changes (a new song); without it the 20 s power average
-    /// and the band averages of the last song would still be about a third of the new song's after
-    /// 20 s.
+    /// pushed, the spectra, the flux averages, the peaks, the onsets and the loudness (the short average
+    /// and the integrated histogram) all go, so that the next samples give what a tracker made for
+    /// them gives, bit for bit. The player does this when `playback.generation` changes (a new
+    /// song); without it the integrated loudness and the band averages of the last song would
+    /// still weigh on the new song's energy and onsets.
     pub fn restart(&mut self) {
         *self = Self::new(self.sample_rate);
     }

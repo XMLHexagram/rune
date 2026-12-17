@@ -109,7 +109,8 @@ fn walk(b: &AnalysisBundle, times: &[f64]) -> Vec<(f64, f64, u32)> {
         let phase = (t - a.t) / (beats[j + 1].t - a.t);
         let per_bar = i64::from(seg_at(b, a.t).beats_per_bar);
         let bar = a.bar as f64 + (a.pos as f64 + phase) / per_bar as f64;
-        let pos = ((a.pos as f64 + phase).floor() as i64).rem_euclid(per_bar) as u32 + 1;
+        // A thousandth of a beat is added for the rounding, as `Clock::from` and `InspectMusic::of` do.
+        let pos = ((a.pos as f64 + phase + 1e-3).floor() as i64).rem_euclid(per_bar) as u32 + 1;
         out.push((q + phase * quarters(b, a.t), bar, pos));
     }
     out
