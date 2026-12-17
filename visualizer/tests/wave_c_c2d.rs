@@ -78,3 +78,25 @@ fn ordinary_music_is_not_touched() {
     assert!(times.len() >= 10, "{}", times.len());
     assert!(busiest(&times) <= 2, "{}", busiest(&times));
 }
+
+/// The frozen fits of C2d-1 (`tests/data/wave_c2d_fits.json`): no group of the density constants is
+/// accepted, and the IEC pair of the levels is non-inferior (so `LEVEL_ATTACK` and `LEVEL_RELEASE`
+/// are the IEC values, `PARAMS.md`), the others are not taken.
+#[test]
+fn the_frozen_fits_hold_the_verdicts_the_ledger_rests_on() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/wave_c2d_fits.json"
+    ))
+    .unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for g in doc["holm"].as_array().unwrap() {
+        assert_eq!(g["accepted"], false, "{g}");
+    }
+    let iec = &doc["iec"];
+    assert_eq!(
+        iec["iec:LEVEL_ATTACK=0.035,LEVEL_RELEASE=0.125"]["noninferior"],
+        true
+    );
+    assert_eq!(iec["iec:LEVEL_ATTACK=0.035"]["noninferior"], false);
+}

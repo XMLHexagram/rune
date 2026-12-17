@@ -753,3 +753,36 @@ Wave C C2d (TASK-4.39), the melody-note and level fit of S12. This section grows
 - **What it is not.** `FrameSnapshot` is CPU data without pixels, so this is a count of events, a proxy: every event is counted as a flash, which over-counts and is conservative. The 10-degree luminance and red-flash test of WCAG 2.2 SC 2.3.1 is a separate Flutter and shader track. Hits (`HIT_GAP`, 4 per s) and the director's hard cuts are not under the limiter.
 - **Class.** `C` for both constants: the count and the window are the success criterion's own; the label is a derivation, not a conformance claim (R11).
 - Tests (`tests/wave_c_c2d.rs`): in a dense burst (a rise of the mids every 0.1 s plus a kick every 0.5 s for 30 s) no half-open 1.0 s window holds more than 3 events and the burst still makes at least 60; a note every second is not touched.
+
+### C2d-1: the melody-note and level fit (pre-registered, then run once)
+
+**Pre-registration** (fixed before any grid was run; `tools/wave-c/build_melody_tracks.py`, `gen_grid.py`, `calib_select.py`, `examples/note_calib.rs`).
+
+- **Truth, three domains, `dev` splits only** (`aux-dev` through `guard::open_aux`, SMD `dev` through `guard::open`; `888-test` and `aux-holdout` are never opened; the build has no `final-test-confirm`). `guitarset`: the 120 `_solo` recordings of `aux-dev` (CC BY 4.0), note onsets of the six strings, a chord (30 ms) one onset. `slakh`: the first 120 tracks of `aux-dev` in the order of `sha256("wc-c2d-slakh|" + key)` that have a melody stem (CC BY 4.0; 5 tracks of the order had none and were passed over). `smd`: the 25 dev tracks of `P5-FOLDS.json`. Every track is scored over its first 90 s. The tracks file hash: `sha256 0d8b6c40ba9b6a8fa44487d1c7faea6bcff75df80a7bf0279abe55ee8d811ef4` (`tracks.json`, frozen with the fits in `tests/data/wave_c2d_fits.json`;, built by `build_melody_tracks.py`, it lists the truth inline).
+- **Melody stem rule, `C (routing)`** (Slakh): among the rendered pitched stems of a track, over the first 90 s: (1) near-monophonic, at most 10 % of the stem's notes start while the note before still sounds by more than 50 ms; (2) active, the notes cover at least 30 % of the window; (3) of those the stem with the highest median pitch, ties to the longer active time. No stem passing: the track is left out.
+- **Objective**: F at 50 ms of the estimated notes against the melody onsets; a point scores the macro mean over the three domains of the domain mean F. Chart notes (`CHART_NOTE_MIN`, `NOTE_GAP`): the chart of the track (the analyzer's own, `analyze_file`) through `plan_builtin`; live notes (the rest): the player's live path, 44.1 kHz at 30 fps, no chart.
+- **Groups of at most 3 fields**: `CHART_NOTE_MIN` x `NOTE_GAP` (chart); `NOTE_RISE` x `NOTE_SLOW` (live); `LEVEL_ATTACK` x `LEVEL_RELEASE` x `LEVEL_AVERAGE` (live). Grids: the incumbent times {0.25, 0.35, 0.5, 0.7, 1, 1.4, 2} for the first two groups (49 points each), times {0.25, 0.5, 1, 2, 4} for the levels (125 points). Fields outside a group stay at their value.
+- **Gates** (all must hold, else the values and the reason stay): the best point is **interior** (in no field the least or the greatest value of the grid; an edge is `swept, unstable`); at least 4 of the 5 outer folds (groups of tracks, by `sha256("wc-c2d-fold|" + group) mod 5`) choose the same point from the other four folds; response at least 5 % (the share of tracks whose number of notes differs from the incumbent's, counted in the branch); the out-of-fold macro change above 0.002 with a one-sided cluster bootstrap (groups resampled within each domain, 2000 resamples, fixed seed) H0 `delta <= 0.002`, Holm step-down over the three groups at alpha 0.025; the lower 2.5 % bound of the change on the `guitarset` and `smd` domains above -0.01. `LEVEL_ATTACK`/`LEVEL_RELEASE` fallback: when the group has no accepted point, the IEC 61672-1 time constants I (35 ms rise) and F (125 ms fall) are tried against the incumbent with the same non-inferiority bound (no fit, no selection among them).
+
+**Results** (`wave-c2de-calib/g1..g3-out.json`; F = macro mean of the three domains; incumbent 0.5913 for the chart notes and 0.2455 for the live notes).
+
+| group | best point | F at it | folds that choose it | response | out-of-fold change [95 % CI] | domain change (lower bound): smd / guitarset / slakh | Holm p (threshold) | verdict |
+|---|---|---|---|---|---|---|---|---|
+| `CHART_NOTE_MIN` x `NOTE_GAP` | 0.15, 0.14 (interior) | 0.5940 | 3 of 5 | 63 % | +0.0020 [-0.0004, +0.0043] | +0.0136 (+0.0081) / -0.0068 (-0.0102) / -0.0009 (-0.0026) | 0.52 (0.025) | `swept, unstable`: folds, Holm, guitar bound. The F is flat in `CHART_NOTE_MIN` (0.075 to 0.15 tie). |
+| `NOTE_RISE` x `NOTE_SLOW` | 0.0875, 0.15 (both x0.25, the edge) | 0.3567 | 5 of 5 | 100 % | +0.1112 [+0.1045, +0.1182] | +0.115 / +0.151 / +0.068 | 0.0005 (0.0083) | `swept, unstable`: at the edge again, with the grid taken to x0.25. The F climbs while the notes get denser (15,289 to 24,993 over the tracks): the target is every note of the melody and the estimate is a threshold crossing, so the more it fires the more it matches. |
+| `LEVEL_ATTACK` x `LEVEL_RELEASE` x `LEVEL_AVERAGE` | 0.0075, 0.0375, 1.25 (x0.25 and the edge) | 0.3610 | 3 of 5 | 100 % | +0.1105 [+0.1042, +0.1168] | +0.108 / +0.160 / +0.063 | 0.0005 (0.0125) | `swept, unstable`: at the edge, 3 of 5 folds. |
+
+The limiter of C2d-0 (3 events per second) is not what stops the fit: the best points still sit at the edge of the grid with it in place. The honest reading is that this truth rewards density and that no interior optimum exists on it, so the density constants stay `none`.
+
+**IEC fallback** (`LEVEL_ATTACK` and `LEVEL_RELEASE`; paired change against the incumbent, no fit):
+
+| point | F change | lower bound smd / guitarset / slakh | notes | verdict |
+|---|---|---|---|---|
+| attack 0.035 s, release 0.125 s (I and F) | +0.0032 | +0.0007 / +0.0032 / -0.0007 | 15,289 to 16,001 | non-inferior on all three domains: **taken** |
+| attack 0.035 s alone | -0.0077 | -0.0091 / -0.0145 / -0.0067 | | guitar bound under -0.01: not taken |
+| release 0.125 s alone | +0.0112 | +0.0069 / +0.0149 / +0.0026 | | not taken apart from the pair (the standard names the two together) |
+
+`LEVEL_ATTACK` 0.03 to 0.035 and `LEVEL_RELEASE` 0.15 to 0.125, `C (derivation: IEC 61672-1 time weightings, I rises in 35 ms and F in 125 ms; class C pending the verbatim standard, R11)`. The clause of IEC 61672-1 is not opened, so the rows are not A. Test `the_level_time_constants_are_the_iec_impulse_rise_and_fast_fall`. The live outputs `band_*`, `mids` and so `notes` change with it (pre-registered behaviour change); `live_eval` fields and series and `rhythm_bench` are in the gates of the sub-phase. `LEVEL_AVERAGE` stays `none` (swept, unstable).
+
+`none` in the visualizer 25 to 23 (`LEVEL_ATTACK`, `LEVEL_RELEASE`); `NOTE_RISE`, `NOTE_SLOW`, `NOTE_GAP`, `CHART_NOTE_MIN` and `LEVEL_AVERAGE` stay `none`.
+

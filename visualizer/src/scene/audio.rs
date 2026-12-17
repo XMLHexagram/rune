@@ -25,8 +25,8 @@ const PEAK_FALL_DB: f32 = 3.0;
 /// Bands of the live levels, in Hz.
 const BANDS: [(f32, f32); 3] = [(20.0, 250.0), (250.0, 4_000.0), (4_000.0, 16_000.0)];
 /// Time constants of the levels: rising, falling, and the long average they are measured against.
-const LEVEL_ATTACK: f32 = 0.03;
-const LEVEL_RELEASE: f32 = 0.15;
+const LEVEL_ATTACK: f32 = 0.035;
+const LEVEL_RELEASE: f32 = 0.125;
 const LEVEL_AVERAGE: f32 = 5.0;
 /// The perceived speed: the spectrum's change over this many seconds, measured this often, up to
 /// this frequency (the chart analyzer's 22.05 kHz audio ends there).
@@ -639,5 +639,13 @@ mod tests {
             f64::from(FEEL_RATE),
             chart_analyzer::front::FPS as f32 as f64
         );
+    }
+
+    /// `LEVEL_ATTACK` and `LEVEL_RELEASE` are the time constants of the IEC 61672-1 time weightings
+    /// I (rise, 35 ms) and F (fall, 125 ms).
+    #[test]
+    fn the_level_time_constants_are_the_iec_impulse_rise_and_fast_fall() {
+        assert_eq!(LEVEL_ATTACK, 0.035);
+        assert_eq!(LEVEL_RELEASE, 0.125);
     }
 }

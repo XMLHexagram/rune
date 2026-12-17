@@ -32,6 +32,11 @@ test = true
 name = "note_eval"
 test = true
 
+# The melody-note fit of Wave C C2d.
+[[example]]
+name = "note_calib"
+test = true
+
 # The playback sessions of the fit of `CLOCK_PULL` (Wave C, C2h); its tests use scripted sessions.
 [[example]]
 name = "clock_record"
