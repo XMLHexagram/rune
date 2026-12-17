@@ -18,6 +18,7 @@
 #   WC_EVAL_DATA   evaluation data root (split.json, manifest.json)    WC_CORPUS   tools/chart corpus
 #   WC_AUX_ROOT    the aux corpus (aux-manifest.json, aux-split.json, aux-annot.json)
 #   WC_TONE_MODEL  the 285-D model file (SEMANTIC_TONE_MODEL_FILE)
+#   WC_FEATURE     the cargo feature of the final confirmation (the caller names it; no file of the repository does)
 #   WC_LIVE_TRACKS chart-analyzer/tools/p5f/live_tracks.txt (paths relative to WC_EVAL_DATA)
 #   WC_P5_FOLDS    (optional) the P5 `smd_test_folds.json`, to check that the new folds name the same tracks
 set -u
@@ -27,6 +28,7 @@ T=${WC_TARGET:?set WC_TARGET}
 W=${WC_C3_DIR:?set WC_C3_DIR}; BW=${WC_B3_DIR:?set WC_B3_DIR}; A=${WC_A4_DIR:?set WC_A4_DIR}; P3B=${WC_P3B_DIR:?set WC_P3B_DIR}
 E=${WC_EVAL_DATA:?set WC_EVAL_DATA}; CORPUS=${WC_CORPUS:?set WC_CORPUS}; AX=${WC_AUX_ROOT:?set WC_AUX_ROOT}
 LT=${WC_LIVE_TRACKS:?set WC_LIVE_TRACKS}
+FEAT=${WC_FEATURE:?set WC_FEATURE}
 export SEMANTIC_TONE_MODEL_FILE=${WC_TONE_MODEL:?set WC_TONE_MODEL}
 SF=$E/split.json; M=$E/manifest.json
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -55,11 +57,11 @@ r c0-is-ancestor-of-frozen $GIT merge-base --is-ancestor "$C0" "$FZ"
 $GIT diff "$FZ"..HEAD --stat -- ':(glob)**/src/**' ':(glob)**/examples/**' ':(glob)**/tests/**' ':(glob)**/Cargo.toml' Cargo.lock > "$W/src-since-frozen.txt"
 r src-unchanged-since-frozen test ! -s "$W/src-since-frozen.txt"
 
-# ---- 1. The binaries of the head, built with `final-test-confirm` (never `--all-features`).
+# ---- 1. The binaries of the head, built with the one feature that opens the test split (named by WC_FEATURE; never the all-features switch).
 export CARGO_TARGET_DIR=$T
-r build-eval $C build --release -p chart_analyzer --features final-test-confirm --example eval --example aux_eval > "$W/build-eval.log" 2>&1
-r build-viz $C build --release -p visualizer --features final-test-confirm --example plan_eval --example note_eval --example live_eval > "$W/build-viz.log" 2>&1
-r build-db $C build --release -p database --features final-test-confirm --example dump_semantic_tone > "$W/build-db.log" 2>&1
+r build-eval $C build --release -p chart_analyzer --features "$FEAT" --example eval --example aux_eval > "$W/build-eval.log" 2>&1
+r build-viz $C build --release -p visualizer --features "$FEAT" --example plan_eval --example note_eval --example live_eval > "$W/build-viz.log" 2>&1
+r build-db $C build --release -p database --features "$FEAT" --example dump_semantic_tone > "$W/build-db.log" 2>&1
 for b in eval aux_eval plan_eval note_eval live_eval dump_semantic_tone; do cp "$T/release/examples/$b" "$B/$b"; done
 shasum -a 256 "$B"/* | sed "s|$B/||" > "$W/bin-sha256.txt"
 
@@ -68,7 +70,7 @@ CB=$W/bin-c0
 if [ ! -x "$CB/aux_eval" ]; then
   CS=$W/c0-src
   r c0-worktree-add $GIT worktree add --detach "$CS" "$C0" > "$W/c0-worktree.log" 2>&1
-  ( cd "$CS" && CARGO_TARGET_DIR=$T $C build --release -p chart_analyzer --features final-test-confirm --example aux_eval ) > "$W/build-c0-aux.log" 2>&1
+  ( cd "$CS" && CARGO_TARGET_DIR=$T $C build --release -p chart_analyzer --features "$FEAT" --example aux_eval ) > "$W/build-c0-aux.log" 2>&1
   echo "build-c0-aux rc=$?" >> "$S"
   cp "$T/release/examples/aux_eval" "$CB/aux_eval" || { echo "STOPPED build-c0-aux" >> "$S"; exit 1; }
   echo "$C0" > "$CB/COMMIT"
