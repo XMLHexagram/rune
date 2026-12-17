@@ -1,7 +1,7 @@
 import '../../../../providers/visualizer_tier.dart';
 import '../scene_spec.dart';
 
-/// Declarative catalogue of all 10 built-in GLSL scenes matching the Rust
+/// Declarative catalogue of all 11 built-in GLSL scenes matching the Rust
 /// `visualizer` crate preset names and `assets/visualizer/` textures.
 class SceneRegistry {
   static const SceneSpec armillary = SceneSpec(

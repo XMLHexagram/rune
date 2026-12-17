@@ -381,6 +381,8 @@
   "deduplicating": "Дедуплікація…",
   "linuxCustomWindowControls": "Власні елементи керування вікном Linux",
   "linuxCustomWindowControlsSubtitle": "Використовувати елементи керування вікном Rune замість системного рядка заголовка.",
+  "visualizerAutoMode": "Автоматичний режим",
+  "visualizerAutoModeSubtitle": "Візуалізатор сам вибирає й змінює сцени відповідно до музики.",
   "visualizerScenes": "Сцени",
   "visualizerScenesSubtitle": "Виберіть сцени для меню стіни обкладинок. Перетягніть, щоб змінити порядок.",
   "visualizer": "Візуалізатор",

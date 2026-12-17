@@ -16,6 +16,7 @@ import 'widgets/dynamic_colors_setting.dart';
 import 'widgets/branding_animation_setting.dart';
 import 'widgets/remember_window_size_setting_state.dart';
 import 'widgets/linux_custom_window_controls_setting.dart';
+import 'widgets/visualizer_auto_mode_setting.dart';
 import 'widgets/visualizer_scenes_setting.dart';
 
 class SettingsTheme extends StatefulWidget {
@@ -53,6 +54,7 @@ class _SettingsThemeState extends State<SettingsTheme> {
                 LibraryHomeSettingBlock(),
                 MediaControllerSettingBlock(),
                 VisualizerScenesSetting(),
+                VisualizerAutoModeSetting(),
               ],
             ),
           ],

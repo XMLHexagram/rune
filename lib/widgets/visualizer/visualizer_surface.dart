@@ -268,6 +268,9 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
   String? _gatedSceneId;
   int _sceneGateGeneration = 0;
 
+  @visibleForTesting
+  bool get debugSceneGateWaiting => _sceneGateWaiting.value;
+
   VisualizerController get _controller => widget.controller;
   bool get _useWindowsWarmupGate =>
       widget.debugUseWindowsWarmupGate ?? Platform.isWindows;
@@ -668,6 +671,27 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
     _gatedSceneId = null;
     _sceneGateWaiting.value = false;
     unawaited(_renderer.prepareScene(spec, tier: tier));
+  }
+
+  /// Warms the scene the engine will switch to next, without touching the
+  /// foreground scene.
+  ///
+  /// On Windows this only asks the shader warmup worker to prioritize the
+  /// scene's assets: it never enters [_prepareSceneWhenReady] and never sets
+  /// [_sceneGateWaiting], which would freeze the picture before the switch.
+  /// Elsewhere it calls [ShaderGraphRenderer.prewarmScene]. To be wired to
+  /// `AutoStatus.next` on Wave D integration.
+  void prewarmNextScene(String sceneId) {
+    if (_disposed) return;
+    final spec = SceneRegistry.byName(sceneId);
+    final tier = _tierProvider.effectiveTier;
+    if (_useWindowsWarmupGate) {
+      _warmupProcess.prioritizeAssets(
+        VisualizerShaderWarmup.requiredAssetsForScene(spec, tier: tier),
+      );
+      return;
+    }
+    unawaited(_renderer.prewarmScene(spec, tier: tier));
   }
 
   void _updateLabel(VisualizerStatusResponse status) {

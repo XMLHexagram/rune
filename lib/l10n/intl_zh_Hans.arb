@@ -1397,6 +1397,8 @@
   "@deduplicating": {
     "description": "表示当前正在执行去重过程的标签。向用户展示系统正在移除音乐库或播放列表中的重复曲目。也可使用“正在移除重复项”或“去重进行中”等表达。"
   },
+  "visualizerAutoMode": "自动模式",
+  "visualizerAutoModeSubtitle": "让可视化效果跟着音乐自动挑选并切换场景。",
   "visualizerScenes": "场景",
   "@visualizerScenes": {
     "description": "列出可视化场景、可勾选并排序的设置项标题。"

@@ -381,6 +381,8 @@
   "deduplicating": "Malduobligado…",
   "linuxCustomWindowControls": "Propraj fenestroregiloj por Linux",
   "linuxCustomWindowControlsSubtitle": "Uzi la fenestrajn regilojn de Rune anstataŭ la sistema titolbreto.",
+  "visualizerAutoMode": "Aŭtomata reĝimo",
+  "visualizerAutoModeSubtitle": "La vidigilo mem elektas kaj ŝanĝas scenojn laŭ la muziko.",
   "visualizerScenes": "Scenoj",
   "visualizerScenesSubtitle": "Elektu la scenojn montratajn en la menuo de la kovrilmuro. Trenu por reordigi.",
   "visualizer": "Vidigilo",
