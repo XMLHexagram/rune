@@ -27,7 +27,7 @@ Frozen final check (design section 5.5), one run each, nothing re-tuned:
 | L1A, L2A (the same against Wave A) | **FAIL**, 11 each | **PASS** |
 | L3 (Wave C None to Some) and the four Rumba checks | PASS (one disclosed exception) | PASS (one disclosed exception) |
 | 285-D `compat_v1`, 888 tracks | 888/888 bytes equal | 888/888 bytes equal |
-| aux-holdout against `b35c79c93` | **FAIL**, 7 of 34 | **PASS**, 30 of 30 scores ok |
+| aux-holdout against `b35c79c93` | **FAIL**, 7 of 30 | **PASS**, 30 of 30 scores ok |
 | `verify_test`: beat F, acc1, acc2, `down_f`, `meter_acc`, ECE, `onset_f_harmonic`, `live_note_f` | `meter_acc`, `meter_ece` FAIL | all PASS |
 | `verify_test`: `chart_note_f` (SMD, 25 tracks) | FAIL (-0.1910) | **FAIL (-0.1912)**, disclosed in 6.4 |
 
@@ -225,8 +225,10 @@ lower bound above -0.01, an ECE difference an upper bound below +0.01.
 | `live_note_f` (SMD) | 0.2014 | 0.2066 | +0.0052 | +0.0032 | +0.0073 | PASS |
 
 L2 (Some) is the same on every row except `chart_note_f` 0.7957 to 0.5840 (-0.2118
-[-0.2548, -0.1739]). Against Wave A (L1A, L2A) the numbers are the same, `chart_note_f` -0.1601 and
--0.1966. No track changed tempo class; of the 888 charts `tempo` 0, `meter` 0, `beats` 826 (the
+[-0.2548, -0.1739]). Against Wave A (L1A, L2A) `onset_f_harmonic` rises by +0.0231 [+0.0195,
++0.0275] (0.7773 to 0.8003) and +0.0152 [+0.0127, +0.0182] (0.8338 to 0.8490) from Wave B's
+`raw_harmonic.lag` change, while `chart_note_f` is -0.1601 and -0.1966; all other rows are the
+same. No track changed tempo class; of the 888 charts `tempo` 0, `meter` 0, `beats` 826 (the
 strength of each beat is a probability now), `sections` 54 changed. Tempo flips: 0 and 0 on acc1 and
 acc2.
 
@@ -241,9 +243,11 @@ SMD folds: the same file as Wave B (`cmp`) and the same 25 tracks as P5.
 
 `plan_eval`: 888 paired in each line; the structure check `plan_structure.py --live-moves` passes for
 L1, L2, L1A and L2A (the grid beats are unchanged in 888 tracks; hits, strong hits and
-`r(intensity)` do not move). The strict tempo gate of `plan_eval compare` lists 707 tracks (the
-live signals the plan reads moved by design: C1b's `TEMPO_JND`, the level distribution); it is a
-report in this run. L3: 0 tracks fail the tempo gate.
+`r(intensity)` stay within the `--live-moves` sanity bounds, with hits/min up to +2.92 in
+Rumba-Misc and strong/min down to -0.38). The strict tempo gate of `plan_eval compare` lists 707
+tracks (max relative tempo diff 0.50–0.66, matching C1cde on dev; the live signals the plan reads
+moved by design: C1b's `TEMPO_JND`, the level distribution); it is a report in this run. L3: 0
+tracks fail the tempo gate.
 
 `live_eval` on 10 tracks and 8 settings (80 rows): all 80 differ from Wave B's run (the live
 tracker, the signals and the notes changed by design: C1b, C1c, C1e, C2d, C2e); this compare is a
@@ -275,13 +279,27 @@ non-inferiority rule and stays open for the owner: either the limiter is accepte
 
 ## 7. Approvals and decisions
 
-Approved exceptions (CP1 to CP6): R1 (tempo rows judged by truth non-inferiority, stratified), R2
+Approved exceptions (CP1 to CP7): R1 (tempo rows judged by truth non-inferiority, stratified), R2
 (at most 8 coefficients, convex MLE, literal constants), R3 (synthetic drums and notes only for
 offline evaluation, with the real-recording control), R5 (constructed proxy for S7 only, tagged
 `constructed proxy`; S8's formula refused), R7 (chart bytes may change, judged by truth), R12 (rules
 W-C1 to W-C5 and the ratchet). The rule W-C3 was held strictly (section 3). The C2b dev compare had
 3 cell rules failing at the margin (`Quickstep`, `jazz`, `metal`), accepted at CP4; the final check
 found that S4 does not hold, so the acceptance is void.
+
+CP7 waivers recorded for owner sign-off alongside `chart_note_f` (6.4):
+- **W2 (post-rollback verification run)**: section 5.5 calls for one frozen test run; after the
+  first frozen run (`3d58a0d6a`) caught S4 failing on 888-test and aux-holdout, S4 was rolled back
+  to its exact pre-Wave-C values with zero test-driven tuning and a second verification run
+  (`427331690`) confirmed the rollback cleared all 11 L1 cell failures and all 7 aux-holdout failures
+  (no further rollback or tuning followed v2).
+- **W3 (ratchet reconciliation with section 5.5 rollback and W-C3)**: section 7.3 states the
+  ratchet ceiling only moves down, whereas section 5.5 mandates reverting failed upgrades (`CA`
+  `56 -> 58` for S4 rollback) and W-C3 mandates closing `live feel band` as `none` (`VZ` start
+  `35 -> 36`, ceiling `24 -> 25`); both equations remain exact and `FROZEN_NONE` is untouched.
+- **Note on `c3-confirm.sh`**: the committed script stops on the first non-zero check other than
+  L3, so the second run continued past `verify_test`'s expected `chart_note_f` line to collect
+  `adjudicate-l3` and `aux-holdout` without altering any pass rule.
 
 Decisions that wait for the owner:
 

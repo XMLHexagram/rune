@@ -20,9 +20,8 @@ Per line it computes
     tracks, the one metric Wave B moves on purpose) and chart note F (note_eval chart f50, SMD);
     on L1 and L2 also live note F (mean of the 6 settings);
   * the frozen-prediction paired ECE difference (hi95) of the beat and the meter confidence;
-  * on L1 and L2 the zero-change checks: the row fields that tempo, beat, meter and bpm are read
-    from, and the `tempo`, `beats`, `meter` and `sections` of each dumped chart, must be equal on
-    all 888 tracks; the live note rows of the 6 settings must be equal on all 25 SMD tracks (the `fold` label of a row left out).
+  * difference counts for the fields that tempo, beat, meter, bpm, dumped charts and live note rows
+    are read from (reported only; Wave C has no zero-change gate on L1/L2).
 Rules: a metric passes when lo95 > -0.01; an ECE difference passes when hi95 < +0.01. These are
 non-inferiority checks only: nothing is selected or tuned from them.
 
