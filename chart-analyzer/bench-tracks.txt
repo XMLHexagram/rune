@@ -1,0 +1,16 @@
+/Users/hexagram/Projects/rune-losse/tools/chart/real/ballad_celine_titanic.flac
+/Users/hexagram/Projects/rune-losse/tools/chart/real/edm_avicii_without_you.flac
+/Users/hexagram/Projects/rune-losse/tools/chart/real/jazz_jabberloop.flac
+/Users/hexagram/Projects/rune-losse/tools/chart/songs/built_Edges_and_Angles_140.wav
+/Users/hexagram/Projects/rune-losse/tools/chart/songs/built_Session_Player_125.wav
+/Users/hexagram/Projects/rune-losse/tools/chart/songs/built_Soulection_125.wav
+/Users/hexagram/Projects/rune-losse/tools/chart/songs/built_Vision_and_Verse_85.wav
+/Users/hexagram/Projects/rune-losse/tools/chart/songs/rubato_piano_3.wav
+/Volumes/SSD2T2/rune-eval-data/asap/audio/Bach_Prelude_bwv_889_Giesbrecht01M.wav
+/Volumes/SSD2T2/rune-eval-data/asap/audio/Beethoven_Piano_Sonatas_7-1_WangY01M.wav
+/Volumes/SSD2T2/rune-eval-data/asap/audio/Haydn_Keyboard_Sonatas_48-2_GarritsonL03M.wav
+/Volumes/SSD2T2/rune-eval-data/asap/audio/Rachmaninoff_Preludes_op_23_4_WuuE07M.wav
+/Volumes/SSD2T2/rune-eval-data/smd/wav_22050_mono/Bach_BWV849-02_001_20090916-SMD.wav
+/Volumes/SSD2T2/rune-eval-data/smd/wav_22050_mono/Bach_BWV888-02_008_20110315-SMD.wav
+/Volumes/SSD2T2/rune-eval-data/smd/wav_22050_mono/Beethoven_Op027No1-02_003_20090916-SMD.wav
+/Volumes/SSD2T2/rune-eval-data/smd/wav_22050_mono/Chopin_Op066_006_20100611-SMD.wav

@@ -1234,12 +1234,15 @@ name = "chart_analyzer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fearless_simd",
  "fsio",
  "fsio_media_source",
+ "libc",
  "realfft",
  "rubato",
  "serde",
  "serde_json",
+ "sha2 0.10.8",
  "symphonia",
 ]
 
@@ -1883,6 +1886,7 @@ dependencies = [
  "seq-macro",
  "serde",
  "serde_json",
+ "sha2 0.10.8",
  "sync",
  "sync-orm",
  "sysinfo 0.31.4",

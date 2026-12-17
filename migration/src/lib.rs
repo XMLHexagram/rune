@@ -62,6 +62,7 @@ mod m20261208_000044_add_media_analysis_semantic_tone;
 mod m20261213_000045_add_semantic_tone_model_index;
 mod m20261215_000046_add_playback_history;
 mod m20261216_000047_add_media_files_file_name_index;
+mod m20261217_000048_add_semantic_tone_extraction_mode;
 mod retired;
 #[cfg(feature = "test-fixtures")]
 pub mod test_fixtures;
@@ -180,6 +181,11 @@ impl MigratorTrait for Migrator {
             Box::new(m20261213_000045_add_semantic_tone_model_index::Migration),
             Box::new(m20261215_000046_add_playback_history::Migration),
             Box::new(m20261216_000047_add_media_files_file_name_index::Migration),
+            // The name a development build of this fork gave to the next migration, before the
+            // upstream `000045` to `000047` were there. A database that recorded it must still
+            // open, so it stays as a no-op; `000048` does its work and skips what is there.
+            Box::new(retired::semantic_tone_extraction_mode_fork::Migration),
+            Box::new(m20261217_000048_add_semantic_tone_extraction_mode::Migration),
         ]
     }
 }
@@ -221,6 +227,22 @@ mod history_tests {
         assert_eq!(
             MigrationHistory::of(&names(&["m20230701_000099_never_written"])),
             MigrationHistory::Unknown(names(&["m20230701_000099_never_written"]))
+        );
+    }
+
+    #[test]
+    fn the_fork_name_of_the_extraction_mode_migration_is_known() {
+        assert_eq!(
+            MigrationHistory::of(&names(&[
+                "m20261213_000045_add_semantic_tone_extraction_mode"
+            ])),
+            MigrationHistory::Known
+        );
+        assert_eq!(
+            MigrationHistory::of(&names(&[
+                "m20261217_000048_add_semantic_tone_extraction_mode"
+            ])),
+            MigrationHistory::Known
         );
     }
 

@@ -8,10 +8,25 @@ publish = false
 name = "chart_analyzer"
 path = "src/lib.rs"
 
+[features]
+default = ["simd"]
+# Lane-parallel kernels (`src/simd.rs`, `fearless_simd`), bit for bit the scalar results (no FMA, no
+# reordered sums). Off: the scalar code runs, and `--no-default-features` builds on every target.
+simd = ["dep:fearless_simd"]
+# Counts what an analysis builds (decodes, STFTs, HPSS, fronts), per thread, so that a test can say
+# that every entry point builds each of them once (design §6.3). Off in the player.
+count-construction = []
+# Makes the four inline literals of `tempo.rs` settable by `eval --sweep` (Phase 5c). Off in the player.
+sweep-literals = []
+# Lets the runners of `examples/` read the test split (`--split test`), for the one final 888-test
+# confirmation of Phase 5f (design §7.2). Never in the default features. Off in the player.
+final-test-confirm = []
+
 [dependencies]
 anyhow = "1.0.98"
 fsio = { path = "../fsio" }
 fsio_media_source = { path = "../fsio-media-source" }
+fearless_simd = { version = "1.2.0", optional = true }
 realfft = "3.4.0"
 rubato = "0.16.1"
 serde = { version = "1.0.219", features = ["derive"] }
@@ -20,7 +35,32 @@ serde = { version = "1.0.219", features = ["derive"] }
 symphonia = { version = "0.5.4", features = ["all-codecs", "all-formats"] }
 
 [dev-dependencies]
-serde_json = "1.0.140"
+# For the evaluation examples: the CPU time of a thread and the peak memory of the process.
+libc = "0.2"
+sha2 = "0.10.8"
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true
+
+# `eval` has tests of its own (the gate, the decision rule, the Front cache): `cargo test` runs them.
+[[example]]
+name = "eval"
+test = true
+
+# Its tests run the verdicts on synthetic matrices and refuse an unvetted track list.
+[[example]]
+name = "perf_gate"
+test = true
+
+# Its tests hold the scoring (the meter Brier score and log-loss, the F-measures) and the refusal of
+# the frozen splits and of `aux-holdout`.
+[[example]]
+name = "aux_eval"
+test = true
+
+# The sections and phrase starts of the Slakh aux-dev tracks under a grid (C2f); its tests hold the
+# equality of its sections to the analysis's.
+[[example]]
+name = "c2f_sections"
+test = true

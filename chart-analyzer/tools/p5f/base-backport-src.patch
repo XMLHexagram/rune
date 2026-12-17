@@ -1,0 +1,55 @@
+diff --git a/visualizer/src/lib.rs b/visualizer/src/lib.rs
+index 8a5aa26c4..f19f9c130 100644
+--- a/visualizer/src/lib.rs
++++ b/visualizer/src/lib.rs
+@@ -68,6 +68,7 @@ use presets::{Preset, PresetList};
+ pub use rhythm::{BeatTracker, Rhythm};
+ pub use scene::SceneInputs;
+ pub use scene::{CUE_GAP, DYNAMICS_UNKNOWN, DeviceTier, LRA_HALF, ShotSize, Tier};
++pub use scene::{LiveFrame, LiveReplay};
+ pub use transition::{CutInStyle, TransitionUniforms};
+ use transition::{Durations, Transition};
+ 
+diff --git a/visualizer/src/plan.rs b/visualizer/src/plan.rs
+index 26d219df5..f70b9ae6d 100644
+--- a/visualizer/src/plan.rs
++++ b/visualizer/src/plan.rs
+@@ -95,6 +95,9 @@ pub struct SongPlan {
+     /// The song time of each hit the scene's bindings hear (the `hits` source), at the step it
+     /// was heard in: one entry per hit, so two in a step are two entries.
+     pub hits: Vec<f64>,
++    /// The song time of each note the signals tell (`notes` of the music values), at the step it
++    /// was told in: one entry per note.
++    pub notes: Vec<f64>,
+     /// The columns of the lab's catalogue over the song, when the planner was given one.
+     pub series: Option<PlanSeries>,
+ }
+@@ -193,6 +196,8 @@ fn play(
+         let (decision, music) = decider.step_heard(chart, frame, seed, live(time), None, QUALITY);
+         plan.hits
+             .extend(std::iter::repeat_n(time, music.hits as usize));
++        plan.notes
++            .extend(std::iter::repeat_n(time, music.notes as usize));
+         if let Some(recorder) = &mut recorder {
+             // As the scene on screen counts it: a cut, or the first frame of a scene with a
+             // director.
+diff --git a/visualizer/src/scene/mod.rs b/visualizer/src/scene/mod.rs
+index d85c1aa5b..6c021d971 100644
+--- a/visualizer/src/scene/mod.rs
++++ b/visualizer/src/scene/mod.rs
+@@ -20,6 +20,7 @@ mod director;
+ pub(crate) mod fixtures;
+ mod inputs;
+ mod lens;
++mod live;
+ mod looks;
+ mod manifest;
+ pub mod rv;
+@@ -38,6 +39,7 @@ pub(crate) use inputs::Levels;
+ pub use inputs::MusicValues;
+ use inputs::{EventCounter, WallClock};
+ pub use lens::LensView;
++pub use live::{LiveFrame, LiveReplay};
+ pub use looks::LooksView;
+ pub use manifest::SceneInputs;
+ pub use manifest::ShotSize;

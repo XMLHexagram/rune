@@ -1,0 +1,2 @@
+# A patch file keeps the blank context lines of the diff it holds, with their one space.
+*.patch -whitespace
