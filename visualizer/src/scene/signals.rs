@@ -565,6 +565,7 @@ pub struct Signals {
     impact_above: bool,
     last_impact: f64,
     impact: f64,
+    flash: FlashLimiter,
 }
 
 impl Default for Signals {
@@ -602,6 +603,7 @@ impl Default for Signals {
             impact_above: false,
             last_impact: f64::NEG_INFINITY,
             impact: 0.0,
+            flash: FlashLimiter::default(),
         }
     }
 }
@@ -652,9 +654,9 @@ impl Signals {
         self.follow_lock(input, m, dt, elapsed);
         self.follow_energy(input, m, meter, first, dt);
         let cues = self.cues(input, m, steady, dt);
+        let impacts = self.impacts(input, m, steady, dt);
         let notes = self.notes(input, m, steady, dt);
         self.follow_bands(m, dt);
-        let impacts = self.impacts(input, m, steady, dt);
         self.follow_flow(elapsed);
         self.follow_dynamics(input, first, dt);
         self.section_energy = f64::from(m.section_energy);
@@ -880,7 +882,9 @@ impl Signals {
         };
         match strength {
             Some(_) if section.is_none() && section_soon => 0,
-            Some(strength) if steady && self.now - self.last_cue >= CUE_GAP => {
+            Some(strength)
+                if steady && self.now - self.last_cue >= CUE_GAP && self.flash.take(self.now) =>
+            {
                 self.last_cue = self.now;
                 self.bars_since_cue = 0;
                 self.cue = strength;
@@ -901,6 +905,7 @@ impl Signals {
                 && latest.count > self.notes_seen
                 && latest.strength >= knob(Knob::ChartNoteMin, CHART_NOTE_MIN)
                 && latest.time - self.last_chart_note >= knob(Knob::NoteGap, NOTE_GAP)
+                && self.flash.take(self.now)
             {
                 self.last_chart_note = latest.time;
                 found = Some(latest.strength);
@@ -915,7 +920,9 @@ impl Signals {
                 self.note_armed = true;
             } else if self.note_armed && rise > knob(Knob::NoteRise, NOTE_RISE) && steady {
                 self.note_armed = false;
-                if self.now - self.last_live_note >= knob(Knob::NoteGap, NOTE_GAP) {
+                if self.now - self.last_live_note >= knob(Knob::NoteGap, NOTE_GAP)
+                    && self.flash.take(self.now)
+                {
                     self.last_live_note = self.now;
                     found = Some(
                         (rise / (2.0 * knob(Knob::NoteRise, NOTE_RISE)))
@@ -963,12 +970,55 @@ impl Signals {
             && rising
             && self.drive > IMPACT_DRIVE
             && self.now - self.last_impact >= IMPACT_GAP
+            && self.flash.take(self.now)
         {
             self.last_impact = self.now;
             self.impact = onset.clamp(0.0, 1.0);
             return 1;
         }
         0
+    }
+}
+
+/// The window (seconds) and the count of the flash limiter: at most [`FLASH_COUNT`] flash-capable
+/// signal events (a cue, which is also a section's lift, an impact or a note) in any
+/// [`FLASH_WINDOW`] seconds of wall time; a fourth is dropped (its envelope is not raised). The
+/// count of WCAG 2.2 SC 2.3.1 (3 flashes in any 1 s), applied to every event that can make the
+/// screen jump in brightness, so it over-counts and is a safe upper bound. It is a signal-layer
+/// bound, not the pixel-level 10-degree luminance and red-flash test, which is a separate track
+/// of the Flutter and shader side.
+pub const FLASH_WINDOW: f64 = 1.0;
+pub const FLASH_COUNT: usize = 3;
+
+/// Keeps the flash-capable events of [`Signals`] to [`FLASH_COUNT`] in any [`FLASH_WINDOW`]
+/// seconds: the times of the last events granted. In a frame it grants in the order cue, impact,
+/// note (`tick` makes them in that order), so that a burst of notes, the most frequent, cannot
+/// starve a cue.
+#[derive(Clone, Debug)]
+struct FlashLimiter {
+    times: [f64; FLASH_COUNT],
+}
+
+impl Default for FlashLimiter {
+    fn default() -> Self {
+        Self {
+            times: [f64::NEG_INFINITY; FLASH_COUNT],
+        }
+    }
+}
+
+impl FlashLimiter {
+    /// Whether an event at wall time `now` may fire; when it may, it is counted.
+    fn take(&mut self, now: f64) -> bool {
+        // The oldest of the last three: when it is still inside the window, so are all three.
+        let oldest = (0..FLASH_COUNT)
+            .min_by(|&a, &b| self.times[a].total_cmp(&self.times[b]))
+            .unwrap_or(0);
+        if now - self.times[oldest] < FLASH_WINDOW {
+            return false;
+        }
+        self.times[oldest] = now;
+        true
     }
 }
 

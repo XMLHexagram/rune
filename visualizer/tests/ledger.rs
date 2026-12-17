@@ -1217,7 +1217,7 @@ const WAVE_A: [WaveA; 2] = [
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of
 /// `chart-analyzer/tests/p5_ledger/mod.rs`). Empty at C0. A row is added in the same commit as the
 /// code, `PARAMS.md`, `P5-PARAMS.md#wc-*` and the ceilings below.
-const WAVE_C: [WaveC; 23] = [
+const WAVE_C: [WaveC; 25] = [
     WaveC {
         // C1a (bytes-identical). The commit the move is laid on is its parent: a commit cannot
         // name itself.
@@ -1490,6 +1490,28 @@ const WAVE_C: [WaveC; 23] = [
         parent: "",
         evidence: "test:the_live_constants_mirror_the_analyzer_s;anchor:P5-PARAMS.md#wc-c1e",
         commit: "692a43a1b",
+    },
+    WaveC {
+        // C2d-0 (pre-registered behaviour change, `P5-PARAMS.md#wc-c2d`): the signal-layer flash limiter.
+        id: "FLASH_WINDOW",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class("C (derivation: WCAG 2.2 SC 2.3.1, any 1 s period)"),
+        value: "1.0",
+        parent: "",
+        evidence: "test:a_dense_burst_never_flashes_more_than_three_times_in_a_second;anchor:P5-PARAMS.md#wc-c2d",
+        commit: "657c03cc4",
+    },
+    WaveC {
+        // C2d-0 (pre-registered behaviour change, `P5-PARAMS.md#wc-c2d`): the signal-layer flash limiter.
+        id: "FLASH_COUNT",
+        kind: WaveCKind::NewRow,
+        dest: Dest::Class(
+            "C (derivation: WCAG 2.3.1 count, 3 flashes/s, applied conservatively to every flash-capable signal event as a signal-layer upper bound; pixel-level 10-degree luminance & red-flash WCAG 2.2 SC 2.3.1 is a separate Flutter/Shader track)",
+        ),
+        value: "3",
+        parent: "",
+        evidence: "test:a_dense_burst_never_flashes_more_than_three_times_in_a_second;anchor:P5-PARAMS.md#wc-c2d",
+        commit: "657c03cc4",
     },
 ];
 

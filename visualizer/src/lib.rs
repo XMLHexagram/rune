@@ -23,7 +23,7 @@ mod scene;
 pub mod wave_c_probe {
     pub use crate::rhythm::Rhythm;
     pub use crate::scene::inputs::MusicValues;
-    pub use crate::scene::signals::{MAX_WALL_DT, SignalInput, Signals};
+    pub use crate::scene::signals::{FLASH_COUNT, FLASH_WINDOW, MAX_WALL_DT, SignalInput, Signals};
 }
 pub mod sweep;
 mod switching;
