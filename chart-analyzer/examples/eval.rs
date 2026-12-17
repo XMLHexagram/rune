@@ -81,6 +81,8 @@
 //! The manifest is a JSON list of `{dataset, audio, beats?, onsets_csv?, tags}`; the corpus
 //! folder is the prototype's `tools/chart` (`songs/*.wav` with `*.truth.json`, and `real/`).
 
+#[path = "support/c2_dump.rs"]
+mod c2_dump;
 #[path = "support/compare.rs"]
 mod compare;
 #[path = "support/data.rs"]
@@ -156,6 +158,51 @@ static AUX: AtomicBool = AtomicBool::new(false);
 /// the downbeat phase with (harmony change, kick, snare, loudness rise) and, per beat, whether a truth
 /// downbeat lies within [`BEAT_WINDOW`]: the table `downbeat_weights` is fitted on.
 static BEAT_FEATURES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// `--c2-dump DIR` (Wave C C2): the offline feature tables of `support/c2_dump.rs`, one decode more
+/// per track.
+static C2_DUMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The tables of [`C2_DUMP`] for one dev track.
+fn c2_dump_track(fsio: &FsIo, t: &Track, params: &Params, dir: &Path) -> Result<()> {
+    let mut truth = c2_dump::DumpTruth::default();
+    match &t.truth {
+        Truth::BeatsFile(p) | Truth::CorpusJson(p) => {
+            let b = if matches!(t.truth, Truth::BeatsFile(_)) {
+                read_beats_file(p)?
+            } else {
+                read_corpus_truth(p)?
+            };
+            truth.bpm = metrics::truth_tempo(&{
+                let mut v = b.beats.clone();
+                v.sort_by(f64::total_cmp);
+                v
+            });
+            // The meter: the median number of beats between two truth downbeats.
+            let mut counts: Vec<f64> = b
+                .downbeats
+                .windows(2)
+                .map(|w| {
+                    b.beats
+                        .iter()
+                        .filter(|&&x| x >= w[0] - 1e-6 && x < w[1] - 1e-6)
+                        .count() as f64
+                })
+                .collect();
+            if !counts.is_empty() {
+                counts.sort_by(f64::total_cmp);
+                truth.meter = Some(counts[counts.len() / 2] as u32);
+            }
+            truth.beats = b.beats;
+            truth.downbeats = b.downbeats;
+        }
+        Truth::OnsetsCsv(p) => truth.notes = read_onsets_csv(p)?,
+        Truth::None => {}
+    }
+    let front = front_of_file(fsio, &t.audio, params)?;
+    let key = t.audio.display().to_string();
+    c2_dump::dump(&front, params, &key, &t.dataset, &t.group, &truth, dir)
+}
 
 /// The tolerance of a beat to a truth downbeat (the beat F window of `metrics`: 70 ms).
 const BEAT_WINDOW: f64 = 0.07;
@@ -631,6 +678,9 @@ fn run_track(
             json!(format!("{:016x}", metrics::fnv1a(&bytes))),
         );
         let name = hash_of(&t.audio.display().to_string());
+        if let Some(dir) = C2_DUMP.get() {
+            c2_dump_track(fsio, t, params, dir)?;
+        }
         if let Some(dir) = dump.charts {
             fs::write(dir.join(format!("{name}.json")), &bytes)?;
         }
@@ -1216,6 +1266,11 @@ fn parse_args(argv: &[String]) -> Result<Args> {
                 let dir: PathBuf = val("a directory")?.into();
                 fs::create_dir_all(&dir)?;
                 BEAT_FEATURES.set(dir).ok();
+            }
+            "--c2-dump" => {
+                let dir: PathBuf = val("a directory")?.into();
+                fs::create_dir_all(&dir)?;
+                C2_DUMP.set(dir).ok();
             }
             "--check-bundle" => a.check_bundle = true,
             "--priors" => a.priors = Some(val("a file")?.into()),

@@ -20,6 +20,11 @@
 #              dev compare is the R1 one (`eval compare` without `--strict`: stratified reports, no failing
 #              rule; the 285-D stays byte-equal), and the aux-dev run is compared with WC_AUX_BASE's
 #              (`aux_compare.py`, no score falls by more than the margin 0.01).
+#              c2abc (CP4: C2a onset calibration, C2b pulse and meter, C2c tempo and feel): as c1cde, on the CP3
+#              head (`WC_BASE`, its analysis: nothing under `compat_v1` or `semantic-tone/weights` moves, and
+#              `Params::v1_frozen` is the literal of WC_BASE); the 864-dev and the aux-dev runs are compared
+#              with WC_BASE_RUN and WC_AUX_BASE (R1: stratified, no failing rule; `aux_compare.py` gates a fall of
+#              more than 0.01), and the 285-D of every dev track stays byte-equal (`features-bytes-equal`).
 #   WC_BASE    the Wave B freeze commit W_B (default 6c22f7570)
 #   WC_REPO    the worktree     WC_TARGET   CARGO_TARGET_DIR     WC_TMP   TMPDIR
 #   WC_GATES   output directory (head, status, summary, logs)
@@ -27,7 +32,8 @@
 #              their counts only): pins are checked and the annotation exclusion asserted
 set -u
 STAGE=${WC_STAGE:-c0}
-case $STAGE in c0|c1ab|c1cde) ;; *) echo "WC_STAGE is c0, c1ab or c1cde, not $STAGE" >&2; exit 2 ;; esac
+case $STAGE in c0|c1ab|c1cde|c2abc) ;; *) echo "WC_STAGE is c0, c1ab, c1cde or c2abc, not $STAGE" >&2; exit 2 ;; esac
+R1=0; case $STAGE in c1cde|c2abc) R1=1 ;; esac
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=${WC_TARGET:?set WC_TARGET} TMPDIR=${WC_TMP:?set WC_TMP} PYTHONDONTWRITEBYTECODE=1 CARGO_INCREMENTAL=0 GIT_LFS_SKIP_SMUDGE=1
 V=${WC_REPO:?set WC_REPO}; G=${WC_GATES:?set WC_GATES}
 R_BASE=${WC_BASE:-6c22f7570}
@@ -58,6 +64,8 @@ if [ "$STAGE" = c0 ]; then
 fi
 # C1c-0 made `compat_v1::onset_strength` `pub(crate)` (c0ae77750, the one line of its signature, pre-registered).
 if [ "$STAGE" = c0 ]; then
+  run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
+elif [ "$STAGE" = c2abc ]; then
   run compat-v1-unchanged test -z "$($GIT diff "$R_BASE"..HEAD -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/)"
 else
   $GIT diff "$R_BASE"..HEAD -U0 -- chart-analyzer/src/compat_v1.rs chart-analyzer/src/compat_v1/ | /usr/bin/grep -E '^[-+][^-+]' > "$G/compat-v1.changed"
@@ -134,18 +142,18 @@ if [ "$STAGE" != c0 ]; then
     run head-plan-$mode nice -n 10 "$BIN/plan_eval" --tracks "$O/eval/tracks.jsonl" --charts "$O/eval/charts" "${common[@]}" --effects always --seeds 5 --workers 4 --out "$O/plan"
     # c1ab: byte-equal (`--strict`). c1cde: C1c and C1d change the chart's loudness fields and three defaults on purpose,
     # so the compare is the R1 one (stratified reports, no failing rule), not byte equality.
-    strict=(--strict); [ "$STAGE" = c1cde ] && strict=()
+    strict=(--strict); [ $R1 = 1 ] && strict=()
     run strict-eval-$mode "$BIN/eval" compare "$BR/$mode/eval/tracks.jsonl" "$O/eval/tracks.jsonl" ${strict[@]+"${strict[@]}"} "${common[@]}" --base-charts "$BR/$mode/eval/charts" --new-charts "$O/eval/charts" --base-bundles "$BR/$mode/eval/bundles" --new-bundles "$O/eval/bundles" --out "$H/strict-eval-$mode.md"
     # The report of the plan (its own gate is a tempo gate for analyzer changes: C1b moves `tempo` by design).
     run plan-report-$mode sh -c "'$BIN/plan_eval' compare '$BR/$mode/plan' '$O/plan' --base-charts '$BR/$mode/eval/charts' --new-charts '$O/eval/charts' --split dev --md '$H/plan-$mode.md'; echo \"compare rc=\$?\"; true"
-    lm=(); [ "$STAGE" = c1cde ] && lm=(--live-moves)
+    lm=(); [ $R1 = 1 ] && lm=(--live-moves)
     run plan-structure-$mode python3 -I -B "$T/plan_structure.py" ${lm[@]+"${lm[@]}"} "$H/plan-$mode.md"
   done
   # I-compat-bit: the 285-D of every dev track is the base's, byte for byte.
   run head-features nice -n 10 "$BIN/dump_semantic_tone" --mode features "${common[@]}" --out "$H/features.jsonl" --threads 4
   run features-diff "$BIN/dump_semantic_tone" --mode features-diff --a "$BR/features.jsonl" --b "$H/features.jsonl"
   cmp "$BR/features.jsonl" "$H/features.jsonl" > "$H/features.cmp" 2>&1; echo "features-bytes-equal rc=$?" >> "$S"
-  if [ "$STAGE" = c1cde ]; then
+  if [ $R1 = 1 ]; then
     # The aux-dev run against the base's (the aux corpus is read through `aux_eval`, aux-dev only).
     AB=${WC_AUX_BASE:?set WC_AUX_BASE (the aux-dev base run)}
     run aux-eval-head nice -n 10 "$BIN/aux_eval" run --aux-root "$WC_AUX_ROOT" --aux-split "$WC_AUX_ROOT/aux-split.json" --aux-manifest "$WC_AUX_ROOT/aux-manifest.json" --manifest "$WC_MANIFEST" --out "$G/aux-head" --split aux-dev --workers 6

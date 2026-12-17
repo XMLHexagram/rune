@@ -738,9 +738,10 @@ fn build(s: &Search, r: &Rhythm, params: &Params, scaled: bool) -> Option<Plan> 
                 bar: p.bar,
                 pos: p.pos,
                 strength: round_to(
-                    (r.odf[((t * FPS).round() as usize).min(r.odf.len() - 1)]
-                        / params.strength_full)
-                        .min(1.0),
+                    crate::back::beat_strength(
+                        r.odf[((t * FPS).round() as usize).min(r.odf.len() - 1)],
+                        params,
+                    ),
                     2,
                 ),
                 confidence: round_to(interp(t, &r.ccenters, &r.conf_w), 2),

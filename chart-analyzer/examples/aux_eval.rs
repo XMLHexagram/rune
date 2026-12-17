@@ -36,6 +36,8 @@ use chart_analyzer::{Chart, analyze_file};
 use fsio::FsIo;
 use serde_json::{Map, Value, json};
 
+#[path = "support/c2_dump.rs"]
+mod c2_dump;
 #[path = "support/guard.rs"]
 #[allow(dead_code)]
 mod guard;
@@ -95,6 +97,20 @@ fn read_beats(path: &Path) -> Result<Vec<f64>> {
         }
     }
     Ok(beats)
+}
+
+/// The truth downbeats of a `.beats` file (beat number 1).
+fn read_downbeats(path: &Path) -> Result<Vec<f64>> {
+    let mut out = vec![];
+    for line in fs::read_to_string(path)?.lines() {
+        let mut it = line.split_whitespace();
+        if let (Some(t), Some(n)) = (it.next(), it.next())
+            && n.parse::<f64>().ok() == Some(1.0)
+        {
+            out.push(t.parse::<f64>()?);
+        }
+    }
+    Ok(out)
 }
 
 fn times(v: &Value) -> Vec<f64> {
@@ -228,6 +244,7 @@ struct RunArgs {
     workers: usize,
     limit: Option<usize>,
     resume: bool,
+    c2_dump: Option<PathBuf>,
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Vec<&'a str> {
@@ -266,10 +283,16 @@ fn parse_run(args: &[String]) -> Result<RunArgs> {
             .transpose()
             .context("--limit N")?,
         resume: args.iter().any(|a| a == "--resume"),
+        c2_dump: flag(args, "--c2-dump").first().map(PathBuf::from),
     })
 }
 
-fn analyze_row(root: &Path, row: &guard::AuxRow, fsio: &FsIo) -> Result<Map<String, Value>> {
+fn analyze_row(
+    root: &Path,
+    row: &guard::AuxRow,
+    fsio: &FsIo,
+    c2_dump: Option<&Path>,
+) -> Result<Map<String, Value>> {
     let t0 = Instant::now();
     let cancel = AtomicBool::new(false);
     let chart = analyze_file(fsio, &root.join(&row.audio), &cancel)
@@ -294,6 +317,42 @@ fn analyze_row(root: &Path, row: &guard::AuxRow, fsio: &FsIo) -> Result<Map<Stri
     }
     if let Some(e) = row.truth.get("events") {
         truth.events = serde_json::from_slice(&fs::read(root.join(e))?)?;
+    }
+    if let Some(dir) = c2_dump {
+        let mut dt = c2_dump::DumpTruth {
+            beats: truth.beats.clone(),
+            downbeats: read_downbeats(
+                &root.join(row.truth.get("beats").context("no beats truth")?),
+            )?,
+            meter: truth
+                .events
+                .get("meter")
+                .and_then(Value::as_u64)
+                .map(|m| m as u32),
+            bpm: truth.events.get("tempo_bpm").and_then(Value::as_f64),
+            notes: times(&truth.events["note_onsets"]),
+            drums: None,
+        };
+        if let Some(d) = truth.events.get("drum_onsets") {
+            let c = |n: &str| times(&d[n]);
+            dt.drums = Some([c("kick"), c("snare"), c("hat"), c("tom"), c("cymbal")]);
+        }
+        let mut builder = chart_analyzer::front::FrontBuilder::with_params(
+            chart_analyzer::front::BLOCK,
+            &chart_analyzer::Params::default(),
+        );
+        chart_analyzer::decode::decode_with(fsio, &root.join(&row.audio), &cancel, &mut |s| {
+            builder.push(s)
+        })?;
+        c2_dump::dump(
+            &builder.finish(),
+            &chart_analyzer::Params::default(),
+            &row.key,
+            &row.dataset,
+            &row.group,
+            &dt,
+            dir,
+        )?;
     }
     let mut out = score_track(&est, &truth);
     out.insert("key".into(), json!(row.key));
@@ -409,7 +468,7 @@ fn run(a: &RunArgs) -> Result<()> {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(row) = todo.get(i) else { return };
-                    match analyze_row(&a.aux_root, row, &fsio) {
+                    match analyze_row(&a.aux_root, row, &fsio, a.c2_dump.as_deref()) {
                         Ok(r) => {
                             use std::io::Write;
                             let mut f = out.lock().unwrap();

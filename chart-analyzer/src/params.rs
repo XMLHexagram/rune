@@ -94,8 +94,11 @@ pub struct Params {
     pub downbeat_weights: [f64; 4],
     /// How far the best meter and downbeat phase must lead the next to be sure.
     pub meter_margin: f64,
-    /// A beat's strength reads 1 at this much onset strength.
+    /// A beat's strength is `sigmoid(strength_slope ln(onset strength / strength_full))`: the onset
+    /// strength at which sound is as likely as not within 50 ms of the beat,
     pub strength_full: f64,
+    /// and the slope of that logit.
+    pub strength_slope: f64,
     /// The width (s) of the Gaussian that smooths the percussive and harmonic energy.
     pub percussive_sigma: f64,
     /// The brightness curve spans these percentiles of the moments with sound.
@@ -320,7 +323,8 @@ impl Default for Params {
             meters: vec![(4, 1.0), (3, 0.8)],
             downbeat_weights: [1.0, 0.7, -0.7, 0.3],
             meter_margin: 0.6,
-            strength_full: 3.0,
+            strength_full: 1.2137,
+            strength_slope: 3.1334,
             percussive_sigma: 0.1,
             bright_low_percentile: 5.0,
             bright_high_percentile: 95.0,
@@ -618,8 +622,9 @@ impl Params {
             "downbeat_weights",
             "must be finite",
         )?;
-        positive(p.meter_margin, "meter_margin")?;
         positive(p.strength_full, "strength_full")?;
+        positive(p.meter_margin, "meter_margin")?;
+        positive(p.strength_slope, "strength_slope")?;
         positive(p.percussive_sigma, "percussive_sigma")?;
         percentile(p.bright_low_percentile, "bright_low_percentile")?;
         percentile(p.bright_high_percentile, "bright_high_percentile")?;

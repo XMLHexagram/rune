@@ -86,6 +86,34 @@ pub fn stream_odf(raw: &[f64], params: &Params) -> Vec<f64> {
         .collect()
 }
 
+/// The median of the smoothed onset curve over the voiced frames where it is over 0: the unit a
+/// stream is measured in. `None` when there is no such frame (the stream then has no events).
+pub fn voiced_median(smooth: &[f64], voiced: &[bool]) -> Option<f64> {
+    let on: Vec<f64> = smooth
+        .iter()
+        .zip(voiced)
+        .filter(|&(&v, &on)| on && v > 0.0)
+        .map(|(&v, _)| v)
+        .collect();
+    (!on.is_empty()).then(|| median(&on))
+}
+
+/// One onset stream's curve in units of its own voiced median (see [`voiced_median`]): smoothed
+/// (a `float32` result) and divided in `f32`. All 0 where the stream has no voiced onset.
+pub fn stream_odf_scaled(raw: &[f64], voiced: &[bool], sigma: f64) -> Vec<f64> {
+    let smooth: Vec<f64> = gaussian_filter1d(raw, sigma)
+        .iter()
+        .map(|&v| f64::from(v as f32))
+        .collect();
+    match voiced_median(&smooth, voiced) {
+        Some(m) => {
+            let m = m as f32;
+            smooth.iter().map(|&v| f64::from(v as f32 / m)).collect()
+        }
+        None => vec![0.0; raw.len()],
+    }
+}
+
 /// The onset strength for the beat: the whole-spectrum bands, each against its local level,
 /// then the square root of their sum, in units of its standard deviation.
 pub fn onset_strength_with(f: &Front, nf: usize, params: &Params) -> Vec<f64> {
@@ -135,6 +163,8 @@ pub struct Rhythm {
     /// The tempo windows' centres (s) and how clear the pulse is in each, 0 to 1.
     pub ccenters: Vec<f64>,
     pub conf_w: Vec<f64>,
+    /// The pulse clarity of those windows (before it is read as a confidence).
+    pub clarity_w: Vec<f64>,
     /// The song's pulse, 0 to 1.
     pub song_pulse: f64,
     pub tempo: ChartTempo,
@@ -179,6 +209,17 @@ fn voiced01(loudness: &SongLoudness) -> Vec<f64> {
         .voiced
         .iter()
         .map(|&v| f64::from(u8::from(v)))
+        .collect()
+}
+
+/// Which fine frames have sound: the coarse frame each lies in is over the Tech 3342 gate
+/// (`loudness.voiced`). The frames past the last coarse frame take its value.
+pub fn voiced_fine(loudness: &SongLoudness, nf: usize) -> Vec<bool> {
+    (0..nf)
+        .map(|t| {
+            let c = ((t as f64 / FPS * CFPS) as usize).min(loudness.voiced.len().saturating_sub(1));
+            loudness.voiced.get(c).copied().unwrap_or(false)
+        })
         .collect()
 }
 
@@ -239,25 +280,11 @@ fn bpm_from_beats(beats_t: &[f64], fallback: f64, bpm_span: usize) -> f64 {
     60.0 / median(&ibi)
 }
 
-/// Meter and downbeat phase from kick strength and harmonic change per beat, and the beats with
-/// their bar, position, strength and confidence.
-pub fn meter_and_downbeats(
-    f: &Front,
-    nc: usize,
-    r: &Rhythm,
-    params: &Params,
-) -> (Meter, Vec<Beat>) {
-    let none = (
-        Meter {
-            beats_per_bar: 4,
-            confidence: 0.0,
-        },
-        vec![],
-    );
+/// The four z-scored features of the beats the downbeat phase is scored with, one column per
+/// feature, one row per beat of `r.beats_t` (harmonic change, kick, snare and loudness rise). The
+/// beats must not be empty.
+pub fn beat_features(f: &Front, nc: usize, r: &Rhythm, params: &Params) -> Vec<Vec<f64>> {
     let beats_t = &r.beats_t;
-    if beats_t.len() <= params.meter_min_beats {
-        return none;
-    }
     let ctimes = &r.ctimes;
     let bi: Vec<usize> = beats_t
         .iter()
@@ -303,7 +330,30 @@ pub fn meter_and_downbeats(
             }
         })
         .collect();
-    let feats = zscore_columns(&[change, kick, snare, rise]);
+    zscore_columns(&[change, kick, snare, rise])
+}
+
+/// Meter and downbeat phase from kick strength and harmonic change per beat, and the beats with
+/// their bar, position, strength and confidence.
+pub fn meter_and_downbeats(
+    f: &Front,
+    nc: usize,
+    r: &Rhythm,
+    params: &Params,
+) -> (Meter, Vec<Beat>) {
+    let none = (
+        Meter {
+            beats_per_bar: 4,
+            confidence: 0.0,
+        },
+        vec![],
+    );
+    let beats_t = &r.beats_t;
+    if beats_t.len() <= params.meter_min_beats {
+        return none;
+    }
+    let feats = beat_features(f, nc, r, params);
+    let n = beats_t.len();
     let mut results: Vec<(f64, usize, usize)> = vec![];
     for &(m, prior) in &params.meters {
         for p in 0..m {
@@ -337,15 +387,21 @@ pub fn meter_and_downbeats(
                 t: round_to(t, 3),
                 bar: floor_div(shifted, m as i64),
                 pos: modulo(shifted, m as i64),
-                strength: round_to(
-                    (r.odf[(t * FPS) as usize] / params.strength_full).min(1.0),
-                    2,
-                ),
+                strength: round_to(beat_strength(r.odf[(t * FPS) as usize], params), 2),
                 confidence: round_to(interp(t, &r.ccenters, &r.conf_w), 2),
             }
         })
         .collect();
     (meter, beats)
+}
+
+/// A beat's strength: the probability that sound lies within 50 ms of it, from the onset strength
+/// at the beat (the logistic of its log, fitted by maximum likelihood), 0 where there is none.
+pub fn beat_strength(odf: f64, params: &Params) -> f64 {
+    if odf <= 0.0 {
+        return 0.0;
+    }
+    1.0 / (1.0 + (-params.strength_slope * (odf / params.strength_full).ln()).exp())
 }
 
 /// `zscore(X)` per column: the column minus its mean over its standard deviation.
@@ -390,10 +446,9 @@ pub fn rhythm_with_prior(
     let odfs = odf_streams(f, nf, params);
     // The measure reads the events of one percussive stream as they are picked, before the drum
     // weight is applied to them.
-    let (measured, gap) = [
-        (&odfs.low, params.pick_gaps[0]),
-        (&odfs.mid, params.pick_gaps[1]),
-    ][params.drum_stream.min(1)];
+    let stream = params.drum_stream.min(1);
+    let measured = [&odfs.low, &odfs.mid][stream];
+    let gap = params.pick_gaps[stream];
     // A prefix without a frame has no measure: its chart is the empty one, with the default weight.
     let events = if nf == 0 {
         vec![]
@@ -430,6 +485,7 @@ pub fn rhythm_with_prior(
         period: vec![],
         ccenters: vec![],
         conf_w: vec![],
+        clarity_w: vec![],
         song_pulse: 0.0,
         tempo: ChartTempo {
             bpm: 0.0,
@@ -477,6 +533,7 @@ pub fn rhythm_with_prior(
         .collect();
     let bpm0 = 60.0 * FPS / median(&periods);
     r.conf_w = pulse_confidence(&t.clarity, params);
+    r.clarity_w = t.clarity.clone();
     r.ccenters = t.centers;
     r.song_pulse = percentile(&r.conf_w, params.pulse_percentile);
     r.tempo = ChartTempo {
@@ -524,6 +581,8 @@ pub fn rhythm_with_prior(
         let slow_conf = pulse_confidence(slow_clarity.as_deref().unwrap_or_default(), params);
         let slow_pulse = percentile(&slow_conf, params.pulse_percentile);
         let fast_conf = std::mem::replace(&mut r.conf_w, slow_conf);
+        let fast_clarity =
+            std::mem::replace(&mut r.clarity_w, slow_clarity.clone().unwrap_or_default());
         let (meter, beats) = meter_and_downbeats(f, nc, &r, params);
         if keeps_slow_grid(
             meter.confidence,
@@ -547,6 +606,7 @@ pub fn rhythm_with_prior(
         } else {
             r.beats_t = fast_beats_t;
             r.conf_w = fast_conf;
+            r.clarity_w = fast_clarity;
         }
     }
     if params.enable_odd_meter
