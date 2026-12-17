@@ -381,6 +381,8 @@
   "deduplicating": "Rimozione duplicati in corso…",
   "linuxCustomWindowControls": "Controlli finestra personalizzati su Linux",
   "linuxCustomWindowControlsSubtitle": "Usa i controlli finestra di Rune invece della barra del titolo di sistema.",
+  "visualizerAutoMode": "Modalità automatica",
+  "visualizerAutoModeSubtitle": "Il visualizzatore sceglie e cambia le scene da solo, seguendo la musica.",
   "visualizerScenes": "Scene",
   "visualizerScenesSubtitle": "Seleziona le scene mostrate nel menu della parete di copertine. Trascina per riordinare.",
   "visualizer": "Visualizzatore",

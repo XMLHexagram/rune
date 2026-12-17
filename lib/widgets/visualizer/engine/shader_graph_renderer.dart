@@ -211,6 +211,25 @@ class ShaderGraphRenderer {
   /// Counts [prepareScene] / [clearVisualState] calls so switching scenes
   /// cancels any remaining serialized pass warmups from the previous scene.
   int _prepareGeneration = 0;
+
+  /// Counts [prewarmScene] calls. Kept apart from [_prepareGeneration] so a
+  /// background prewarm never cancels the foreground scene's GPU warmup.
+  int _prewarmGeneration = 0;
+
+  /// Scenes resident at T0, oldest first (a scene is moved to the end when it
+  /// is prepared, prewarmed or becomes active). At most [_t0ResidentScenes]
+  /// stay: the active scene and the last one prewarmed or left. T1-T3 keep
+  /// every loaded scene.
+  final Map<String, _SceneNeeds> _residentScenes = {};
+  static const int _t0ResidentScenes = 2;
+
+  /// Shader and texture assets every scene shares; the T0 LRU never evicts them.
+  static const Set<String> _permanentAssets = {
+    kCompositeShaderAsset,
+    kBloomShaderAsset,
+    kBloomUpShaderAsset,
+    kNoiseTextureAsset,
+  };
   final Map<String, int> _bufferFrameCounts = {};
 
   /// For tests: called with each pass's id and the images bound to its
@@ -292,6 +311,35 @@ class ShaderGraphRenderer {
   int? _packedFrameIndex;
   String? _packedSceneId;
 
+  @visibleForTesting
+  int get debugPrepareGeneration => _prepareGeneration;
+  @visibleForTesting
+  int get debugPrewarmGeneration => _prewarmGeneration;
+  @visibleForTesting
+  List<String> get debugResidentSceneIds => _residentScenes.keys.toList();
+  @visibleForTesting
+  Set<String> get debugLoadedPrograms => _programs.keys.toSet();
+  @visibleForTesting
+  Set<String> get debugGpuReadyPrograms => {..._gpuReadyPrograms};
+  @visibleForTesting
+  Set<String> get debugLoadedAssets => _assets.keys.toSet();
+  @visibleForTesting
+  Map<String, ui.FragmentShader> get debugOffscreenShaders =>
+      Map.unmodifiable(_offscreenShaders);
+  @visibleForTesting
+  int get debugRetiredImageCount => _retiredImages.length;
+  @visibleForTesting
+  set debugActiveSceneId(String? id) => _activeSceneId = id;
+  @visibleForTesting
+  void debugPutOffscreenShader(String key, ui.FragmentShader shader) =>
+      _offscreenShaders[key] = shader;
+  @visibleForTesting
+  void debugPutAsset(String path, ui.Image image) => _assets[path] = image;
+  @visibleForTesting
+  Future<void> debugWarmProgram(String asset) => _warmProgram(asset);
+  @visibleForTesting
+  void debugEvictScene(String sceneId) => _evictScene(sceneId);
+
   CoverAtlas get coverAtlas => _coverAtlas;
 
   double get _latestAspect {
@@ -312,12 +360,52 @@ class ShaderGraphRenderer {
     VisualizerTier tier = VisualizerTier.t3,
   }) async {
     final generation = ++_prepareGeneration;
+    final needs = _startSceneLoads(spec, tier);
+    _trackResidentScene(spec.id, needs, tier);
+    await Future.wait(needs.loads);
+    // Warm passes sequentially so multi-pass scenes (such as Neon Street) do
+    // not flood the raster thread simultaneously, and abort remaining passes
+    // if the caller switched scenes or disposed the renderer.
+    for (final asset in needs.programAssets) {
+      if (_disposed || generation != _prepareGeneration) return;
+      if (!_failedPrograms.containsKey(asset)) {
+        await _warmProgram(asset);
+      }
+    }
+  }
+
+  /// Loads and GPU-warms [spec] in the background, ahead of a switch to it.
+  ///
+  /// Uses its own [_prewarmGeneration] and never touches [_prepareGeneration],
+  /// so it cannot cancel the foreground scene's warmup. A newer prewarm
+  /// cancels the remaining passes of an older one. At T0 the scene joins the
+  /// capacity-2 scene LRU.
+  Future<void> prewarmScene(
+    SceneSpec spec, {
+    VisualizerTier tier = VisualizerTier.t3,
+  }) async {
+    if (_disposed) return;
+    final generation = ++_prewarmGeneration;
+    final needs = _startSceneLoads(spec, tier);
+    _trackResidentScene(spec.id, needs, tier);
+    await Future.wait(needs.loads);
+    for (final asset in needs.programAssets) {
+      if (_disposed || generation != _prewarmGeneration) return;
+      if (!_failedPrograms.containsKey(asset)) {
+        await _warmProgram(asset);
+      }
+    }
+  }
+
+  /// Starts loading everything [spec] needs at [tier] and returns what it is.
+  _SceneNeeds _startSceneLoads(SceneSpec spec, VisualizerTier tier) {
     final profile = TierProfile.forTier(tier);
     final loads = <Future<void>>[
       _coverAtlas.ensureFallbackPixel(),
       _ensureProgram(kCompositeShaderAsset),
     ];
     final programAssets = <String>[kCompositeShaderAsset];
+    final imageAssets = <String>[];
     _programSamplerCounts[kCompositeShaderAsset] = 4;
     if (profile.enableHdrPipeline && profile.bloomLevels > 0) {
       loads.add(_ensureProgram(kBloomShaderAsset));
@@ -335,19 +423,64 @@ class ShaderGraphRenderer {
     }
     for (final asset in spec.assets) {
       loads.add(_ensureAsset(asset));
+      imageAssets.add(asset);
     }
     if (spec.passes.any((p) => p.inputs.any((i) => i is PassInputNoise))) {
       loads.add(_ensureAsset(kNoiseTextureAsset));
+      imageAssets.add(kNoiseTextureAsset);
     }
-    await Future.wait(loads);
-    // Warm passes sequentially so multi-pass scenes (such as Neon Street) do
-    // not flood the raster thread simultaneously, and abort remaining passes
-    // if the caller switched scenes or disposed the renderer.
-    for (final asset in programAssets) {
-      if (_disposed || generation != _prepareGeneration) return;
-      if (!_failedPrograms.containsKey(asset)) {
-        await _warmProgram(asset);
+    return _SceneNeeds(loads, programAssets, imageAssets);
+  }
+
+  /// Records [sceneId] as the newest resident scene and, at T0 only, evicts
+  /// the oldest scenes beyond [_t0ResidentScenes].
+  void _trackResidentScene(
+    String sceneId,
+    _SceneNeeds needs,
+    VisualizerTier tier,
+  ) {
+    _residentScenes.remove(sceneId);
+    _residentScenes[sceneId] = needs;
+    if (tier != VisualizerTier.t0) return;
+    while (_residentScenes.length > _t0ResidentScenes) {
+      final victim = _residentScenes.keys.firstWhere(
+        (id) => id != _activeSceneId && id != sceneId,
+        orElse: () => '',
+      );
+      if (victim.isEmpty) return;
+      _evictScene(victim);
+    }
+  }
+
+  /// Drops [sceneId]'s programs and textures that no other resident scene
+  /// uses. The shared composite, bloom and noise assets always stay.
+  void _evictScene(String sceneId) {
+    final needs = _residentScenes.remove(sceneId);
+    if (needs == null) return;
+    final kept = <String>{..._permanentAssets};
+    for (final other in _residentScenes.values) {
+      kept.addAll(other.programAssets);
+      kept.addAll(other.imageAssets);
+    }
+    for (final asset in needs.programAssets) {
+      if (kept.contains(asset)) continue;
+      _programs.remove(asset);
+      _failedPrograms.remove(asset);
+      _gpuReadyPrograms.remove(asset);
+      _gpuWarmingPrograms.remove(asset);
+      _programSamplerCounts.remove(asset);
+      // Offscreen shaders are keyed '${pass.id}:$passAsset'.
+      final keys = _offscreenShaders.keys
+          .where((k) => k == asset || k.endsWith(':$asset'))
+          .toList();
+      for (final key in keys) {
+        _offscreenShaders.remove(key)?.dispose();
       }
+    }
+    for (final asset in needs.imageAssets) {
+      if (kept.contains(asset)) continue;
+      _retireImage(_assets.remove(asset));
+      _failedAssets.remove(asset);
     }
   }
 
@@ -387,12 +520,16 @@ class ShaderGraphRenderer {
         picture.dispose();
         shader.dispose();
       }
-      if (!_disposed) _gpuReadyPrograms.add(asset);
+      if (!_disposed && _programs.containsKey(asset)) {
+        _gpuReadyPrograms.add(asset);
+      }
     } catch (e) {
       // A failed warm draw must not block the scene forever: the full-size
       // draw then reports whatever it would have without the warm draw.
       warn$('Could not warm the GPU pipeline of $asset: $e');
-      if (!_disposed) _gpuReadyPrograms.add(asset);
+      if (!_disposed && _programs.containsKey(asset)) {
+        _gpuReadyPrograms.add(asset);
+      }
     } finally {
       _gpuWarmingPrograms.remove(asset);
     }
@@ -867,6 +1004,8 @@ class ShaderGraphRenderer {
     if (_activeSceneId != spec.id) {
       resetBuffers();
       _activeSceneId = spec.id;
+      final needs = _residentScenes.remove(spec.id);
+      if (needs != null) _residentScenes[spec.id] = needs;
     }
 
     var activePasses = 0;
@@ -1407,7 +1546,18 @@ class ShaderGraphRenderer {
     _gpuReadyPrograms.clear();
     _gpuWarmingPrograms.clear();
     _programSamplerCounts.clear();
+    _residentScenes.clear();
     _statePacker.dispose();
     _coverAtlas.dispose();
   }
+}
+
+/// What a resident scene holds: its loads in flight, shader programs and
+/// textures, for the T0 scene LRU.
+class _SceneNeeds {
+  _SceneNeeds(this.loads, this.programAssets, this.imageAssets);
+
+  final List<Future<void>> loads;
+  final List<String> programAssets;
+  final List<String> imageAssets;
 }

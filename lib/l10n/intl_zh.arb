@@ -1387,6 +1387,8 @@
   "@deduplicating": {
     "description": "表示當前正在執行去重過程的標籤。向用戶展示系統正在移除音樂庫或播放列表中的重複曲目。也可使用“正在移除重複項”或“去重進行中”等表達。"
   },
+  "visualizerAutoMode": "自動模式",
+  "visualizerAutoModeSubtitle": "讓視覺化依音樂自動挑選並切換場景。",
   "visualizerScenes": "場景",
   "@visualizerScenes": {
     "description": "列出視覺化場景、可勾選並排序的設置項標題。"

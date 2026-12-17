@@ -1405,6 +1405,8 @@
   "@linuxCustomWindowControlsSubtitle": {
     "description": "Subtitle explaining what the Linux custom window controls setting does."
   },
+  "visualizerAutoMode": "自動模式",
+  "visualizerAutoModeSubtitle": "視覚化音楽合場面自動選択切替。",
   "visualizerScenes": "場面",
   "@visualizerScenes": {
     "description": "Title of the setting that lists the visualizer scenes to check, uncheck and reorder."
