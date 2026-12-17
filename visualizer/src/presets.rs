@@ -214,6 +214,20 @@ impl PresetList {
             .filter(|e| !self.disabled.contains(&e.preset.location))
     }
 
+    /// The scenes Auto Mode may switch to, in the user's order: those picks choose from, but never
+    /// the cover wall, which the app draws.
+    pub fn auto_locations(&self) -> Vec<Location> {
+        let choices = self.choices();
+        self.ordered()
+            .into_iter()
+            .filter(|entry| {
+                entry.preset.location != Location::CoverWall
+                    && choices.iter().any(|c| ptr::eq(*c, *entry))
+            })
+            .map(|entry| entry.preset.location.clone())
+            .collect()
+    }
+
     /// The scenes picks choose from (every scene when all are off).
     fn choices(&self) -> Vec<&Entry> {
         let enabled: Vec<&Entry> = self.enabled().collect();

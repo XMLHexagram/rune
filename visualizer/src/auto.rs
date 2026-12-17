@@ -309,6 +309,7 @@ impl AutoState {
     }
 
     /// How many times the plan was made again (the first plan counts), for the tests.
+    #[cfg(test)]
     pub fn plans_made(&self) -> u32 {
         self.replans
     }

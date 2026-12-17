@@ -136,8 +136,8 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 
 | ID | crate | declared at (file:line) | consumers (file:line, with what the value controls) | masked in production? |
 |---|---|---|---|---|
-| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1694` (tick +1) | no |
-| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1675` (tick) | no |
+| `SEEK_THRESHOLD` | visualizer | `src/chart.rs:42` | a song time this far from the shown one is a seek, not a follow (clock): `src/chart.rs:1697` (tick +1) | no |
+| `CLOCK_PULL` | visualizer | `src/chart.rs:45` | how strongly the shown song time is pulled to the reported one (clock): `src/chart.rs:1677` (tick) | no |
 | `SILENT_LOUDNESS` | visualizer | deleted (was `src/chart.rs:48` at `60f0c667d`) | at that commit: loudness under which a span counts as silent: `src/chart.rs:1305` (silent); deleted in Wave A A2a (a dedup): `silent` reads `chart_analyzer::SILENCE`, the default of `Params::silence` | no |
 | `SILENT_SPAN` | visualizer | deleted (was `src/chart.rs:51` at `c0ae77750`) | at that commit: the span of loudness under the silence that made the song silent; deleted in Wave C C1c (`P5-PARAMS.md#wc-c1c`): the chart carries its silent spans | no |
 | `LEVEL_RANK` | visualizer | `src/chart.rs:70` | weight of a section's rank against its energy in the section level: `src/chart.rs:75` (section_level) | no |
@@ -158,7 +158,7 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 | `LEVEL_MEMORY` | visualizer | `src/scene/signals.rs:271` | time constant of the level history's forgetting: `src/scene/signals.rs:397` (LevelHistory::hear) | no |
 | `INTENSITY_ENERGY_FLOOR` | visualizer | `src/scene/signals.rs:272` | section energy that reads 0 intensity: `src/scene/signals.rs:831` (follow_energy) | no |
 | `INTENSITY_ENERGY_SPAN` | visualizer | `src/scene/signals.rs:273` | section energy span that reads full intensity: `src/scene/signals.rs:831` (follow_energy) | no |
-| `CUE_LIFT` | visualizer | `src/scene/signals.rs:276` | rise of the section energy that makes a cue a lift: `src/chart.rs:2289` (`lifts`, which the cue of the signal layer and `Chart::section_lifts` both call) | no |
+| `CUE_LIFT` | visualizer | `src/scene/signals.rs:276` | rise of the section energy that makes a cue a lift: `src/chart.rs:2320` (`lifts`, which the cue of the signal layer and `Chart::section_lifts` both call) | no |
 | `CUE_LOCKED` | visualizer | `src/scene/signals.rs:291` | `locked` above which a cue is on the followed beat (a mirror of `FOLLOWED`): `src/scene/signals.rs:873` (cues) | no |
 | `NOTE_RISE` | visualizer | `src/scene/signals.rs:298` | rise of the mids over their slow average that makes a live note: `src/scene/signals.rs:919` (notes +4) | no |
 | `NOTE_SLOW` | visualizer | `src/scene/signals.rs:300` | time constant of the slow average of the mids: `src/scene/signals.rs:933` (notes) | no |
@@ -175,9 +175,9 @@ are read at the head; each feeds `kick`, `snare`, `hat` or `energy` and none is 
 | `MAX_JUMP` | visualizer | `src/scene/inputs.rs:291` | most beats, bars or sections one frame may cross before the jump is counted as a seek: `src/scene/inputs.rs:297` (tick) | no |
 | `FOLLOWED` | visualizer | `src/switching.rs:10` | `locked` above which the beat is followed and `beat_tempo` is used for durations: `src/bind/level.rs:30` (of), `src/bind/runtime.rs:35` (counts_here), `src/bind/runtime.rs:904` (fade_length), `src/course.rs:90` (followed), `src/inspect.rs:545` (of), `src/scene/director.rs:667` (tick), `src/scene/director.rs:997` (enter), `src/switching.rs:46` (beat_seconds) | no |
 | `AUDIBLE_FULL` | visualizer | deleted (was `src/bind/sources.rs:21` at `c0ae77750`) | at that commit: the loudness that read as fully audible; deleted in Wave C C1c (`P5-PARAMS.md#wc-c1c`): `audible` is on the scale of the song's 10th percentile | no |
-| `SPECTRUM_WIDTH` | visualizer | `src/scene/audio.rs:14` | bins of the display spectrum a scene reads (scene API): `src/scene/audio.rs:197` (new), `src/scene/audio.rs:286` (update +5), `src/scene/mod.rs:921` (downsample_spectrum) | no |
+| `SPECTRUM_WIDTH` | visualizer | `src/scene/audio.rs:14` | bins of the display spectrum a scene reads (scene API): `src/scene/audio.rs:197` (new), `src/scene/audio.rs:286` (update +5), `src/scene/mod.rs:932` (downsample_spectrum) | no |
 | `SPECTRUM_ROWS` | visualizer | `src/scene/audio.rs:16` | rows of the spectrogram history a scene reads (scene API): `src/scene/audio.rs:197` (new), `src/scene/audio.rs:286` (update) | no |
-| `WAVEFORM_WIDTH` | visualizer | `src/scene/audio.rs:17` | samples of the waveform a scene reads (scene API): `src/scene/audio.rs:198` (new), `src/scene/audio.rs:326` (update +1), `src/scene/mod.rs:940` (downsample_waveform) | no |
+| `WAVEFORM_WIDTH` | visualizer | `src/scene/audio.rs:17` | samples of the waveform a scene reads (scene API): `src/scene/audio.rs:198` (new), `src/scene/audio.rs:326` (update +1), `src/scene/mod.rs:951` (downsample_waveform) | no |
 | `scene/audio.rs::BANDS` | visualizer | `src/scene/audio.rs:26` | edges of the three live level bands (low, mid, high): `src/scene/audio.rs:337` (update) | no |
 | `LEVEL_ATTACK` | visualizer | `src/scene/audio.rs:28` | attack time of the live band levels: `src/scene/audio.rs:342` (update) | no |
 | `LEVEL_RELEASE` | visualizer | `src/scene/audio.rs:29` | release time of the live band levels: `src/scene/audio.rs:344` (update) | no |

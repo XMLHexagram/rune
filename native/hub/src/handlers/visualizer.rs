@@ -402,6 +402,10 @@ impl Signal for VisualizerStatusRequest {
             preset_count: u32::try_from(status.preset_count).unwrap_or(u32::MAX),
             inputs: status.inputs.into(),
             last_error: status.last_error,
+            auto_enabled: status.auto.enabled,
+            auto_held: status.auto.held,
+            auto_next_scene: status.auto.next.as_ref().map(|(scene, _)| scene.clone()),
+            auto_next_at_secs: status.auto.next.map(|(_, at)| at),
         }))
     }
 }
@@ -460,6 +464,30 @@ impl Signal for SetVisualizerScenesRequest {
         if let Some(last) = &dart_signal.last {
             visualizer.resume_from(Location::parse(last));
         }
+        Ok(Some(()))
+    }
+}
+
+impl ParamsExtractor for SetVisualizerAutoRequest {
+    type Params = Arc<NodeContext>;
+
+    fn extract_params(&self, all_params: &GlobalParams) -> Self::Params {
+        all_params.node.clone()
+    }
+}
+
+impl Signal for SetVisualizerAutoRequest {
+    type Params = Arc<NodeContext>;
+    type Response = ();
+
+    async fn handle(
+        &self,
+        node: Self::Params,
+        _session: Option<Session>,
+        dart_signal: &Self,
+    ) -> Result<Option<Self::Response>> {
+        let visualizer = Arc::clone(node.node_visualizer().visualizer());
+        visualizer.set_auto(dart_signal.enabled);
         Ok(Some(()))
     }
 }

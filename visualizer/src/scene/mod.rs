@@ -152,6 +152,12 @@ impl Source {
         Ok(Manifest::parse(&text).context(MANIFEST)?.inputs_required)
     }
 
+    /// How the scene fits Auto Mode, read from its manifest (see [`AutoFit`]).
+    pub fn auto_fit(&self) -> Result<AutoFit> {
+        let (_, text) = self.read_text(MANIFEST)?;
+        Ok(Manifest::parse(&text).context(MANIFEST)?.auto)
+    }
+
     /// The `source` of each of the scene's `[[asset]]`s that says where it comes from.
     pub fn asset_sources(&self) -> Result<Vec<String>> {
         let (_, text) = self.read_text(MANIFEST)?;
@@ -510,6 +516,11 @@ impl Scene {
 
     pub fn lens_view(&self) -> LensView {
         self.decider.lens().view()
+    }
+
+    /// While `held`, the moments of the scene start no lens effect (see [`lens::Lens::set_held`]).
+    pub fn set_moments_held(&mut self, held: bool) {
+        self.decider.lens_mut().set_held(held);
     }
 
     pub fn start_flare(&mut self) {

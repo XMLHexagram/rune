@@ -1661,6 +1661,8 @@ pub struct SongClock {
     /// Whether the last tick found the music playing: a tick that finds it playing after one that
     /// did not is the first of a new stretch and shows the reported time as it is.
     was_playing: bool,
+    /// Whether the last tick found the song time jumped: a seek (see [`SongClock::sought`]).
+    sought: bool,
 }
 
 impl SongClock {
@@ -1681,6 +1683,7 @@ impl SongClock {
     #[doc(hidden)]
     pub fn tick_with(&mut self, playback: &Playback, now: Instant, pull: f64) -> f64 {
         let Some(at) = playback.at else {
+            self.sought = false;
             return 0.0;
         };
         let mut reported = playback.position.as_secs_f64();
@@ -1700,10 +1703,32 @@ impl SongClock {
             }
             _ => reported,
         };
+        // Where the time should be but for a seek: the shown time carried on by the time that
+        // passed while the music played on (so a late frame is not a seek), or the shown time as it
+        // stood while it did not (so playing again after a pause is not one either, and a seek
+        // made while paused is).
+        self.sought = match (self.shown, self.last) {
+            (Some(was), Some(last)) => {
+                let expected = if playback.playing && self.was_playing {
+                    was + now.saturating_duration_since(last).as_secs_f64()
+                } else {
+                    was
+                };
+                (reported - expected).abs() > SEEK_THRESHOLD
+            }
+            _ => false,
+        };
         self.shown = Some(shown);
         self.last = Some(now);
         self.was_playing = playback.playing;
         shown
+    }
+
+    /// Whether the last tick found the song time jumped: the player reported a place further than
+    /// [`SEEK_THRESHOLD`] from where the time shown had got to. Not a pause and playing again, not a
+    /// frame that came late. A new song is not a seek either: the clock starts over with it.
+    pub fn sought(&self) -> bool {
+        self.sought
     }
 
     pub fn reset(&mut self) {
@@ -1914,6 +1939,12 @@ impl ChartFollower {
     /// The song time of the last [`Self::tick`], with or without a chart.
     pub fn song_time(&self) -> f64 {
         self.time
+    }
+
+    /// Whether the last [`Self::tick`] found the song time jumped by a seek (see
+    /// [`SongClock::sought`]). Auto Mode reads it: a seek makes it plan again from where it landed.
+    pub fn sought(&self) -> bool {
+        self.clock.sought()
     }
 
     /// Stops the running analysis and forgets it.
@@ -3655,6 +3686,75 @@ mod tests {
         assert_eq!(clock.tick(&playback, resume), 10.2);
         let t = clock.tick(&playback, resume + Duration::from_millis(16));
         assert!((t - 10.216).abs() < 1e-9, "{t}");
+    }
+
+    /// `SongClock::sought` is the seek the clock shows and nothing else: a seek while playing
+    /// (either way) and one made while paused are; a pause and playing again, a frame that came
+    /// late, and a new song are not.
+    #[test]
+    fn the_song_clock_says_sought_for_a_seek_and_for_nothing_else() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut clock = SongClock::default();
+        let mut playback = Playback {
+            position: Duration::from_secs(10),
+            playing: true,
+            at: Some(start),
+            ..Playback::default()
+        };
+        clock.tick(&playback, start);
+        assert!(!clock.sought(), "the first tick of a song");
+        for frame in 1..=10 {
+            clock.tick(&playback, at(frame * 16));
+            assert!(!clock.sought(), "playing on, frame {frame}");
+        }
+        // A frame that comes 2 s late with the music still playing is not a seek.
+        clock.tick(&playback, at(2_160));
+        assert!(!clock.sought(), "a late frame");
+        // A seek forward and a seek back, while playing.
+        playback.position = Duration::from_secs(60);
+        playback.at = Some(at(2_176));
+        clock.tick(&playback, at(2_176));
+        assert!(clock.sought(), "a seek forward");
+        clock.tick(&playback, at(2_192));
+        assert!(!clock.sought(), "the frame after a seek");
+        playback.position = Duration::from_secs(5);
+        playback.at = Some(at(2_208));
+        clock.tick(&playback, at(2_208));
+        assert!(clock.sought(), "a seek back");
+        // A pause, 20 s of looking at the clock every 50 ms, and playing again where it stood.
+        playback.playing = false;
+        playback.position = Duration::from_millis(5_100);
+        playback.at = Some(at(2_300));
+        clock.tick(&playback, at(2_300));
+        assert!(!clock.sought(), "the pause");
+        for step in 1..400 {
+            clock.tick(&playback, at(2_300 + step * 50));
+            assert!(!clock.sought(), "paused, step {step}");
+        }
+        playback.playing = true;
+        playback.at = Some(at(22_300));
+        clock.tick(&playback, at(22_300));
+        assert!(!clock.sought(), "playing again");
+        clock.tick(&playback, at(22_316));
+        assert!(!clock.sought(), "after playing again");
+        // A seek while paused is seen on the tick that finds it.
+        playback.playing = false;
+        playback.position = Duration::from_millis(5_100);
+        playback.at = Some(at(22_400));
+        clock.tick(&playback, at(22_400));
+        assert!(!clock.sought(), "pausing again");
+        playback.position = Duration::from_secs(30);
+        clock.tick(&playback, at(22_450));
+        assert!(clock.sought(), "a seek while paused");
+        clock.tick(&playback, at(22_500));
+        assert!(!clock.sought(), "paused after the seek");
+        // A new song starts the clock over: not a seek.
+        clock.reset();
+        playback.position = Duration::from_secs(200);
+        playback.playing = true;
+        clock.tick(&playback, at(23_000));
+        assert!(!clock.sought(), "a new song");
     }
 
     /// Clicks with a low thump under each, at 120 beats per minute, as a mono 16-bit WAV of

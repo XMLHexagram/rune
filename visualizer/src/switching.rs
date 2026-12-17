@@ -1,7 +1,7 @@
 //! How a switch to another scene and a cut of the director's camera look: the transitions and
-//! how long they take with the music (see `docs/music.md`). The visualizer switches scenes only
-//! when asked (the user's choice, a scene lab); it does not move on by itself, also not when the
-//! song changes.
+//! how long they take with the music (see `docs/music.md`). The visualizer switches scenes when
+//! asked (the user's choice, a scene lab), and by itself only if the user turned Auto Mode on
+//! (off by default, a scene picked by hand comes first: see `auto`); it never moves on otherwise.
 
 use crate::scene::MusicValues;
 use crate::transition::{CUTIN_BAND_SECONDS, CUTIN_MIN_HOLD_SECONDS, Durations, Transition};

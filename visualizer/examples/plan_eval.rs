@@ -45,6 +45,9 @@
 //! - `--effects default|more|always`: the chance a moment plays an effect: the user's default
 //!   (40 % strong, 15 % medium), the "more" setting, or every moment. The gate number is
 //!   `always`.
+//! - `--auto`: count each dissolve Auto Mode would make (the song's own plan of scene switches
+//!   with the built-in scenes) as one event that can flash, with the director's own: so
+//!   `flash_lower_bound.strict_max_per_s` is the number the Auto Mode gate (A14) reads.
 //! - `--workers N`: tracks evaluated at once (a worker per track, one thread each).
 //! - `--cells FILE`: lines `NAME CELL`; `NAME` is a file stem, or a stem prefix ending in `*`
 //!   (the longest match wins). A chart without a line is in the cell of its folder's name.
@@ -210,6 +213,8 @@ struct Setup {
     seed: u32,
     effects: String,
     chances: Chances,
+    /// `--auto`: count the dissolves of Auto Mode (see `visualizer::auto_switch_times`) as flashes.
+    auto: bool,
 }
 
 impl Default for Setup {
@@ -219,6 +224,7 @@ impl Default for Setup {
             seed: 1,
             effects: "default".to_string(),
             chances: EffectLevel::Default.chances(),
+            auto: false,
         }
     }
 }
@@ -362,6 +368,15 @@ fn flash_events(plan: &SongPlan) -> (Vec<f64>, Vec<f64>) {
             worst.push(cut.time);
         }
     }
+    worst.sort_by(f64::total_cmp);
+    (strict, worst)
+}
+
+/// `(strict, worst)` of [`flash_events`] with the times of Auto Mode's dissolves added to both.
+fn with_auto((mut strict, mut worst): (Vec<f64>, Vec<f64>), auto: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    strict.extend_from_slice(auto);
+    worst.extend_from_slice(auto);
+    strict.sort_by(f64::total_cmp);
     worst.sort_by(f64::total_cmp);
     (strict, worst)
 }
@@ -611,7 +626,15 @@ fn evaluate_full(
         })
     };
 
-    let (strict, worst) = flash_events(&plan);
+    // A dissolve of Auto Mode is one event that can flash: the picture of the old scene is mixed
+    // into the new one. The plan of the switches is the song's, so a dissolve is not merged with
+    // anything of the director's: it counts on top.
+    let auto_switches = if setup.auto {
+        visualizer::auto_switch_times(&chart, setup.seed, &setup.scene, visualizer::DeviceTier::T3)
+    } else {
+        Vec::new()
+    };
+    let (strict, worst) = with_auto(flash_events(&plan), &auto_switches);
     let ((strict_max, strict_at), (worst_max, worst_at)) =
         (max_per_second(&strict), max_per_second(&worst));
     // How many cuts of a burst (the director's run of quick cuts before a lift) are in the
@@ -701,6 +724,7 @@ fn evaluate_full(
         },
         "flash_lower_bound": {
             "limit": FLASH_LIMIT,
+            "auto_switches": auto_switches.len(),
             "strict_total": strict.len(),
             "strict_max_per_s": strict_max,
             "strict_peak_at_s": opt(strict_at),
@@ -1097,7 +1121,7 @@ struct Options {
 }
 
 const USAGE: &str = "usage:
-  plan_eval [--seed N] [--seeds K] [--scene NAME] [--effects default|more|always] [--workers N]
+  plan_eval [--seed N] [--seeds K] [--scene NAME] [--effects default|more|always] [--auto] [--workers N]
             [--cells FILE] [--truth-dir DIR] [--jsonl PATH] [--md PATH] CHART.json...
   plan_eval --tracks tracks.jsonl --charts DIR --manifest FILE --split dev --split-file FILE
             [--summary-only] --out DIR [same options]
@@ -1129,6 +1153,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options> {
         let mut value = |what: &str| args.next().with_context(|| format!("{arg} needs {what}"));
         match arg.as_str() {
             "--seed" => options.setup.seed = value("a number")?.parse().context("--seed")?,
+            "--auto" => options.setup.auto = true,
             "--seeds" => options.seeds = value("a number")?.parse().context("--seeds")?,
             "--workers" => options.workers = value("a number")?.parse().context("--workers")?,
             "--scene" => options.setup.scene = value("a scene name")?,

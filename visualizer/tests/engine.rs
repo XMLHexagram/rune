@@ -341,3 +341,36 @@ fn runtime_bindings_and_inspect_work() {
     let _ = Path::new("");
     let _ = visualizer.stop();
 }
+
+/// A19: Auto Mode can be turned on before the worker runs, and the worker starts with it on.
+#[test]
+fn auto_mode_set_before_start_is_on_after_start() {
+    let visualizer = Visualizer::new();
+    assert!(!visualizer.status().auto.enabled, "off by default");
+    visualizer.set_auto(true);
+    assert!(visualizer.status().auto.enabled);
+    let (producer, consumer) = RingBuffer::<f32>::new(1 << 12);
+    drop(producer);
+    let tap = PcmTap::new();
+    tap.restore_consumer(consumer);
+    tap.sample_rate().store(SAMPLE_RATE, Ordering::Relaxed);
+    tap.channels().store(2, Ordering::Relaxed);
+    let input = PcmInput {
+        consumer: tap.take_consumer().expect("PCM consumer"),
+        channels: tap.channels(),
+        sample_rate: tap.sample_rate(),
+        track_starts: Box::new(|_, starts| starts.clear()),
+        on_consumer_abandoned: Box::new(|| None),
+    };
+    visualizer.set_inputs(VisualizerInputs::Full);
+    visualizer.start(input, 60).unwrap();
+    // `start` made the status over; the worker puts the setting back before its first frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !visualizer.status().auto.enabled {
+        assert!(Instant::now() < deadline, "Auto Mode is off after start");
+        thread::sleep(Duration::from_millis(5));
+    }
+    visualizer.set_auto(false);
+    assert!(!visualizer.status().auto.enabled);
+    visualizer.stop();
+}

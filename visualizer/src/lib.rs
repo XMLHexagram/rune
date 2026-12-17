@@ -2,7 +2,6 @@
 //! [`FrameSnapshot`] frames and [`CoverPayload`] updates for Flutter's `FragmentProgram` shader
 //! graph renderer.
 
-#[allow(dead_code, reason = "Auto Mode is wired into the worker in Wave D2")]
 mod auto;
 pub mod bind;
 mod builtin;
@@ -58,6 +57,7 @@ pub use character::{
 /// The runtime's decisions as the visualizer is built with them (`runtime.toml`), the text a lab
 /// edits and sends with [`LabCommand::RuntimeBindings`].
 pub const RUNTIME_TOML: &str = bind::RUNTIME_TOML;
+use auto::{AutoAction, AutoInput, AutoScene, AutoSection, AutoState, AutoWorld, PrebuildToken};
 pub use builtin::{Credit, credits as builtin_credits};
 pub use chart::{
     Chart, ChartEvent, ChartEventKind, ChartItem, ChartSource, ChartState, Whole, WholeAudio,
@@ -203,6 +203,21 @@ pub struct Status {
     pub adapter: String,
     pub transport: Option<Transport>,
     pub last_error: Option<String>,
+    /// Auto Mode, which changes the scene by itself while the user has it on.
+    pub auto: AutoStatus,
+}
+
+/// What the app shows of Auto Mode (see [`Visualizer::set_auto`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutoStatus {
+    /// Whether the user has Auto Mode on.
+    pub enabled: bool,
+    /// Whether a hand on the scene (loading one, next, previous, random) took it off for the song
+    /// that plays; the next song starts it again.
+    pub held: bool,
+    /// The scene it switches to next (its name, as [`Status::preset_name`]) and the song time
+    /// of the switch in seconds, for the app to prepare the scene ahead of time.
+    pub next: Option<(String, f32)>,
 }
 
 enum Command {
@@ -213,9 +228,44 @@ enum Command {
     Stop,
 }
 
+/// What `plan_eval --auto` reads: the song times at which Auto Mode would switch scenes (each by
+/// a dissolve) in a song of `chart`, from the scene `current`, on a device of `tier`, with the
+/// built-in scenes all on. Not part of the API.
+#[doc(hidden)]
+pub fn auto_switch_times(chart: &Chart, seed: u32, current: &str, tier: DeviceTier) -> Vec<f64> {
+    let runtime = RuntimeBindings::embedded();
+    let sections = auto::sections_of(chart, &runtime.director);
+    let mut library = Library::default();
+    library.folder.set_inputs(VisualizerInputs::Full);
+    let pool: Vec<AutoScene> = library
+        .auto_pool()
+        .into_iter()
+        .filter(|scene| scene.fit.min_device <= tier)
+        .collect();
+    let current = Location::Builtin(current.to_string());
+    let memo = std::collections::BTreeMap::new();
+    auto::plan(&auto::PlanInput {
+        sections: &sections,
+        pool: &pool,
+        gap: runtime.auto.gap(),
+        seed,
+        current: &current,
+        from: 0.0,
+        include_current: true,
+        earliest_at: 0.0,
+        last: f32::NEG_INFINITY,
+        memo: &memo,
+    })
+    .into_iter()
+    .map(|switch| f64::from(switch.at))
+    .collect()
+}
+
 /// The built-in scenes and those of the folders the user chose, if any.
 struct Library {
     folder: PresetList,
+    /// Counts the changes of how scenes are chosen, for Auto Mode to plan again by.
+    version: u64,
 }
 
 impl Default for Library {
@@ -229,6 +279,7 @@ impl Default for Library {
             .collect();
         Self {
             folder: PresetList::with_builtins(names),
+            version: 0,
         }
     }
 }
@@ -238,6 +289,22 @@ impl Library {
     /// choose from.
     fn next_after(&mut self, current: &Location) -> Option<Result<Preset>> {
         (self.folder.len() > 0).then(|| self.folder.next_other(current))
+    }
+
+    /// The scenes Auto Mode may switch to, with how they fit it, in the user's order: those that
+    /// are on, never the cover wall.
+    fn auto_pool(&self) -> Vec<AutoScene> {
+        self.folder
+            .auto_locations()
+            .into_iter()
+            .filter_map(|location| {
+                let Location::Builtin(name) = &location else {
+                    return None;
+                };
+                let fit = builtin::find(name)?.source.auto_fit().ok()?;
+                Some(AutoScene { location, fit })
+            })
+            .collect()
     }
 }
 
@@ -261,6 +328,8 @@ struct Shared {
     device_tier: AtomicU8,
     /// How often effects play: the user's setting (0 default, 1 more).
     effect_level: AtomicU8,
+    /// Whether the user has Auto Mode on (see [`Visualizer::set_auto`]). Off by default.
+    auto_enabled: AtomicBool,
     /// A scene lab's chance for every moment, in percent, or [`NO_LAB_CHANCE`] for the setting's.
     lab_chance: AtomicU8,
     /// Whether the worker fills [`Shared::inspect`] (see [`Visualizer::set_inspecting`]).
@@ -535,6 +604,7 @@ impl Visualizer {
                 quality_bits: AtomicU32::new(1.0_f32.to_bits()),
                 device_tier: AtomicU8::new(DeviceTier::default().index() as u8),
                 effect_level: AtomicU8::new(0),
+                auto_enabled: AtomicBool::new(false),
                 lab_chance: AtomicU8::new(NO_LAB_CHANCE),
                 playback: Mutex::new(Playback::default()),
                 kept_chart: chart::KeptChart::default(),
@@ -666,6 +736,17 @@ impl Visualizer {
         {
             let _ = self.send(Command::Wake);
         }
+    }
+
+    /// Turn Auto Mode on or off. On, the visualizer changes the scene by itself at the start of a
+    /// section of a song that has a chart, by a dissolve; any scene the user picks by hand takes
+    /// it off for the song. Off by default. Works before [`Self::start`] too: the worker starts
+    /// with the setting.
+    pub fn set_auto(&self, on: bool) {
+        self.shared.auto_enabled.store(on, Ordering::Relaxed);
+        self.shared.status().auto.enabled = on;
+        // A worker that is not running has nothing to wake, and no error to report.
+        let _ = self.send(Command::Wake);
     }
 
     /// Whether the scene on screen reads the atlas of album covers (`covers = true`). Only then
@@ -1115,6 +1196,7 @@ impl Visualizer {
         let mut library = lock(&self.library);
         library.folder.set_order(order);
         library.folder.set_disabled(disabled);
+        library.version += 1;
     }
 
     /// The scene on screen when the app last ran, which a visualizer that starts resumes.
@@ -1342,6 +1424,19 @@ fn run(
     let mut feed_spectrum_active = false;
     let mut charts = ChartFollower::new(Arc::clone(&shared.kept_chart));
     let mut planner = Planner::default();
+    // Auto Mode starts with what the user set (`start` reset the status before the thread ran).
+    let mut auto = AutoState::new(engine.runtime().auto);
+    shared.status().auto.enabled = shared.auto_enabled.load(Ordering::Relaxed);
+    let mut auto_pool = {
+        let library = lock(library);
+        (library.version, library.auto_pool())
+    };
+    let mut auto_sections: Option<(u64, u64, Arc<Vec<AutoSection>>)> = None;
+    // The scenes Auto Mode builds ahead in threads of their own come back through this.
+    let (built_sender, built_receiver) = mpsc::channel::<(PrebuildToken, Result<scene::Scene>)>();
+    let mut built: Option<(PrebuildToken, scene::Scene)> = None;
+    // A seek since Auto Mode last looked: the paused loop ticks the clock without looking.
+    let mut sought = false;
     let mut covers_seen: Option<u64> = None;
     let mut playing_cover_seen: Option<u64> = None;
     let mut cover_bytes_version: u64 = 0;
@@ -1375,7 +1470,14 @@ fn run(
         loop {
             match commands.try_recv() {
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
-                Ok(command) => apply(shared, library, &mut engine, &mut hidden, command),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
                 Err(TryRecvError::Empty) => break,
             }
         }
@@ -1512,6 +1614,7 @@ fn run(
         }
 
         let chart = charts.tick(&lock(&shared.playback), Instant::now());
+        sought |= charts.sought();
         let paused =
             !shared.playing.load(Ordering::Relaxed) || !shared.visible.load(Ordering::Relaxed);
         let viewport = (
@@ -1525,7 +1628,14 @@ fn run(
             match commands.recv_timeout(PAUSED_POLL) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Ok(command) => {
-                    apply(shared, library, &mut engine, &mut hidden, command);
+                    apply(
+                        shared,
+                        library,
+                        &mut engine,
+                        &mut hidden,
+                        &mut auto,
+                        command,
+                    );
                     still_drawn = false;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1554,7 +1664,14 @@ fn run(
             let since = Instant::now();
             match commands.recv_timeout(PAUSED_POLL) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(command) => apply(shared, library, &mut engine, &mut hidden, command),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             frozen += since.elapsed();
@@ -1588,6 +1705,119 @@ fn run(
         engine.set_viewport(viewport.0, viewport.1, f32::from_bits(viewport.2), tier);
         engine.set_effect_chances(shared.effect_chances());
         engine.record_events(shared.inspecting.load(Ordering::Relaxed));
+
+        // Auto Mode: after the chart follower ticked, before the engine steps.
+        let auto_on = shared.auto_enabled.load(Ordering::Relaxed);
+        let followed = auto_on
+            .then(|| charts.chart())
+            .flatten()
+            .filter(|_| engine.lab().level.is_none());
+        let pool_version = if auto_on {
+            let library = lock(library);
+            if library.version != auto_pool.0 {
+                auto_pool = (library.version, library.auto_pool());
+            }
+            library.version
+        } else {
+            auto_pool.0
+        };
+        let sections = match &followed {
+            Some((arrival, song, _)) => {
+                let runtime = engine.lab_key().1;
+                match &auto_sections {
+                    Some((a, r, sections)) if (*a, *r) == (*arrival, runtime) => {
+                        Arc::clone(sections)
+                    }
+                    _ => {
+                        let sections =
+                            Arc::new(auto::sections_of(song, &engine.runtime().director));
+                        auto_sections = Some((*arrival, runtime, Arc::clone(&sections)));
+                        sections
+                    }
+                }
+            }
+            None => Arc::default(),
+        };
+        let auto_input = AutoInput {
+            enabled: auto_on,
+            visual_time: time,
+            song_time: charts.song_time(),
+            generation: lock(&shared.playback).generation,
+            sought: std::mem::take(&mut sought),
+            has_chart: followed.is_some(),
+            silent: chart.as_ref().is_some_and(|state| state.silent),
+            playing: shared.playing.load(Ordering::Relaxed),
+            hidden,
+            pool_version,
+            device_tier: tier,
+        };
+        let current = Location::parse(&shared.status().preset_path);
+        let world = AutoWorld {
+            sections: &sections,
+            pool: &auto_pool.1,
+            current: &current,
+            seed: song_seed.unwrap_or(0),
+        };
+        while let Ok((token, result)) = built_receiver.try_recv() {
+            match result {
+                Ok(scene) => built = Some((token, scene)),
+                Err(e) => debug!("Auto Mode could not build {:?} ahead: {e:#}", token.target),
+            }
+        }
+        let actions = auto.tick(&auto_input, &world);
+        if built
+            .as_ref()
+            .is_some_and(|(token, _)| !auto.token_holds(token, &auto_pool.1, tier))
+        {
+            built = None;
+        }
+        for action in actions {
+            match action {
+                AutoAction::Prebuild(token) => {
+                    prebuild(&engine, token, &built_sender);
+                }
+                AutoAction::Switch {
+                    to,
+                    transition,
+                    token,
+                } => {
+                    // The scene built ahead goes on screen only if its token still holds and it
+                    // is the one the switch names; else it is dropped and the scene built now.
+                    let ahead = built.take().filter(|(built_for, _)| {
+                        token.as_ref() == Some(built_for)
+                            && built_for.target == to
+                            && auto.token_holds(built_for, &auto_pool.1, tier)
+                    });
+                    let (transition, durations) = switching::requested(transition, engine.music());
+                    install_built_scene(
+                        shared,
+                        &mut engine,
+                        &mut hidden,
+                        to,
+                        Switch(transition, durations),
+                        ahead.map(|(_, scene)| scene),
+                    );
+                }
+            }
+        }
+        let shown = auto.status();
+        let auto_status = AutoStatus {
+            enabled: auto_on,
+            held: shown.held,
+            next: shown.next.map(|(location, at)| {
+                let name = match location {
+                    Location::Builtin(name) => name,
+                    Location::CoverWall => Preset::cover_wall().name,
+                };
+                (name, at)
+            }),
+        };
+        {
+            let mut status = shared.status();
+            if status.auto != auto_status {
+                status.auto = auto_status;
+            }
+        }
 
         let snapshot = engine.step(time)?;
         drawn_viewport = Some(viewport);
@@ -1629,7 +1859,14 @@ fn run(
         if deadline > now {
             match commands.recv_timeout(deadline - now) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(command) => apply(shared, library, &mut engine, &mut hidden, command),
+                Ok(command) => apply(
+                    shared,
+                    library,
+                    &mut engine,
+                    &mut hidden,
+                    &mut auto,
+                    command,
+                ),
                 Err(RecvTimeoutError::Timeout) => {}
             }
         } else if now - deadline >= interval {
@@ -1665,6 +1902,18 @@ fn install_scene(
     location: Location,
     switch: Switch,
 ) {
+    install_built_scene(shared, engine, hidden, location, switch, None);
+}
+
+/// [`install_scene`] with the scene already built (by Auto Mode, ahead of time), if it was.
+fn install_built_scene(
+    shared: &Shared,
+    engine: &mut Engine,
+    hidden: &mut bool,
+    location: Location,
+    switch: Switch,
+    built: Option<scene::Scene>,
+) {
     let paused = !shared.playing.load(Ordering::Relaxed) || !shared.visible.load(Ordering::Relaxed);
     match location.clone() {
         Location::CoverWall => {
@@ -1681,9 +1930,11 @@ fn install_scene(
             }
         }
         Location::Builtin(name) => {
-            let result = engine
-                .scene_build_builtin(&name)
-                .and_then(SceneBuild::run)
+            let result = built
+                .map_or_else(
+                    || engine.scene_build_builtin(&name).and_then(SceneBuild::run),
+                    Ok,
+                )
                 .and_then(|scene| {
                     let Switch(transition, durations) =
                         if *hidden || paused { AT_ONCE } else { switch };
@@ -1735,14 +1986,18 @@ fn apply(
     library: &Mutex<Library>,
     engine: &mut Engine,
     hidden: &mut bool,
+    auto: &mut AutoState,
     command: Command,
 ) {
     match command {
         Command::LoadScene(location) => {
+            // A hand on the scene (also next, previous and random, which load by name): Auto
+            // Mode leaves the song alone.
+            auto.hold();
             install_scene(shared, engine, hidden, location, MANUAL_SWITCH);
         }
         Command::Lab(command) => {
-            lab(shared, library, engine, hidden, command);
+            lab(shared, library, engine, hidden, auto, command);
         }
         Command::Wake | Command::Stop => {}
     }
@@ -1757,6 +2012,7 @@ fn lab(
     library: &Mutex<Library>,
     engine: &mut Engine,
     hidden: &mut bool,
+    auto: &mut AutoState,
     command: LabCommand,
 ) {
     match command {
@@ -1800,6 +2056,7 @@ fn lab(
             Err(e) => shared.set_error("lab", format!("{e:#}")),
         },
         LabCommand::NextScene(transition) => {
+            auto.hold();
             let current = Location::parse(&shared.status().preset_path);
             let next = lock(library).next_after(&current);
             match next {
@@ -1821,6 +2078,35 @@ fn lab(
                 None => info!("There is no scene to switch to"),
             }
         }
+    }
+}
+
+/// Build the scene `token` names in a thread of its own, and send it back with the token. A
+/// thread that cannot start is no loss: the scene is built when the switch is due.
+fn prebuild(
+    engine: &Engine,
+    token: PrebuildToken,
+    sender: &Sender<(PrebuildToken, Result<scene::Scene>)>,
+) {
+    let Location::Builtin(name) = &token.target else {
+        return;
+    };
+    let build = match engine.scene_build_builtin(name) {
+        Ok(build) => build,
+        Err(e) => {
+            debug!("Auto Mode has no scene {name:?} to build ahead: {e:#}");
+            return;
+        }
+    };
+    let sender = sender.clone();
+    let spawned = thread::Builder::new()
+        .name("scene prebuild".into())
+        .spawn(move || {
+            let result = build.run();
+            let _ = sender.send((token, result));
+        });
+    if let Err(e) = spawned {
+        warn!("Failed to start the scene build ahead: {e}");
     }
 }
 
@@ -2022,6 +2308,96 @@ mod tests {
     use std::env;
     #[cfg(target_os = "linux")]
     use std::process as std_process;
+
+    /// A18: the user changes the scenes in the middle of a song. The scene on screen stays, even
+    /// if it was turned off, and the switches still to come only land on section starts after
+    /// that, never on a scene that is off.
+    #[test]
+    fn changing_the_scenes_during_a_song_only_changes_switches_to_come() {
+        let visualizer = Visualizer::new();
+        let pool_of = |visualizer: &Visualizer| {
+            let mut library = lock(&visualizer.library);
+            library.folder.set_inputs(VisualizerInputs::Full);
+            (library.version, library.auto_pool())
+        };
+        let (version, pool) = pool_of(&visualizer);
+        assert!(pool.len() > 2, "the built-in scenes are the pool");
+        assert!(pool.iter().all(|s| s.location != Location::CoverWall));
+        let sections: Vec<AutoSection> = (0..6)
+            .map(|i| AutoSection {
+                start: i as f32 * 30.0,
+                end: (i + 1) as f32 * 30.0,
+                label: if i % 2 == 0 { "A" } else { "B" }.into(),
+                tier: if i % 2 == 0 { 0 } else { 2 },
+                drums: true,
+                lift: i % 2 == 1,
+            })
+            .collect();
+        let mut auto = AutoState::new(bind::RuntimeBindings::embedded().auto);
+        let mut current = pool[0].location.clone();
+        let (mut version_now, mut pool_now) = (version, pool);
+        let (mut visual, mut song) = (0.0_f64, 0.0_f64);
+        let mut switches: Vec<(f64, Location)> = Vec::new();
+        let mut changed_at = None;
+        let mut removed = None;
+        while song < 175.0 {
+            visual += 1.0 / 30.0;
+            song += 1.0 / 30.0;
+            if changed_at.is_none() && song >= 40.0 {
+                // The scene on screen goes off, the order changes.
+                let mut order: Vec<Location> =
+                    pool_now.iter().map(|s| s.location.clone()).collect();
+                order.reverse();
+                visualizer.set_scene_choice(order, vec![current.clone()]);
+                let (v, p) = pool_of(&visualizer);
+                assert_eq!(v, version_now + 1, "a change of the scenes counts");
+                (version_now, pool_now) = (v, p);
+                assert!(pool_now.iter().all(|s| s.location != current));
+                changed_at = Some(song);
+                removed = Some(current.clone());
+            }
+            let input = AutoInput {
+                enabled: true,
+                visual_time: visual,
+                song_time: song,
+                generation: 1,
+                sought: false,
+                has_chart: true,
+                silent: false,
+                playing: true,
+                hidden: false,
+                pool_version: version_now,
+                device_tier: DeviceTier::T3,
+            };
+            let world = AutoWorld {
+                sections: &sections,
+                pool: &pool_now,
+                current: &current,
+                seed: 7,
+            };
+            let before = current.clone();
+            for action in auto.tick(&input, &world) {
+                if let AutoAction::Switch { to, .. } = action {
+                    current = to.clone();
+                    switches.push((song, to));
+                }
+            }
+            if changed_at == Some(song) {
+                assert_eq!(current, before, "no switch in the frame of the change");
+            }
+        }
+        let (changed_at, removed) = (changed_at.unwrap(), removed.unwrap());
+        let later: Vec<_> = switches.iter().filter(|(at, _)| *at > changed_at).collect();
+        assert!(
+            !later.is_empty(),
+            "the song goes on switching: {switches:?}"
+        );
+        for (at, to) in later {
+            let start = (at / 30.0).round() * 30.0;
+            assert!((at - start).abs() < 0.1 && start > changed_at, "{at}");
+            assert_ne!(*to, removed, "a scene that is off is not picked");
+        }
+    }
 
     fn feed_item(track: &str) -> ChartItem {
         ChartItem::LibraryTrack {

@@ -262,6 +262,17 @@ pub struct SetVisualizerScenesRequest {
     pub call_id: Option<u64>,
 }
 
+/// Whether the visualizer's Auto Mode is on: it then changes the scene by itself at the start of a
+/// section of a song that has a chart, by a dissolve, and a scene picked by hand keeps it off for
+/// the song. Off by default. The app sends its setting at start (it works before the visualizer
+/// runs) and whenever it changes; what Auto Mode does shows in [`VisualizerStatusResponse`].
+#[derive(Serialize, Deserialize, DartSignal)]
+pub struct SetVisualizerAutoRequest {
+    pub enabled: bool,
+    #[serde(default)]
+    pub call_id: Option<u64>,
+}
+
 /// Whether the visualizer's diagnostics (the GPU it runs on, how frames reach the screen) go to the
 /// Log page; its errors always do. The app sends its setting at start and whenever it changes,
 /// and the Log page's entries are written from the first one on.
@@ -314,6 +325,14 @@ pub struct VisualizerStatusResponse {
     pub preset_count: u32,
     pub inputs: VisualizerInputs,
     pub last_error: Option<String>,
+    /// Whether Auto Mode is on.
+    pub auto_enabled: bool,
+    /// Whether a scene picked by hand took Auto Mode off for the song that plays.
+    pub auto_held: bool,
+    /// The name of the scene Auto Mode switches to next and the song time of the switch in
+    /// seconds, for the app to prepare the scene ahead of time; none when nothing is planned.
+    pub auto_next_scene: Option<String>,
+    pub auto_next_at_secs: Option<f32>,
     #[serde(default)]
     pub call_id: Option<u64>,
 }

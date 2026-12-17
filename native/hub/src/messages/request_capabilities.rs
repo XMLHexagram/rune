@@ -205,6 +205,7 @@ pub struct RequestCapabilities {
     pub character_status_request: RequestCapability,
     pub sync_apple_music_library_request: RequestCapability,
     pub set_apple_music_sync_mixes_request: RequestCapability,
+    pub set_visualizer_auto_request: RequestCapability,
 }
 
 impl RequestCapabilities {
@@ -214,9 +215,10 @@ impl RequestCapabilities {
     /// that toggles online lyrics, the two local handoff controls, the local empty-folder cleanup
     /// request, the two relayed control requests, the request that reads the online lyrics
     /// setting, the collection export request, the local database maintenance request, the two
-    /// desktop assistant requests, and the requests that sync an Apple Music library and choose
-    /// whether its sync takes Rune's mixes.
-    const APPENDED_SINCE_2_0: usize = 19;
+    /// desktop assistant requests, the requests that sync an Apple Music library and choose
+    /// whether its sync takes Rune's mixes, and the one that turns the visualizer's Auto Mode on
+    /// or off.
+    const APPENDED_SINCE_2_0: usize = 20;
 
     /// Reads a snapshot a paired device sent. A device of an older build ends it before the
     /// fields appended since, so those are read as refused for a device too old to answer them.
@@ -334,6 +336,7 @@ mod tests {
             current.character_status_request,
             current.sync_apple_music_library_request,
             current.set_apple_music_sync_mixes_request,
+            current.set_visualizer_auto_request,
         ])?;
         let old = &full[..full.len() - appended.len()];
 
@@ -359,6 +362,7 @@ mod tests {
                 character_status_request: TOO_OLD,
                 sync_apple_music_library_request: TOO_OLD,
                 set_apple_music_sync_mixes_request: TOO_OLD,
+                set_visualizer_auto_request: TOO_OLD,
                 ..current.clone()
             }
         );
@@ -376,7 +380,7 @@ mod tests {
         let (current, full) = current()?;
         // A device of a 2.1 build before them sends the same snapshot without the service
         // library fields appended last.
-        let appended = rinf::serialize(&(
+        let appended = rinf::serialize(&[
             current.register_service_library_request,
             current.sign_in_service_library_request,
             current.sign_out_service_library_request,
@@ -393,7 +397,8 @@ mod tests {
             current.character_status_request,
             current.sync_apple_music_library_request,
             current.set_apple_music_sync_mixes_request,
-        ))?;
+            current.set_visualizer_auto_request,
+        ])?;
         let old = &full[..full.len() - appended.len()];
 
         assert_eq!(
@@ -415,6 +420,7 @@ mod tests {
                 character_status_request: TOO_OLD,
                 sync_apple_music_library_request: TOO_OLD,
                 set_apple_music_sync_mixes_request: TOO_OLD,
+                set_visualizer_auto_request: TOO_OLD,
                 ..current.clone()
             }
         );
@@ -504,6 +510,10 @@ mod tests {
             },
             RequestCapabilities {
                 set_apple_music_sync_mixes_request: refused,
+                ..current.clone()
+            },
+            RequestCapabilities {
+                set_visualizer_auto_request: refused,
                 ..current.clone()
             },
         ];
