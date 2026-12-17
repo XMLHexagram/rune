@@ -75,6 +75,8 @@ VisualizerStatusResponse _status({required bool running}) =>
       presetPath: '',
       presetCount: 0,
       inputs: VisualizerInputs.none,
+      autoEnabled: false,
+      autoHeld: false,
     );
 
 void main() {

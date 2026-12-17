@@ -1,5 +1,16 @@
+import 'package:flutter/foundation.dart';
+
+import '../bindings/bindings.dart';
 import '../constants/configurations.dart';
 import '../constants/settings_manager.dart';
+
+void Function(bool enabled)? _sendAutoOverride;
+
+/// Replaces the Rust signal sender in tests.
+@visibleForTesting
+set sendVisualizerAutoModeForTesting(void Function(bool enabled)? sender) {
+  _sendAutoOverride = sender;
+}
 
 /// Reads the saved Auto mode setting; off until it is turned on.
 Future<bool> loadVisualizerAutoMode() async =>
@@ -13,5 +24,10 @@ Future<void> saveVisualizerAutoMode(bool enabled) async {
 
 /// Tells the visualizer engine to turn Auto mode on or off.
 void sendVisualizerAutoMode(bool enabled) {
-  // Wired to SetVisualizerAutoRequest on Wave D integration
+  final sender = _sendAutoOverride;
+  if (sender != null) {
+    sender(enabled);
+    return;
+  }
+  SetVisualizerAutoRequest(enabled: enabled).sendSignalToRust();
 }

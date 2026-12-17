@@ -256,6 +256,7 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
   String? _sentSceneId;
   String? _preparedSceneId;
   String? _preparedScenePath;
+  String? _lastPrewarmedNextScene;
   late final VisualizerProblemCoordinator _problems;
   // Number of frames rendered for the prepared scene this run. Reset on a scene
   // switch; the startup hang guard clears its pending marker once this reaches
@@ -679,8 +680,7 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
   /// On Windows this only asks the shader warmup worker to prioritize the
   /// scene's assets: it never enters [_prepareSceneWhenReady] and never sets
   /// [_sceneGateWaiting], which would freeze the picture before the switch.
-  /// Elsewhere it calls [ShaderGraphRenderer.prewarmScene]. To be wired to
-  /// `AutoStatus.next` on Wave D integration.
+  /// Elsewhere it calls [ShaderGraphRenderer.prewarmScene].
   void prewarmNextScene(String sceneId) {
     if (_disposed) return;
     final spec = SceneRegistry.byName(sceneId);
@@ -715,6 +715,14 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
 
       _scenes.setInputs(status.inputs);
       _updateLabel(status);
+      final nextScene = status.autoNextScene;
+      if (nextScene == null || nextScene.isEmpty) {
+        _lastPrewarmedNextScene = null;
+      } else if (nextScene != _lastPrewarmedNextScene &&
+          nextScene != status.presetName) {
+        _lastPrewarmedNextScene = nextScene;
+        prewarmNextScene(nextScene);
+      }
       final path = visualizerScenePath(status);
       _controller.scenePath.value = path.isEmpty ? null : path;
       _controller.sceneName.value = path.isEmpty ? null : status.presetName;

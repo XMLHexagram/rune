@@ -8,6 +8,7 @@ import '../constants/settings_manager.dart';
 import '../utils/rune_log.dart';
 import '../utils/visualizer_supported.dart';
 import '../utils/api/request_failure.dart';
+import 'visualizer_auto_mode.dart';
 
 /// The cover art wall as a scene. Rust lists it with the others and draws
 /// nothing while it is the scene on screen; the app shows the wall instead.
@@ -319,6 +320,7 @@ class VisualizerScenesProvider extends ChangeNotifier {
       // the plain wall. Signals sent before that wait for it. Rust sends the
       // list when it is ready; asking once covers a list that already is.
       SetVisualizerLogRequest(enabled: _log).sendSignalToRust();
+      sendVisualizerAutoMode(await loadVisualizerAutoMode());
       await refresh();
       await _firstList.future;
       await _probeGpu();
