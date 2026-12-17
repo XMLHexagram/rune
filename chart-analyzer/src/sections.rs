@@ -212,13 +212,14 @@ fn kernel_and_minlen(params: &Params, unit: f64) -> (usize, usize) {
 /// there is at most one per 12 s of song; with a meter that is sure their starts move to the
 /// nearest downbeat.
 pub fn sections(i: &SectionInput, params: &Params) -> Vec<Section> {
-    sections_smoothed(i, params, SMOOTH_UNITS)
+    sections_smoothed(i, params, None)
 }
 
-/// [`sections`] with the units' features averaged over `smooth_units` units (1: not smoothed). The
-/// analysis reads [`SMOOTH_UNITS`]; the C2f fit (`examples/c2f_sections.rs`) reads the others.
+/// [`sections`] with the units' features averaged over `window` units (1: not smoothed) in place of
+/// the analysis's own (`None`: `smooth`, each unit with the one before it). Only the C2f fit
+/// (`examples/c2f_sections.rs`) passes a window.
 #[doc(hidden)]
-pub fn sections_smoothed(i: &SectionInput, params: &Params, smooth_units: usize) -> Vec<Section> {
+pub fn sections_smoothed(i: &SectionInput, params: &Params, window: Option<usize>) -> Vec<Section> {
     let nc = i.stack.len();
     if nc == 0 {
         return vec![];
@@ -243,7 +244,10 @@ pub fn sections_smoothed(i: &SectionInput, params: &Params, smooth_units: usize)
         .windows(2)
         .map(|w| mean_feature(i.stack, w[0], (w[0] + 1).max(w[1])))
         .collect();
-    smooth(&mut u, smooth_units);
+    match window {
+        None => smooth(&mut u),
+        Some(size) => smooth_by(&mut u, size),
+    }
     let nov = novelty(&u, k);
     let n = u.len();
     let mut cuts: Vec<usize> = peaks(&nov, minlen, params.section_threshold)
@@ -326,12 +330,13 @@ fn mean_loudness(values: &[f32]) -> f64 {
     f64::from((f64::from(pairwise_sum(values)) / values.len() as f64) as f32)
 }
 
-/// How many units each feature is averaged over before the novelty (`uniform_filter1d(U, 2, axis=0)`: each
-/// feature with the unit before it).
-pub const SMOOTH_UNITS: usize = 2;
+/// `uniform_filter1d(U, 2, axis=0)`: each feature averaged with the unit before it.
+fn smooth(u: &mut [Feature]) {
+    smooth_by(u, 2);
+}
 
 /// `uniform_filter1d(U, size, axis=0)`; a `size` of 0 or 1 leaves the features as they are.
-fn smooth(u: &mut [Feature], size: usize) {
+fn smooth_by(u: &mut [Feature], size: usize) {
     if size <= 1 {
         return;
     }
@@ -413,6 +418,44 @@ mod tests {
         // A unit longer than the seconds (an extreme tempo) is a kernel of one unit.
         assert_eq!(kernel_and_minlen(&p, 30.0), (1, 1));
         assert_eq!(kernel_and_minlen(&p, 12.0), (1, 1));
+    }
+
+    /// The smoothing is a window of two units (the unit and the one before it); a window of one
+    /// leaves the features as they are, and `sections` is `sections_smoothed` with the default
+    /// (C2f: `P5-PARAMS.md#wc-c2f`, the smoothing was not deleted because a window of one scored lower
+    /// on the Slakh proxy).
+    #[test]
+    fn the_smoothing_is_a_window_of_two_units_and_one_is_none() {
+        let rows: Vec<Feature> = (0..6)
+            .map(|i| [if i == 3 { 4.0 } else { 0.0 }; FEATURES])
+            .collect();
+        let mut one = rows.clone();
+        smooth_by(&mut one, 1);
+        assert_eq!(one, rows);
+        let mut two = rows.clone();
+        smooth(&mut two);
+        // Each unit is the mean of itself and the one before it (the first reflects).
+        assert_eq!(two[3][0], 2.0);
+        assert_eq!(two[4][0], 2.0);
+        assert_eq!(two[2][0], 0.0);
+        let stack: Vec<Feature> = (0..80)
+            .map(|i| {
+                array::from_fn(|j| ((i / 20) as f64 + 0.3 * j as f64).sin() + (i % 3) as f64 * 0.1)
+            })
+            .collect();
+        let ctimes: Vec<f64> = (0..80).map(|i| i as f64 * 0.5).collect();
+        let loud01 = vec![0.5; 80];
+        let input = SectionInput {
+            stack: &stack,
+            ctimes: &ctimes,
+            loud01: &loud01,
+            beats_t: &[],
+            beats: &[],
+            meter_confidence: 0.0,
+            duration: 40.0,
+        };
+        let p = Params::default();
+        assert_eq!(sections(&input, &p), sections_smoothed(&input, &p, Some(2)));
     }
 
     #[test]

@@ -1366,7 +1366,7 @@ const WAVE_B: [WaveB; 1] = [WaveB {
 /// and new rows, each with its test and commit (rules W-C1 to W-C5 of `tests/p5_ledger/mod.rs`).
 /// Empty at C0. A row is added in the same commit as the code, `PARAMS.md`,
 /// `P5-PARAMS.md#wc-*` and `NONE_CEILING_CA`.
-const WAVE_C: [WaveC; 17] = [
+const WAVE_C: [WaveC; 18] = [
     // C1a (bytes-identical on the 864 dev tracks). The commit each move is laid on is its parent:
     // a commit cannot name itself.
     WaveC {
@@ -1544,6 +1544,17 @@ const WAVE_C: [WaveC; 17] = [
         evidence: "test:the_meter_confidence_is_the_posterior_of_the_chosen_meter;anchor:P5-PARAMS.md#wc-c2b",
         commit: "5c0181381",
     },
+    // C2f (pre-registered, `P5-PARAMS.md#wc-c2f`): the section and phrase rows were scored on the Slakh constructed proxy;
+    // only `phrase_unit` is a plateau (its value kept), the other nine did not move and stay `none`.
+    WaveC {
+        id: "Params::phrase_unit",
+        kind: WaveCKind::NewEvidence,
+        dest: Dest::Class("D (constructed proxy)"),
+        value: "0.25",
+        parent: "",
+        evidence: "test:the_section_and_phrase_fit_moved_nothing_and_only_phrase_unit_is_a_plateau;anchor:P5-PARAMS.md#wc-c2f;aux:AUX_MANIFEST_SHA256;proxy:constructed",
+        commit: "fc28e3fa7",
+    },
 ];
 
 /// Rows of class `none` in `PARAMS.md` when Wave C starts (C0), 122 less the Phase 5 moves and
@@ -1553,7 +1564,7 @@ const NONE_START_CA: usize = 71;
 /// The `none` rows `PARAMS.md` has now. It equals `NONE_START_CA` less the Wave C rows that leave
 /// `none`: a test holds both sides as an equation, so this number, the table and the ledger move
 /// together or the test fails. It only goes down.
-const NONE_CEILING_CA: usize = 57;
+const NONE_CEILING_CA: usize = 56;
 
 /// Whether a mirror's target must not be `none` (W-C3): set at C3, the frozen final check.
 const WAVE_C_FINAL: bool = false;

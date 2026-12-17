@@ -947,6 +947,8 @@ pub fn new_label_ok(label: &str) -> Result<(), String> {
                 _ => Err(format!("{label:?} is not a label of class C")),
             }
         }
+        // W-C4: the label of a D row on a constructed proxy (Wave C, `WAVE_C_PROXY_LABEL`).
+        ("D", Some(_)) if label == WAVE_C_PROXY_LABEL => Ok(()),
         _ => Err(format!("{label:?} is not a label of the new classes")),
     }
 }

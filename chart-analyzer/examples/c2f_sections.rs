@@ -24,7 +24,6 @@
 #[allow(dead_code)]
 mod guard;
 #[path = "support/params_set.rs"]
-#[allow(dead_code)]
 mod params_set;
 
 use std::fs;
@@ -171,7 +170,7 @@ impl Dump {
                 duration: self.duration,
             },
             params,
-            smooth,
+            Some(smooth),
         );
         let phrases = phrase_starts(&stack, &self.ctimes, &self.voiced, params);
         (
@@ -384,10 +383,12 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chart_analyzer::front::SR;
+    use std::f32::consts::TAU;
 
     /// A song of three timbres, a few seconds of each, at 22.05 kHz mono as the front end reads it.
     fn song() -> Vec<f32> {
-        let sr = chart_analyzer::front::SR as usize;
+        let sr = SR;
         let mut x = vec![];
         for (k, f0) in [220.0f32, 330.0, 220.0].iter().enumerate() {
             for i in 0..sr * 14 {
@@ -396,8 +397,7 @@ mod tests {
                 let env = (-6.0 * beat).exp();
                 let tone = (0..3).fold(0.0, |s, h| {
                     let h = h as f32;
-                    s + (std::f32::consts::TAU * f0 * (1.0 + h) * t).sin()
-                        / (1.0 + h * (k as f32 + 1.0))
+                    s + (TAU * f0 * (1.0 + h) * t).sin() / (1.0 + h * (k as f32 + 1.0))
                 });
                 x.push(0.3 * env * tone);
             }
@@ -418,7 +418,7 @@ mod tests {
         let x = song();
         let d = dump_of(&chart_analyzer::front::front(&x));
         let chart = chart_analyzer::analyze_with(&x, &Params::default()).unwrap();
-        let (s, p) = d.run(&Params::default(), chart_analyzer::sections::SMOOTH_UNITS);
+        let (s, p) = d.run(&Params::default(), 2);
         let want: Vec<(f64, String)> = chart
             .sections
             .iter()
