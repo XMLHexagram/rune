@@ -1,0 +1,535 @@
+//! What the lab tells of a song, read from its chart: the tempo and how steady it is, the meter,
+//! the dynamics, the drums and the same of each section.
+//!
+//! Nothing here is decided anew. The playing chart does not run the analyzer's meter tree, and it
+//! does not keep the analyzer's tempo, so the tempo is read from the beats (the quarter notes
+//! over the time between two beats) and the meter from the chart's meter segments. A meter
+//! segment keeps the beats to the bar and the length of a beat in quarter notes, so the meter is
+//! written as `beats_per_bar * num` over `4 * den`: 4/4 for quarter-note beats, 7/8 for eighth-note
+//! beats, 6/8 for dotted-quarter ones. A 2/1 beat (half notes) reads as `2n/4`, so 2/2 reads as
+//! 4/4. Every threshold is one the chart or the signal layer already has: this file has no
+//! constant of its own (a test says so), so the ledger of parameters stays whole.
+
+use std::fmt;
+
+use super::{Chart, MeterSeg, lifts, silent};
+use crate::scene::signals::{LRA_HALF, TEMPO_JND};
+
+/// How steady the song's beat is, as the lab tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TempoState {
+    /// No beat to tell a tempo by (no beats, or only silent ones).
+    #[default]
+    Free,
+    /// Every section keeps within `TEMPO_JND` of the song's tempo, start to end.
+    Steady,
+    /// Some section leaves it, or changes tempo within itself by more than `TEMPO_JND`.
+    Shifting,
+}
+
+/// A meter as written: `beats_per_bar * num` over `4 * den` (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeterLabel {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+impl MeterLabel {
+    fn of(seg: &MeterSeg) -> Self {
+        Self {
+            numerator: seg.beats_per_bar * u32::from(seg.beat_quarter_num),
+            denominator: 4 * u32::from(seg.beat_quarter_den),
+        }
+    }
+}
+
+impl fmt::Display for MeterLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.numerator, self.denominator)
+    }
+}
+
+/// One section of the song, read from the chart for the lab. In the order of `Chart::sections()`.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct SectionFacts {
+    /// Quarter notes a minute: the duration-weighted median of the beat intervals in the section
+    /// that are not silent; `None` for a section with no such interval (a free section).
+    pub bpm: Option<f32>,
+    /// `Chart::at(t).bpm` at the section's first and last beat that is not silent (the same
+    /// 8-beat window the scenes read); `None` for a free section.
+    pub bpm_start: Option<f32>,
+    pub bpm_end: Option<f32>,
+    /// The meter segment that covers most of the section; `None` for a free section.
+    pub meter: Option<MeterLabel>,
+    /// More than one different meter overlaps the section.
+    pub meter_changes: bool,
+    /// LU over the song's gate (`section_loudness_lu`); `None` for a chart that did not measure it.
+    pub loudness_lu: Option<f32>,
+    /// The section's energy, 0 to 1 (always there).
+    pub energy: f32,
+    /// Mean of the drum-weight curve over the section's frames (the song's weight without a curve).
+    pub drums: f32,
+    /// `chart::lifts` over the section before, read on `f32` energies as the signal layer does.
+    pub lift: bool,
+    /// `bpm` is more than `TEMPO_JND` off the song's tempo, or `bpm_start`/`bpm_end` differ by more.
+    pub tempo_shift: bool,
+    /// `meter` is not the song's meter, or `meter_changes`.
+    pub meter_shift: bool,
+}
+
+/// What the lab tells of the whole song, read from its chart.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct SongProfile {
+    /// Duration-weighted median over the song's non-silent beat intervals.
+    pub bpm: Option<f32>,
+    pub tempo_state: TempoState,
+    /// `None` when the chart has 0 (it predates it).
+    pub tempo_confidence: Option<f32>,
+    /// The meter that holds longest; `None` for a song with no beat.
+    pub meter: Option<MeterLabel>,
+    /// More than one different meter.
+    pub meter_variable: bool,
+    /// `None` when the chart has 0.
+    pub feel_hz: Option<f32>,
+    /// `lra / (lra + LRA_HALF)`; `None` when the range was not measured.
+    pub dynamics: Option<f32>,
+    pub lra_lu: Option<f32>,
+    pub drum_weight: f32,
+    pub drumless: bool,
+    /// Mean of the percussive share over the frames that are not silent; `None` without a curve.
+    pub percussive: Option<f32>,
+    /// One per `Chart::sections()`, in the same order.
+    pub sections: Vec<SectionFacts>,
+}
+
+/// The tempo between a beat and the next.
+struct Interval {
+    /// The time of the first beat.
+    t: f64,
+    seconds: f64,
+    bpm: f64,
+}
+
+/// The value at which half of the weight is at or under it, of `(value, weight)` pairs.
+fn weighted_median(pairs: &mut [(f64, f64)]) -> Option<f64> {
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = pairs.iter().map(|p| p.1).sum();
+    if pairs.is_empty() || total <= 0.0 {
+        return None;
+    }
+    let mut seen = 0.0;
+    for &(value, weight) in pairs.iter() {
+        seen += weight;
+        if seen * 2.0 >= total {
+            return Some(value);
+        }
+    }
+    pairs.last().map(|p| p.0)
+}
+
+fn median_of(intervals: &[Interval]) -> Option<f64> {
+    let mut pairs: Vec<(f64, f64)> = intervals.iter().map(|i| (i.bpm, i.seconds)).collect();
+    weighted_median(&mut pairs)
+}
+
+/// The mean of the finite values of `curve` at the frames that `keep` allows, or none where there
+/// is none, the curve is empty or its hop is not a step.
+fn mean_over(curve: &[f64], hop: f64, keep: impl Fn(f64) -> bool) -> Option<f64> {
+    if !(hop > 0.0 && hop.is_finite()) {
+        return None;
+    }
+    let (mut sum, mut n) = (0.0, 0usize);
+    for (i, &v) in curve.iter().enumerate() {
+        if v.is_finite() && keep(i as f64 * hop) {
+            sum += v.clamp(0.0, 1.0);
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sum / n as f64)
+}
+
+impl Chart {
+    /// The profile of the song for the lab (see [`SongProfile`]).
+    pub fn profile(&self) -> SongProfile {
+        let intervals = self.beat_intervals();
+        let song_bpm = median_of(&intervals);
+        let meters = self.meter_time();
+        let song_meter = song_bpm.and_then(|_| {
+            meters
+                .iter()
+                .fold(
+                    None::<(MeterLabel, f64)>,
+                    |best, &(label, seconds)| match best {
+                        Some((_, most)) if most >= seconds => best,
+                        _ => Some((label, seconds)),
+                    },
+                )
+                .map(|best| best.0)
+        });
+        let sections: Vec<SectionFacts> = (0..self.sections.len())
+            .map(|i| self.section_facts(i, &intervals, song_bpm, song_meter))
+            .collect();
+        let tempo_state = match song_bpm {
+            None => TempoState::Free,
+            Some(_) if sections.iter().any(|s| s.tempo_shift) => TempoState::Shifting,
+            Some(_) => TempoState::Steady,
+        };
+        let lra = self.lra;
+        let measured = |v: f64| (v.is_finite() && v > 0.0).then_some(v as f32);
+        SongProfile {
+            bpm: song_bpm.map(|b| b as f32),
+            tempo_state,
+            tempo_confidence: measured(self.tempo_confidence),
+            meter: song_meter,
+            meter_variable: song_bpm.is_some() && meters.len() > 1,
+            feel_hz: measured(self.song_feel),
+            dynamics: measured(lra).map(|_| (lra / (lra + LRA_HALF)) as f32),
+            lra_lu: measured(lra),
+            drum_weight: self.drum_weight.clamp(0.0, 1.0) as f32,
+            drumless: self.drumless(),
+            percussive: mean_over(&self.curves.percussive, self.curves.hop, |t| {
+                !silent(&self.silent_spans, t)
+            })
+            .map(|p| p as f32),
+            sections,
+        }
+    }
+
+    /// The tempo of each interval between two beats that is not silent (its middle is out of the
+    /// silent spans), in the order of the beats.
+    fn beat_intervals(&self) -> Vec<Interval> {
+        self.beats
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, pair)| {
+                let (a, b) = (pair[0].t, pair[1].t);
+                let quarters = self.quarter_pos.get(i + 1)? - self.quarter_pos.get(i)?;
+                let seconds = (b - a).max(1e-3);
+                let bpm = 60.0 * quarters / seconds;
+                (bpm.is_finite() && bpm > 0.0 && !silent(&self.silent_spans, (a + b) / 2.0))
+                    .then_some(Interval { t: a, seconds, bpm })
+            })
+            .collect()
+    }
+
+    /// The seconds the song spends in each different meter, in the order they first come.
+    fn meter_time(&self) -> Vec<(MeterLabel, f64)> {
+        let mut time: Vec<(MeterLabel, f64)> = Vec::new();
+        for seg in &self.meter_segments {
+            let label = MeterLabel::of(seg);
+            let seconds = (seg.end - seg.start).max(0.0);
+            match time.iter_mut().find(|(l, _)| *l == label) {
+                Some(entry) => entry.1 += seconds,
+                None => time.push((label, seconds)),
+            }
+        }
+        time
+    }
+
+    fn section_facts(
+        &self,
+        i: usize,
+        intervals: &[Interval],
+        song_bpm: Option<f64>,
+        song_meter: Option<MeterLabel>,
+    ) -> SectionFacts {
+        let s = &self.sections[i];
+        let last = i + 1 == self.sections.len();
+        let within = |t: f64| t >= s.start && (t < s.end || (last && t <= s.end));
+        let energy = |s: &super::Section| f64::from(s.energy as f32);
+        let mut facts = SectionFacts {
+            energy: s.energy as f32,
+            drums: self.section_drums(s.start, s.end, last),
+            lift: i > 0 && lifts(energy(&self.sections[i - 1]), energy(s)),
+            loudness_lu: if self.section_loudness_lu.iter().all(|&v| v == 0.0) {
+                None
+            } else {
+                self.section_loudness_lu
+                    .get(i)
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v as f32)
+            },
+            ..SectionFacts::default()
+        };
+        let inside: Vec<&Interval> = intervals.iter().filter(|iv| within(iv.t)).collect();
+        let mut pairs: Vec<(f64, f64)> = inside.iter().map(|iv| (iv.bpm, iv.seconds)).collect();
+        let (Some(bpm), Some(song)) = (weighted_median(&mut pairs), song_bpm) else {
+            return facts;
+        };
+        facts.bpm = Some(bpm as f32);
+        // The first and the last beat of the section that is not silent.
+        let mut beats = self
+            .beats
+            .iter()
+            .map(|b| b.t)
+            .filter(|&t| within(t) && !silent(&self.silent_spans, t));
+        let first = beats.next();
+        let end = beats.next_back().or(first);
+        let (start_bpm, end_bpm) = (first.map(|t| self.at(t).bpm), end.map(|t| self.at(t).bpm));
+        facts.bpm_start = start_bpm.map(|b| b as f32);
+        facts.bpm_end = end_bpm.map(|b| b as f32);
+        let drift = match (start_bpm, end_bpm) {
+            (Some(a), Some(b)) => (b - a).abs() > TEMPO_JND * song,
+            _ => false,
+        };
+        facts.tempo_shift = (bpm - song).abs() > TEMPO_JND * song || drift;
+        let (meter, changes) = self.section_meter(s.start, s.end);
+        facts.meter = meter;
+        facts.meter_changes = changes;
+        facts.meter_shift = changes || meter != song_meter;
+        facts
+    }
+
+    /// The meter that covers most of `[start, end)`, and whether more than one different meter
+    /// overlaps it.
+    fn section_meter(&self, start: f64, end: f64) -> (Option<MeterLabel>, bool) {
+        let mut time: Vec<(MeterLabel, f64)> = Vec::new();
+        for seg in &self.meter_segments {
+            let overlap = end.min(seg.end) - start.max(seg.start);
+            if overlap <= 0.0 {
+                continue;
+            }
+            let label = MeterLabel::of(seg);
+            match time.iter_mut().find(|(l, _)| *l == label) {
+                Some(entry) => entry.1 += overlap,
+                None => time.push((label, overlap)),
+            }
+        }
+        let best = time
+            .iter()
+            .fold(None::<(MeterLabel, f64)>, |best, &t| match best {
+                Some((_, most)) if most >= t.1 => best,
+                _ => Some(t),
+            });
+        (best.map(|b| b.0), time.len() > 1)
+    }
+
+    /// The mean of the drum-weight curve over the frames of `[start, end)` (closed for the last
+    /// section), or the song's weight where the curve cannot tell.
+    fn section_drums(&self, start: f64, end: f64, last: bool) -> f32 {
+        let c = &self.curves;
+        mean_over(&c.drum_weight, c.hop, |t| {
+            t >= start && (t < end || (last && t <= end))
+        })
+        .unwrap_or_else(|| self.drum_weight.clamp(0.0, 1.0)) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::fixtures;
+
+    /// A quiet section, a high one and a quiet one, at 120 bpm.
+    const SECTIONS: [(f64, f64, f64); 3] =
+        [(0.0, 30.0, 0.2), (30.0, 70.0, 0.9), (70.0, 100.0, 0.3)];
+
+    fn chart_with_beats(times: &[f64]) -> Chart {
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fixtures::chart_json(&SECTIONS)).unwrap();
+        json["beats"] = times
+            .iter()
+            .enumerate()
+            .map(|(i, t)| serde_json::json!({"t": t, "bar": i / 4, "pos": i % 4, "strength": 1, "confidence": 0.9}))
+            .collect();
+        Chart::from_analysis(serde_json::from_value(json).unwrap())
+    }
+
+    /// Beats from 0 to 100 s, `gap(t)` seconds after the one at `t`.
+    fn grid(gap: impl Fn(f64) -> f64) -> Vec<f64> {
+        let mut times = Vec::new();
+        let mut t = 0.0;
+        while t < 100.0 {
+            times.push(t);
+            t += gap(t);
+        }
+        times
+    }
+
+    #[test]
+    fn a_steady_chart_reads_its_tempo_and_meter_steady() {
+        let p = fixtures::chart(&SECTIONS).profile();
+        assert!((p.bpm.unwrap() - 120.0).abs() < 0.01);
+        assert_eq!(p.meter.unwrap().to_string(), "4/4");
+        assert!(!p.meter_variable);
+        assert_eq!(p.tempo_state, TempoState::Steady);
+        assert_eq!(p.sections.len(), 3);
+        for s in &p.sections {
+            assert!(!s.tempo_shift && !s.meter_shift && !s.meter_changes);
+            assert_eq!(s.meter.unwrap().to_string(), "4/4");
+            assert!((s.bpm.unwrap() - 120.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_chart_without_beats_reads_free() {
+        let p = chart_with_beats(&[]).profile();
+        assert_eq!(p.bpm, None);
+        assert_eq!(p.tempo_state, TempoState::Free);
+        assert_eq!(p.meter, None);
+        assert!(!p.meter_variable);
+        for s in &p.sections {
+            assert_eq!(
+                (s.bpm, s.bpm_start, s.bpm_end, s.meter),
+                (None, None, None, None)
+            );
+            assert!(!s.tempo_shift && !s.meter_shift && !s.meter_changes);
+        }
+    }
+
+    #[test]
+    fn a_tempo_ramp_shifts_the_section_it_is_in() {
+        // Section B speeds up from 120 to 150 bpm and back down; A and C keep 120.
+        let chart = chart_with_beats(&grid(|t| {
+            if (30.0..70.0).contains(&t) {
+                let half = (t - 30.0).min(70.0 - t) / 20.0;
+                0.5 - 0.1 * half
+            } else {
+                0.5
+            }
+        }));
+        let p = chart.profile();
+        assert_eq!(p.tempo_state, TempoState::Shifting);
+        assert!(!p.sections[0].tempo_shift);
+        assert!(p.sections[1].tempo_shift);
+        assert!(!p.sections[2].tempo_shift);
+    }
+
+    #[test]
+    fn meter_labels_follow_the_beat_length() {
+        let seg = |beats_per_bar, num, den| MeterSeg {
+            start: 0.0,
+            end: 1.0,
+            beats_per_bar,
+            beat_quarter_num: num,
+            beat_quarter_den: den,
+            confidence: 1.0,
+        };
+        for ((bars, num, den), want) in [
+            ((4, 1, 1), "4/4"),
+            ((7, 1, 2), "7/8"),
+            ((5, 1, 2), "5/8"),
+            ((2, 3, 2), "6/8"),
+            ((3, 3, 2), "9/8"),
+            ((4, 3, 2), "12/8"),
+        ] {
+            assert_eq!(MeterLabel::of(&seg(bars, num, den)).to_string(), want);
+        }
+    }
+
+    #[test]
+    fn an_odd_meter_chart_labels_its_sections() {
+        let mut chart = fixtures::chart(&SECTIONS);
+        let seg = |start, end, beats_per_bar, den| MeterSeg {
+            start,
+            end,
+            beats_per_bar,
+            beat_quarter_num: 1,
+            beat_quarter_den: den,
+            confidence: 1.0,
+        };
+        chart.meter_segments = vec![seg(0.0, 70.0, 4, 1), seg(70.0, 100.0, 7, 2)];
+        let p = chart.finish().profile();
+        assert_eq!(p.meter.unwrap().to_string(), "4/4");
+        assert!(p.meter_variable);
+        assert!(!p.sections[1].meter_shift);
+        assert!(p.sections[2].meter_shift);
+        assert_eq!(p.sections[2].meter.unwrap().to_string(), "7/8");
+        assert!(!p.sections[2].meter_changes);
+    }
+
+    #[test]
+    fn a_section_over_two_meters_changes_meter() {
+        let mut chart = fixtures::chart(&SECTIONS);
+        let seg = |start, end, beats_per_bar| MeterSeg {
+            start,
+            end,
+            beats_per_bar,
+            beat_quarter_num: 1,
+            beat_quarter_den: 1,
+            confidence: 1.0,
+        };
+        chart.meter_segments = vec![seg(0.0, 50.0, 4), seg(50.0, 100.0, 3)];
+        let p = chart.finish().profile();
+        assert!(p.sections[1].meter_changes && p.sections[1].meter_shift);
+    }
+
+    #[test]
+    fn lifts_are_the_signal_layers_lifts() {
+        let energies = [0.2, 0.9, 0.3];
+        let p = fixtures::chart(&SECTIONS).profile();
+        let lifted: Vec<bool> = p.sections.iter().map(|s| s.lift).collect();
+        assert_eq!(lifted, [false, true, false]);
+        for i in 1..energies.len() {
+            assert_eq!(
+                p.sections[i].lift,
+                lifts(
+                    f64::from(energies[i - 1] as f32),
+                    f64::from(energies[i] as f32)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_drumless_chart_reads_drumless() {
+        let p = crate::test_songs::drumless_chart().profile();
+        assert!(p.drumless);
+        assert!(!p.sections.is_empty());
+        for s in &p.sections {
+            assert!(f64::from(s.drums) < crate::chart::DRUMLESS_BELOW);
+        }
+    }
+
+    #[test]
+    fn a_legacy_chart_has_no_section_loudness() {
+        let mut chart = fixtures::chart(&SECTIONS);
+        chart.section_loudness_lu = vec![0.0; 3];
+        chart.lra = 7.2;
+        let p = chart.profile();
+        assert!(p.sections.iter().all(|s| s.loudness_lu.is_none()));
+        let want = 7.2 / (7.2 + LRA_HALF);
+        assert!((f64::from(p.dynamics.unwrap()) - want).abs() < 1e-6);
+        assert_eq!(p.lra_lu, Some(7.2));
+        let mut chart = fixtures::chart(&SECTIONS);
+        chart.section_loudness_lu = vec![0.0, 4.5];
+        let p = chart.profile();
+        assert_eq!(p.sections[1].loudness_lu, Some(4.5));
+        assert_eq!(p.sections[2].loudness_lu, None);
+        assert_eq!(p.dynamics, None);
+    }
+
+    #[test]
+    fn silent_beats_do_not_count() {
+        // Section A: 120 bpm for 10 s, then 60 bpm for 20 s that is silent.
+        let times = grid(|t| if (10.0..30.0).contains(&t) { 1.0 } else { 0.5 });
+        let mut chart = chart_with_beats(&times);
+        assert!((chart.profile().sections[0].bpm.unwrap() - 60.0).abs() < 0.01);
+        chart.silent_spans = vec![[10.0, 30.0]];
+        let p = chart.profile();
+        assert!((p.sections[0].bpm.unwrap() - 120.0).abs() < 0.01);
+        assert!((p.bpm.unwrap() - 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_curve_without_a_step_leaves_the_song_values() {
+        let mut chart = fixtures::chart(&SECTIONS);
+        chart.curves.hop = 0.0;
+        chart.drum_weight = 0.8;
+        let p = chart.profile();
+        assert_eq!(p.percussive, None);
+        assert!(p.sections.iter().all(|s| (s.drums - 0.8).abs() < 1e-6));
+        chart.curves.hop = f64::NAN;
+        assert_eq!(chart.profile().percussive, None);
+    }
+
+    #[test]
+    fn profile_declares_no_constant() {
+        let source = include_str!("profile.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!code.contains(concat!("co", "nst ")));
+    }
+}

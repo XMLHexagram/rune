@@ -2335,6 +2335,9 @@ impl Chart {
     }
 }
 
+mod profile;
+pub use profile::{MeterLabel, SectionFacts, SongProfile, TempoState};
+
 #[cfg(test)]
 mod tests {
     use std::env;

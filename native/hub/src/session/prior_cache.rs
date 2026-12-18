@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use database::actions::semantic_tone::SongTone;
 use uuid::Uuid;
 use visualizer::SemanticPrior;
 
@@ -19,6 +20,8 @@ use visualizer::SemanticPrior;
 pub(super) struct ResolvedPrior {
     pub prior: Option<SemanticPrior>,
     pub prior_key: String,
+    /// The song's Semantic Tone for the lab, read with the prior (none: no current full row).
+    pub tone: Option<Arc<SongTone>>,
 }
 
 /// The resolved prior of one file of one library.
@@ -108,6 +111,7 @@ mod tests {
         ResolvedPrior {
             prior: None,
             prior_key: key.to_owned(),
+            tone: None,
         }
     }
 

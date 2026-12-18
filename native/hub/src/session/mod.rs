@@ -1890,6 +1890,7 @@ async fn resolve_file_prior_uncached(
     };
     use database::actions::file::get_file_by_path;
     use database::actions::semantic_prior::resolve_semantic_prior;
+    use database::actions::semantic_tone::load_song_tone;
     let resolved = async {
         let pooled = node.library_pool.acquire(library.library_id).await?;
         let relative = path.strip_prefix(&library.media_root).unwrap_or(path);
@@ -1897,13 +1898,21 @@ async fn resolve_file_prior_uncached(
             return Ok::<_, anyhow::Error>(None);
         };
         let resolved = resolve_semantic_prior(&*pooled.main_db, fsio, &file, path).await?;
-        Ok(Some(resolved))
+        // One more row for the lab, which a failure of leaves the prior as it is.
+        let tone = load_song_tone(&*pooled.main_db, file.id)
+            .await
+            .unwrap_or_else(|error| {
+                log::debug!("No Semantic Tone for {}: {error:#}", path.display());
+                None
+            });
+        Ok(Some((resolved, tone)))
     }
     .await;
     match resolved {
-        Ok(Some(resolved)) => prior_cache::ResolvedPrior {
+        Ok(Some((resolved, tone))) => prior_cache::ResolvedPrior {
             prior: resolved.prior,
             prior_key: resolved.prior_key,
+            tone: tone.map(Arc::new),
         },
         Ok(None) => none(),
         Err(error) => {
@@ -2273,12 +2282,16 @@ async fn handle_status_event(
     // This device is the source: its player gives the spectrum and the chart is analysed here,
     // whether or not an item is loaded.
     match &stream {
-        Some((id, _)) => node.visualizer().set_stream_playback(
-            id.clone(),
-            item_state.stream_audio.clone(),
-            value.position,
-            playing,
-        ),
+        Some((id, _)) => {
+            node.visualizer().set_stream_playback(
+                id.clone(),
+                item_state.stream_audio.clone(),
+                value.position,
+                playing,
+            );
+            // A stream has no Semantic Tone row here; what a local song left must not stay.
+            node.node_visualizer().set_song_info(None);
+        }
         None => {
             // Resolved once for the file; again for a new item or when the controllers change,
             // not on every progress report.
@@ -2295,6 +2308,13 @@ async fn handle_status_event(
                 refresh,
             )
             .await;
+            // What the lab shows of the song: after the playback names the song, so that a
+            // reader that sees the new version finds the song it is of.
+            let song_info = file_path.map(|path| crate::visualizer::LabSongInfo {
+                song: path.display().to_string(),
+                tone: resolved.tone.clone(),
+                prior: crate::visualizer::LabPriorState::of(resolved.prior.as_ref()),
+            });
             node.visualizer().set_playback_with_prior(
                 file_path,
                 value.position,
@@ -2305,7 +2325,8 @@ async fn handle_status_event(
                     .and_then(|library| library.fsio.clone()),
                 resolved.prior,
                 resolved.prior_key,
-            )
+            );
+            node.node_visualizer().set_song_info(song_info);
         }
     }
     let ui_library_id = current_ui_library_id(node).await;

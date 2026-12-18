@@ -197,7 +197,7 @@ fn signal_kind(name: &str, event: bool) -> (ColumnKind, (f32, f32), &'static str
         "clock" | "flow" | "bar" | "bar_clock" | "beat" => (ColumnKind::Phase, (0.0, 1.0), ""),
         "locked" => (ColumnKind::Bool, (0.0, 1.0), ""),
         "band_low" | "band_mid" | "band_high" => (ColumnKind::Number, (0.0, 2.0), ""),
-        "tempo" | "beat_tempo" => (ColumnKind::Number, (60.0, 240.0), "bpm"),
+        "tempo" | "beat_tempo" => (ColumnKind::Number, (50.0, 240.0), "bpm"),
         "meter" => (ColumnKind::Number, (2.0, 7.0), ""),
         "cue_in" => (ColumnKind::Number, (0.0, 16.0), "s"),
         "section" | "section_label" => (ColumnKind::Number, (0.0, 16.0), ""),
@@ -823,7 +823,8 @@ mod tests {
             let c = signals.iter().find(|c| c.id == name).unwrap();
             (c.lo, c.hi, c.unit.as_str())
         };
-        assert_eq!(range("tempo"), (60.0, 240.0, "bpm"));
+        assert_eq!(range("tempo"), (50.0, 240.0, "bpm"));
+        assert_eq!(range("beat_tempo"), (50.0, 240.0, "bpm"));
         assert_eq!(range("cue_in"), (0.0, 16.0, "s"));
         assert_eq!(range("band_mid"), (0.0, 2.0, ""));
         let inputs = &columns.columns[LabColumns::inputs_at()..];

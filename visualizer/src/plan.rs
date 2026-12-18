@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use crate::chart::Chart;
+use crate::chart::{Chart, SongProfile};
 use crate::inspect::LabEventKind;
 pub(crate) use crate::lab::PlanLab;
 use crate::lab::{PlanSeries, SeriesRecorder};
@@ -100,6 +100,9 @@ pub struct SongPlan {
     pub notes: Vec<f64>,
     /// The columns of the lab's catalogue over the song, when the planner was given one.
     pub series: Option<PlanSeries>,
+    /// What the chart says of the song and of each of its sections, for the lab (one entry of
+    /// `profile.sections` per entry of `sections`). Not part of what the scenes decide.
+    pub profile: SongProfile,
 }
 
 /// Play `chart` through the built-in scene called `scene` with this `seed` and effect `chances`,
@@ -174,6 +177,7 @@ fn play(
         .map_or_else(Vec::new, |song| song.iter().map(|s| s.level).collect());
     let mut plan = SongPlan {
         length,
+        profile: chart.profile(),
         sections: chart
             .sections()
             .into_iter()
@@ -279,6 +283,14 @@ mod tests {
 
     fn planned(chart: &Chart, decider: Decider, seed: u32) -> SongPlan {
         plan_song(chart, decider, seed, None, || true).expect("a plan")
+    }
+
+    #[test]
+    fn the_plan_carries_the_charts_profile() {
+        let chart = fixtures::chart(&SECTIONS);
+        let plan = planned(&chart, fixtures::decider(), 1);
+        assert_eq!(plan.profile, chart.profile());
+        assert_eq!(plan.profile.sections.len(), plan.sections.len());
     }
 
     #[test]

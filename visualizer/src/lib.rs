@@ -60,7 +60,8 @@ pub const RUNTIME_TOML: &str = bind::RUNTIME_TOML;
 use auto::{AutoAction, AutoInput, AutoScene, AutoSection, AutoState, AutoWorld, PrebuildToken};
 pub use builtin::{Credit, credits as builtin_credits};
 pub use chart::{
-    Chart, ChartEvent, ChartEventKind, ChartItem, ChartSource, ChartState, Whole, WholeAudio,
+    Chart, ChartEvent, ChartEventKind, ChartItem, ChartSource, ChartState, MeterLabel,
+    SectionFacts, SongProfile, TempoState, Whole, WholeAudio,
 };
 use chart::{ChartFollower, Playback};
 pub use chart_analyzer::MediaSource;
@@ -90,6 +91,18 @@ use transition::{Durations, Transition};
 pub const DEFAULT_FPS: u32 = 60;
 /// Maximum number of random album covers requested alongside the playing cover.
 pub const RANDOM_COVERS: usize = 63;
+
+/// What a lab shows of a semantic prior's `acoustic_solo`: its value, its confidence, and whether
+/// the analysis reads it (the analyzer's own check of range and confidence). None when the prior
+/// has no such field.
+pub fn prior_acoustic_solo(prior: &SemanticPrior) -> Option<(f32, f32, bool)> {
+    let given = prior.acoustic_solo?;
+    let used = prior
+        .sanitize(&chart_analyzer::Params::default())
+        .acoustic_solo
+        .is_some();
+    Some((given.value as f32, given.confidence as f32, used))
+}
 
 /// Analyse a track once and encode the chart for a renderer feed.
 pub fn analyze_chart_file(fsio: &FsIo, path: &Path) -> anyhow::Result<Vec<u8>> {
@@ -666,6 +679,12 @@ impl Visualizer {
     /// fetch the plan again only when this changes.
     pub fn plan_version(&self) -> u64 {
         lock(&self.shared.plan).version
+    }
+
+    /// The name of the song the player plays (its file's path, or a streamed track's id), for a
+    /// reader that keys what it keeps of the song by it; none for a song that is neither.
+    pub fn playing_song_name(&self) -> Option<String> {
+        lock(&self.shared.playback).source.song_name()
     }
 
     /// The columns of the scene on screen that a lab draws as series (see [`crate::lab`]), while

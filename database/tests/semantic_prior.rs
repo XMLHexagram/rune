@@ -13,10 +13,10 @@ use database::actions::semantic_prior::{
 use database::actions::semantic_tone::{
     CALIBRATED_MODEL_SHA256, ExtractionMode, Semantic285Stream, SemanticToneFilePrediction,
     assemble_285_from_extract, default_vocab_fingerprint, list_files_pending_semantic_tone,
-    load_current_semantic_tone_records, logits_to_thresholded_probs, prediction_from_student,
-    semantic_prior_from_json, semantic_prior_from_prediction, semantic_prior_from_probs,
-    semantic_prior_from_record, to_rune_61, upsert_semantic_tone_prediction_with,
-    vocab_fingerprint,
+    load_current_semantic_tone_records, load_song_tone, logits_to_thresholded_probs,
+    prediction_from_student, semantic_prior_from_json, semantic_prior_from_prediction,
+    semantic_prior_from_probs, semantic_prior_from_record, to_rune_61,
+    upsert_semantic_tone_prediction_with, vocab_fingerprint,
 };
 use database::entities::{media_analysis, media_analysis_semantic_tone, media_files};
 use database::test_fixtures::{causal_library::local_file, fixtures};
@@ -949,5 +949,24 @@ async fn an_out_of_range_tag_probability_is_rejected_not_clamped() -> Result<()>
     let pred = student(vec![1.0e30, -1.0e30, f32::MAX, f32::MIN]);
     let probs = logits_to_thresholded_probs(&pred, &vocab());
     assert!(probs.values().all(|p| (0.0..=1.0).contains(p)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn load_song_tone_reads_one_current_row() -> Result<()> {
+    let db = setup().await?;
+    let f = file(&db, 1).await?;
+    assert_eq!(load_song_tone(&db, 1).await?, None);
+    let mut pred = prediction(120.0, &[("instrument:piano", 0.9), ("vocal", 0.5)]);
+    pred.channels = [("relax".to_owned(), 0.8)].into();
+    assert!(upsert(&db, &f, ExtractionMode::Full285d, &pred).await?);
+    let tone = load_song_tone(&db, 1).await?.expect("a current full row");
+    assert_eq!(tone.tones, [("acousticness".to_owned(), 0.5)]);
+    assert_eq!(tone.channels.len(), 1);
+    assert_eq!(tone.tags, [("instrument:piano".to_owned(), 0.9)]);
+    // A 61-D preview row is not a Semantic Tone V2 row.
+    let g = file(&db, 2).await?;
+    assert!(upsert(&db, &g, ExtractionMode::Fallback61d, &pred).await?);
+    assert_eq!(load_song_tone(&db, 2).await?, None);
     Ok(())
 }

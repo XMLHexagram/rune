@@ -2288,9 +2288,193 @@ pub async fn list_semantic_tag_frequencies(
     .context("Semantic Tone tag frequency worker panicked")
 }
 
+/// What the lab shows of a song's Semantic Tone row: the 6 tone axes, the 13 channels with the
+/// name and threshold the mix stations use, and the stored tags. Only a current `full_285d` row
+/// of the default vocabulary is read (the tags of another vocabulary do not mean these names).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongTone {
+    /// In the order of the tone axes, those the row has.
+    pub tones: Vec<(String, f64)>,
+    /// In the order of the channels, those the row has.
+    pub channels: Vec<SongToneChannel>,
+    /// As stored (`mood:…`, `genre:…`, `instrument:…`), the likeliest first, ties by name. The
+    /// `vocal` alias is left out: it is `instrument:vocals` again.
+    pub tags: Vec<(String, f64)>,
+    /// Whether the row is of the model the prior calibration was fitted on.
+    pub calibrated_model: bool,
+}
+
+/// One channel of a [`SongTone`]: its score, and the name and threshold the mix stations use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongToneChannel {
+    pub slug: String,
+    pub name: String,
+    /// A mood channel (the others are times of day).
+    pub mood: bool,
+    pub score: f64,
+    pub threshold: f64,
+}
+
+/// The [`SongTone`] of a row's JSON and its mode, vocabulary and model, or none: another mode or
+/// vocabulary, or nothing in it that parses (a value that is not finite is left out).
+pub fn song_tone_of(
+    tones_json: &str,
+    channels_json: &str,
+    tags_json: &str,
+    extraction_mode: &str,
+    vocab_version: &str,
+    model_sha256: &str,
+) -> Option<SongTone> {
+    if ExtractionMode::parse(extraction_mode) != ExtractionMode::Full285d
+        || vocab_version != default_vocab_fingerprint()
+    {
+        return None;
+    }
+    let parse = |json: &str| -> HashMap<String, f64> {
+        serde_json::from_str::<HashMap<String, f64>>(json)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, v)| v.is_finite())
+            .collect()
+    };
+    let (tones, channels, tags) = (parse(tones_json), parse(channels_json), parse(tags_json));
+    let tones: Vec<(String, f64)> = TONE_NAMES
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), *tones.get(*name)?)))
+        .collect();
+    let channels: Vec<SongToneChannel> = SEMANTIC_TONE_CHANNELS
+        .iter()
+        .filter_map(|spec| {
+            Some(SongToneChannel {
+                slug: spec.slug.to_owned(),
+                name: spec.display_name.to_owned(),
+                mood: matches!(spec.category, semantic_tone::ChannelCategory::Mood),
+                score: *channels.get(spec.slug)?,
+                threshold: spec.threshold,
+            })
+        })
+        .collect();
+    let mut tags: Vec<(String, f64)> = tags.into_iter().filter(|(k, _)| k != "vocal").collect();
+    tags.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if tones.is_empty() && channels.is_empty() && tags.is_empty() {
+        return None;
+    }
+    Some(SongTone {
+        tones,
+        channels,
+        tags,
+        calibrated_model: model_sha256 == CALIBRATED_MODEL_SHA256,
+    })
+}
+
+/// The [`SongTone`] of `file_id`, or none: no current full row, another vocabulary, or JSON that
+/// does not parse. One row, without the embedding.
+pub async fn load_song_tone(db: &impl ConnectionTrait, file_id: i32) -> Result<Option<SongTone>> {
+    use media_analysis_semantic_tone::Column;
+    let row = media_analysis_semantic_tone::Entity::find()
+        .join(
+            JoinType::InnerJoin,
+            media_analysis_semantic_tone::Relation::MediaFiles.def(),
+        )
+        .filter(current_full_semantic_tone_condition())
+        .filter(Column::FileId.eq(file_id))
+        .select_only()
+        .columns([
+            Column::TonesJson,
+            Column::ChannelsJson,
+            Column::TagsJson,
+            Column::ExtractionMode,
+            Column::VocabVersion,
+            Column::ModelSha256,
+        ])
+        .into_tuple::<(String, String, String, String, String, String)>()
+        .one(db)
+        .await?;
+    Ok(row.and_then(|(tones, channels, tags, mode, vocab, model)| {
+        song_tone_of(&tones, &channels, &tags, &mode, &vocab, &model)
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn full_row(tags: &str) -> Option<SongTone> {
+        song_tone_of(
+            r#"{"valence":0.6,"arousal":0.4,"energy":0.5,"danceability":0.3,"acousticness":0.9,"instrumentalness":0.1}"#,
+            r#"{"relax":0.7,"night":0.2,"energetic":0.1}"#,
+            tags,
+            ExtractionMode::FULL_285D,
+            default_vocab_fingerprint(),
+            CALIBRATED_MODEL_SHA256,
+        )
+    }
+
+    #[test]
+    fn song_tone_of_a_full_row_lists_axes_channels_and_tags() {
+        let tone =
+            full_row(r#"{"genre:jazz":0.4,"instrument:piano":0.9,"mood:calm":0.4}"#).unwrap();
+        let axes: Vec<&str> = tone.tones.iter().map(|t| t.0.as_str()).collect();
+        assert_eq!(axes, TONE_NAMES);
+        // Only the channels the row has, in the order of the channel table.
+        let slugs: Vec<&str> = tone.channels.iter().map(|c| c.slug.as_str()).collect();
+        let want: Vec<&str> = SEMANTIC_TONE_CHANNELS
+            .iter()
+            .map(|c| c.slug)
+            .filter(|s| ["relax", "night", "energetic"].contains(s))
+            .collect();
+        assert_eq!(slugs, want);
+        let relax = tone.channels.iter().find(|c| c.slug == "relax").unwrap();
+        assert!(relax.mood && relax.score == 0.7 && relax.threshold > 0.0);
+        assert!(
+            !tone
+                .channels
+                .iter()
+                .find(|c| c.slug == "night")
+                .unwrap()
+                .mood
+        );
+        // The likeliest first, equals by name.
+        let tags: Vec<&str> = tone.tags.iter().map(|t| t.0.as_str()).collect();
+        assert_eq!(tags, ["instrument:piano", "genre:jazz", "mood:calm"]);
+        assert!(tone.calibrated_model);
+    }
+
+    #[test]
+    fn no_song_tone_for_another_mode_or_vocabulary() {
+        let json = r#"{"valence":0.6}"#;
+        let of = |mode: &str, vocab: &str| song_tone_of(json, "{}", "{}", mode, vocab, "m");
+        assert!(of(ExtractionMode::FULL_285D, default_vocab_fingerprint()).is_some());
+        assert!(of(ExtractionMode::FALLBACK_61D, default_vocab_fingerprint()).is_none());
+        assert!(of(ExtractionMode::UNKNOWN, default_vocab_fingerprint()).is_none());
+        assert!(of(ExtractionMode::FULL_285D, "another").is_none());
+        let other_model = of(ExtractionMode::FULL_285D, default_vocab_fingerprint()).unwrap();
+        assert!(!other_model.calibrated_model);
+    }
+
+    #[test]
+    fn no_song_tone_for_json_that_does_not_parse() {
+        let none = song_tone_of(
+            "nope",
+            "[1]",
+            "",
+            ExtractionMode::FULL_285D,
+            default_vocab_fingerprint(),
+            CALIBRATED_MODEL_SHA256,
+        );
+        assert_eq!(none, None);
+        let tone = full_row(r#"{"mood:calm":1e999}"#).unwrap();
+        assert!(
+            tone.tags.is_empty(),
+            "a value that is not finite is left out"
+        );
+    }
+
+    #[test]
+    fn the_vocal_alias_is_left_out() {
+        let tone = full_row(r#"{"vocal":0.8,"instrument:vocals":0.8}"#).unwrap();
+        assert_eq!(tone.tags, [("instrument:vocals".to_owned(), 0.8)]);
+    }
 
     #[test]
     fn prediction_from_student_looks_up_vocals_by_name_not_index_zero() {
