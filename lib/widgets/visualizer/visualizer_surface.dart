@@ -19,6 +19,7 @@ import 'engine/pixel_surface_renderer.dart';
 import 'engine/scene_spec.dart';
 import 'engine/scenes/scene_registry.dart';
 import 'engine/tier_frame_pace.dart';
+import 'visualizer_auto_state.dart';
 import 'visualizer_controller.dart';
 import 'visualizer_loading_indicator.dart';
 import 'visualizer_render_size.dart';
@@ -675,6 +676,7 @@ class _VisualizerSurfaceState extends State<VisualizerSurface>
       final path = visualizerScenePath(status);
       _controller.scenePath.value = path.isEmpty ? null : path;
       _controller.sceneName.value = path.isEmpty ? null : status.presetName;
+      _controller.auto.value = LabAutoState.of(status);
       if (path.isNotEmpty) {
         _scenes.setLastScene(path);
         if (_sceneRendered) _scenes.markSceneRendered(path);

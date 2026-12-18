@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import '../../bindings/bindings.dart';
+import 'visualizer_auto_state.dart';
 
 /// The commands and the state of a [VisualizerSurface] for the widgets around
 /// it, such as a context menu and keyboard shortcuts. The commands do nothing
@@ -26,6 +27,9 @@ class VisualizerController {
   /// The name of the scene on screen, from the status; null while
   /// [scenePath] is.
   final ValueNotifier<String?> sceneName = ValueNotifier(null);
+
+  /// What the status says of Auto Mode; none until a status was read.
+  final ValueNotifier<LabAutoState?> auto = ValueNotifier(null);
 
   /// The latest rendered visualizer frame, or null while there is none.
   /// Widgets displaying the same output elsewhere (such as [LabScenePreview])
@@ -104,6 +108,7 @@ class VisualizerController {
     problem.dispose();
     scenePath.dispose();
     sceneName.dispose();
+    auto.dispose();
     previewImage.dispose();
     nativeTextureId.dispose();
     frameTick.dispose();

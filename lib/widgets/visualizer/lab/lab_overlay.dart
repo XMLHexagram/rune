@@ -19,6 +19,7 @@ import '../visualizer_controller.dart';
 import '../visualizer_dark_theme.dart';
 import '../visualizer_surface.dart';
 
+import 'lab_auto_line.dart';
 import 'lab_cards.dart';
 import 'lab_data.dart';
 import 'lab_equal_height_row.dart';
@@ -338,6 +339,7 @@ class _LabBodyState extends State<LabBody> with WidgetsBindingObserver {
       lab: _lab,
       page: _cardPage,
       picker: _ScenePicker(controller: widget.controller),
+      analysisExtras: [LabAutoLine(controller: widget.controller)],
     ),
   );
 
