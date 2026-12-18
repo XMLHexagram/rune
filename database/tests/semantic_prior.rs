@@ -36,6 +36,22 @@ use uuid::Uuid;
 /// The model the prior calibration was fitted on: only its rows are read as priors.
 const MODEL: &str = CALIBRATED_MODEL_SHA256;
 
+/// The calibration is of the model this build embeds: a new model must be refit before the constant
+/// moves, or its rows would be read as priors with a stale fit.
+#[test]
+fn the_calibrated_model_is_the_embedded_one() {
+    // The sidecar is plain text, so this holds without the Git LFS weights too.
+    let meta: serde_json::Value = serde_json::from_str(include_str!(
+        "../../semantic-tone/weights/semantic_tone_285d_fp16.meta.json"
+    ))
+    .expect("the model sidecar is JSON");
+    assert_eq!(meta["sha256"].as_str(), Some(CALIBRATED_MODEL_SHA256));
+    // With the weights present, the loaded model says the same.
+    if let Ok(model) = default_model() {
+        assert_eq!(model.sha256, CALIBRATED_MODEL_SHA256);
+    }
+}
+
 async fn setup() -> Result<DatabaseConnection> {
     // One connection that never expires: every pooled connection of `sqlite::memory:` is its own
     // empty database, and the quantisation test runs for longer than the pool's idle timeout.
@@ -385,14 +401,13 @@ fn the_acoustic_solo_head_is_a_calibrated_monotone_function_of_its_signals() {
     let none = head(&[], 0.5);
     assert!((none.value - p).abs() < 1e-9, "{} vs {p}", none.value);
     assert_eq!(none.confidence, p.max(1.0 - p));
-    // A piano and the classical genre each raise it; a drum tag lowers it. On the V2 model the
-    // `acousticness` weight is slightly negative (the fit gives it no stable sign), so it lowers it.
+    // A piano and the classical genre each raise it; a drum tag lowers it. The `acousticness`
+    // weight has no stable sign on the V2 fit, so no sign is pinned for it here.
     let piano = head(&[("instrument:piano", 0.9)], 0.5);
     let classical = head(&[("genre:classical", 0.9)], 0.5);
-    let acoustic = head(&[], 0.9);
     let drums = head(&[("instrument:drums", 0.9)], 0.5);
     assert!(piano.value > none.value && classical.value > none.value);
-    assert!(acoustic.value < none.value && drums.value < none.value);
+    assert!(drums.value < none.value);
     // A solo piano of a classical record is a confident "no kit"; a drum track is a confident "kit".
     let solo = head(&[("instrument:piano", 0.9), ("genre:classical", 0.9)], 0.9);
     assert!(solo.value > 0.99 && solo.confidence > 0.99);

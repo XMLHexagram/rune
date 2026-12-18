@@ -2265,7 +2265,7 @@ async fn handle_status_event(
         item_changed,
     );
     let controller_set_changed = snapshot.controller_set_changed;
-    item_state.feed_controller_count = attached_controllers;
+    item_state.feed_controller_count = snapshot.attached;
     // A track a platform host plays has no file here, and its audio never reaches the player.
     let file_path = value.path.as_deref().filter(|path| !is_hosted_path(path));
     // A track the player streams has no file either: the player's download of it is analysed.

@@ -389,10 +389,13 @@ mod tests {
 
     #[test]
     fn a_phrase_split_long_bar_keeps_one_action_per_beat() {
-        for (length, cut) in [(16, 7), (32, 5)] {
+        // The 19-slot bar is an odd 5+7+7 one: it is phrase-split like an even one.
+        for (length, cuts) in [(16, &[7][..]), (32, &[5]), (19, &[5, 12])] {
             let mut accent = vec![0.0; length];
             accent[0] = 1.0;
-            accent[cut] = 0.7;
+            for &cut in cuts {
+                accent[cut] = 0.7;
+            }
             let points = pattern(&accent, 0);
             let desc = describe(&points, length, length, false);
             assert!(desc.phrased, "{length} slots are phrase-split");
@@ -402,8 +405,23 @@ mod tests {
             assert_eq!(first_bar.len(), length / 2, "one action per beat");
             for (pos, a) in first_bar.iter().enumerate() {
                 assert_eq!(a.t, pos as f64 * 0.5);
-                assert_eq!(a.end, a.t + 0.5);
-                assert_eq!(a.bpm, 120.0);
+                // The odd bar's last beat holds its tail slot.
+                let tail = length % 2 == 1 && pos + 1 == first_bar.len();
+                assert_eq!(
+                    a.end,
+                    if tail {
+                        length as f64 * 0.25
+                    } else {
+                        a.t + 0.5
+                    }
+                );
+                // The bar's tempo is its actions over its slots: an odd tail slot (the 19-slot
+                // bar's last) belongs to the last beat's span and lowers it a little.
+                let bpm = 60.0 * first_bar.len() as f64 / (length as f64 * 0.25);
+                assert_eq!(a.bpm, bpm);
+                if length % 2 == 0 {
+                    assert_eq!(a.bpm, 120.0);
+                }
             }
         }
     }

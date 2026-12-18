@@ -413,6 +413,6 @@ pub(super) fn describe(
         phase: first,
         groups,
         shifting: Vec::new(),
-        phrased: !compound && length.is_multiple_of(2) && length > BEAT_GROUP_MAX,
+        phrased: !compound && length > BEAT_GROUP_MAX,
     }
 }

@@ -16,7 +16,7 @@ use std::sync::{LazyLock, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chart::{Chart, ChartEvent, ChartEventKind};
-use crate::scene::builtin_states::endless_subway::sim::beat_is_no_kick;
+use crate::scene::builtin_states::endless_subway::sim::{NEAR_LOW, beat_is_no_kick};
 use crate::scene::builtin_states::{BUILD_LEAN, build_at};
 use crate::scene::rv::{DeviceTier, UpdateContext};
 
@@ -1003,13 +1003,20 @@ impl MeadowTimeline {
             let from = self.last_chart_t.max(now - 0.25);
             let to = now + 4.0;
             if to > from + 0.04 {
+                // The low onsets either side of the slice decide a beat's kick as well, so a beat and its
+                // onset that fall in neighbouring slices are one kick, not two.
+                ch.events_in(
+                    f64::from(from) - f64::from(NEAR_LOW),
+                    f64::from(to) + f64::from(NEAR_LOW),
+                    &mut self.scratch,
+                );
+                let low_times: Vec<f32> = self
+                    .scratch
+                    .iter()
+                    .filter(|ev| ev.kind == ChartEventKind::Low)
+                    .map(|ev| ev.time)
+                    .collect();
                 ch.events_in(f64::from(from), f64::from(to), &mut self.scratch);
-                let mut low_times = Vec::new();
-                for ev in &self.scratch {
-                    if ev.kind == ChartEventKind::Low && ev.time > self.last_chart_t {
-                        low_times.push(ev.time);
-                    }
-                }
                 let eff_bpm = if (45.0..=220.0).contains(&bpm) {
                     bpm
                 } else {
@@ -2532,5 +2539,44 @@ mod tests {
                 "frame {i}: dip {dip}"
             );
         }
+    }
+    /// A chart with drums whose only beats are `beats`, and low onsets `lows`.
+    fn pairs_chart(beats: &[f64], lows: &[f64]) -> Chart {
+        let mut raw = chart_analyzer::Chart::empty(30.0);
+        raw.tempo.bpm = 120.0;
+        raw.tempo.confidence = 1.0;
+        raw.drum_weight = 1.0;
+        raw.beats = beats
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| chart_analyzer::chart::Beat {
+                t,
+                bar: (i / 4) as i64,
+                pos: (i % 4) as i64,
+                strength: 0.8,
+                confidence: 1.0,
+            })
+            .collect();
+        raw.streams.low.events = lows.iter().map(|&t| [t, 0.9]).collect();
+        Chart::from_analysis(raw)
+    }
+
+    #[test]
+    fn a_beat_and_its_low_onset_in_neighbouring_steady_slices_are_one_kick() {
+        let chart = pairs_chart(&[5.025, 8.025], &[4.955, 8.095]);
+        let mut timeline = MeadowTimeline::new();
+        let mut kicks = vec![];
+        let mut now = 0.0f32;
+        while now <= 10.0 {
+            for (t, kind, _) in timeline.pump(now, Some(&chart), 120.0, 0.5, 0.2, 0.2, 0.2, false) {
+                if kind == EV_KICK {
+                    kicks.push(t);
+                }
+            }
+            now += 0.05;
+        }
+        let near = |a: f32, b: f32| kicks.iter().filter(|&&t| t > a && t < b).count();
+        assert_eq!(near(4.9, 5.1), 1, "{kicks:?}");
+        assert_eq!(near(7.9, 8.2), 1, "{kicks:?}");
     }
 }
