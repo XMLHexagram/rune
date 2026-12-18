@@ -380,18 +380,19 @@ fn the_acoustic_solo_head_is_a_calibrated_monotone_function_of_its_signals() {
     // No tag at all (each read as the 0.02 floor) and even acousticness: the intercept and the
     // floor logits, worked out here from the constants of the calibration.
     let floor = (0.02f64 / 0.98).ln();
-    let z = -2.488_097 + (0.394_821 + 1.353_007 - 1.187_730) * floor + 3.301_296 * 0.5;
+    let z = -2.720_776 + (0.043_916 + 1.000_315 - 1.616_196) * floor - 0.532_418 * 0.5;
     let p = 1.0 / (1.0 + (-z).exp());
     let none = head(&[], 0.5);
     assert!((none.value - p).abs() < 1e-9, "{} vs {p}", none.value);
     assert_eq!(none.confidence, p.max(1.0 - p));
-    // A piano, the classical genre and a high acousticness each raise it; a drum tag lowers it.
+    // A piano and the classical genre each raise it; a drum tag lowers it. On the V2 model the
+    // `acousticness` weight is slightly negative (the fit gives it no stable sign), so it lowers it.
     let piano = head(&[("instrument:piano", 0.9)], 0.5);
     let classical = head(&[("genre:classical", 0.9)], 0.5);
     let acoustic = head(&[], 0.9);
     let drums = head(&[("instrument:drums", 0.9)], 0.5);
     assert!(piano.value > none.value && classical.value > none.value);
-    assert!(acoustic.value > none.value && drums.value < none.value);
+    assert!(acoustic.value < none.value && drums.value < none.value);
     // A solo piano of a classical record is a confident "no kit"; a drum track is a confident "kit".
     let solo = head(&[("instrument:piano", 0.9), ("genre:classical", 0.9)], 0.9);
     assert!(solo.value > 0.99 && solo.confidence > 0.99);

@@ -3,7 +3,7 @@
 This report is the data and protocol behind the class D rows of `chart-analyzer/PARAMS.md`
 (`prior_min_conf`, `drum_clear_upper`, `prior_drum_atten_max`, `drum_w_min_ambig`) and behind the
 constants of `database/src/actions/semantic_tone.rs` (`semantic_prior_from_probs`,
-`PRIOR_CALIBRATION_VERSION = "p3b-solo-1"`).
+`PRIOR_CALIBRATION_VERSION = "p3b-solo-2"` (section 10)).
 
 ## 1. What was done, and the rule that kept it honest
 
@@ -465,3 +465,55 @@ no-drum cell).
   model with the same vocabulary gets no prior.
 - Only the `acoustic_solo` head is on. `prior_w_instrumental`, the tempo and beatless parameters stay class E
   and inert.
+
+## 10. Refit on Semantic Tone V2 (`p3b-solo-2`)
+
+The model is now `semantic_tone_285d_fp16.bin` with SHA-256 `fc1346ae…10b2` (`CALIBRATED_MODEL_SHA256`). The
+protocol of sections 3 to 5 was run again without change, on the **864-dev split only** (the 888-test split was
+not read or run): the same pipeline (`dump_semantic_tone --mode extract`), the same grouped five folds
+(`split.json` groups, GTZAN pseudo-groups of ten files), the same four signals, class balanced, L2 `C = 1`, and the
+same fusion parameters (attenuation 0.7, floor 0.3, minimum confidence 0.8, `drum_clear_upper` 0.1176).
+The baseline for the gate is a fresh `prior = None` run of the same build (chart bytes of the dev cells
+are those of the C1 code, not of the Phase 0 base).
+
+### 10.1 Out-of-fold result
+
+| fold | tracks | labelled | no-drum | AUC | ECE |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 171 | 104 | 20 | 0.998 | 0.060 |
+| 1 | 208 | 158 | 11 | 0.998 | 0.028 |
+| 2 | 164 | 133 | 22 | 0.988 | 0.026 |
+| 3 | 151 | 137 | 25 | 0.989 | 0.065 |
+| 4 | 170 | 101 | 20 | 0.993 | 0.085 |
+| all (OOF) | 864 | 633 | 98 | 0.993 | 0.046 |
+
+Offline song-level loss at the shipped parameters: `L` = 0.282 (yes-loss 0.012, no-drum weight 0.270); with no
+prior `L` = 0.551. (V1: 0.258, 0.009, 0.249.) By dataset: Ballroom AUC 0.977, GTZAN 1.000, corpus 1.000; ASAP and SMD
+are one class. Reliability: OOF P(no kit) of 0.9 or more is right for 93 % of 88 tracks (V1: 98 % of 86).
+
+| coefficient | V1 (`p3b-solo-1`) | V2 (`p3b-solo-2`, shipped) |
+|---|---:|---:|
+| intercept | -2.488097 | -2.720776 |
+| strongest solo tag (logit) | 0.394821 | 0.043916 |
+| `genre:classical` (logit) | 1.353007 | 1.000315 |
+| `acousticness` | 3.301296 | -0.532418 |
+| strongest drum tag (logit) | -1.187730 | -1.616196 |
+
+The V2 model separates the classes mainly by the classical and drum tags; the solo-tag and `acousticness` weights
+are near zero and move in sign between folds (`acousticness` -0.91 to +0.53), so they carry no stable evidence.
+
+### 10.2 Dev gate (`eval compare` against the fresh `prior = None` run, 864 dev)
+
+- OOF priors and shipped priors (made by `semantic_prior_from_probs` through `dump_semantic_tone --mode priors`): both
+  `RESULT: PASS`; no drum-tagged track under half of its events; no tempo class changed; beat agreement 1.000 on
+  every drum cell; no drum cell has a significant change in phantom, onset or beat measures.
+- No-drum gain, shipped (OOF in brackets), phantom events per second, intervals exclude 0: ASAP low -2.05 (-2.02),
+  mid -1.59 (-1.56), high -0.68 (-0.68); SMD low -1.37 (-1.36), mid -0.91 (-0.90), high -0.39 (-0.39), harmonic onset F
+  +0.040 (+0.039); GTZAN classical low -0.97 (-0.98), mid -0.59 (-0.60), high -0.41 (-0.41). (V1, section 8: ASAP -2.10,
+  SMD -1.39, GTZAN classical -1.08.)
+- Mean drum weight, shipped: ASAP 0.579 to 0.178, SMD 0.520 to 0.161, GTZAN classical 0.625 to 0.395; Ballroom Tango
+  1.000 to 0.907, Waltz 0.611 to 0.407.
+- The Unknown-cell list of tracks under half of their events (Waltz, Viennese Waltz, corpus/real) is reported only,
+  as in V1; it has no drum label.
+
+Overlap of the V2 training corpus with these corpora is still `unknown`.

@@ -180,9 +180,9 @@ pub fn default_vocab_fingerprint() -> &'static str {
 /// `semantic_tone_285d_fp16.bin`, the same as the embedded default in `semantic-tone`. A row made by
 /// another model with the same vocabulary does not carry the meaning the coefficients assume.
 pub const CALIBRATED_MODEL_SHA256: &str =
-    "5bd74a8b3148c5cb6f4cfb1a7e203f8fb65d7e07a705dc3fff80fa073061cdd0";
+    "fc1346aee9cd736ca2c15635873b49617c2cec250cf28e21a1cfdf6c04db10b2";
 /// The version of the calibration of `semantic_prior_from_probs` (in the prior key).
-pub const PRIOR_CALIBRATION_VERSION: &str = "p3b-solo-1";
+pub const PRIOR_CALIBRATION_VERSION: &str = "p3b-solo-2";
 
 /// Verified, Migration 38 content-identity-checked Semantic Tone record loaded from SQLite.
 #[derive(Debug, Clone)]
@@ -922,11 +922,11 @@ const PRIOR_TAG_FLOOR: f64 = 0.02;
 /// tracks of the 864-dev split (class-balanced, L2 `C = 1`), five-fold grouped out of fold in the
 /// report: the logit of the strongest solo-instrument tag, of the classical genre tag and of the
 /// strongest drum tag (each at least `PRIOR_TAG_FLOOR`), and the `acousticness` tone.
-const SOLO_INTERCEPT: f64 = -2.488_097;
-const SOLO_W_SOLO_TAG: f64 = 0.394_821;
-const SOLO_W_CLASSICAL: f64 = 1.353_007;
-const SOLO_W_ACOUSTICNESS: f64 = 3.301_296;
-const SOLO_W_DRUM_TAG: f64 = -1.187_730;
+const SOLO_INTERCEPT: f64 = -2.720_776;
+const SOLO_W_SOLO_TAG: f64 = 0.043_916;
+const SOLO_W_CLASSICAL: f64 = 1.000_315;
+const SOLO_W_ACOUSTICNESS: f64 = -0.532_418;
+const SOLO_W_DRUM_TAG: f64 = -1.616_196;
 
 fn max_prob(probs: &HashMap<String, f64>, names: &[&str]) -> Option<f64> {
     names
