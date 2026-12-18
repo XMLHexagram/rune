@@ -217,6 +217,7 @@ RequestCapabilities snapshot({
     characterStatusRequest: capability,
     syncAppleMusicLibraryRequest: capability,
     setAppleMusicSyncMixesRequest: capability,
+    setVisualizerAutoRequest: capability,
   ).copyWith(
     playRequest: play,
     pauseRequest: pause,

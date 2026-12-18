@@ -1545,6 +1545,8 @@
   "@mixWithOthersSubtitle": {
     "description": "Settings description of an entry in the playback settings page"
   },
+  "visualizerAutoMode": "自動式",
+  "visualizerAutoModeSubtitle": "視音隨樂自擇場景而轉之。",
   "visualizerScenes": "場景",
   "@visualizerScenes": {
     "description": "Title of the setting that lists the visualizer scenes to check, uncheck and reorder."

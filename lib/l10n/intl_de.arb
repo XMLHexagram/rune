@@ -381,6 +381,8 @@
   "deduplicating": "Duplikate werden entfernt…",
   "linuxCustomWindowControls": "Benutzerdefinierte Fenstersteuerung für Linux",
   "linuxCustomWindowControlsSubtitle": "Fenstersteuerung von Rune anstelle der Systemtitelleiste verwenden.",
+  "visualizerAutoMode": "Automatikmodus",
+  "visualizerAutoModeSubtitle": "Die Visualisierung wählt und wechselt Szenen selbstständig passend zur Musik.",
   "visualizerScenes": "Szenen",
   "visualizerScenesSubtitle": "Wählen Sie die Szenen für das Cover-Wand-Menü aus. Zum Neuanordnen ziehen.",
   "visualizer": "Visualisierung",

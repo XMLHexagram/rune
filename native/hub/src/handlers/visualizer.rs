@@ -124,7 +124,7 @@ impl Signal for StartVisualizerRequest {
             // The callback (on_consumer_abandoned) is no longer used for restarting.
             tap.restore_consumer(input.consumer);
         }
-        let Some(consumer) = tap.take_consumer() else {
+        let Some((consumer, marks)) = tap.take_consumer_with_marks() else {
             return report(
                 "start",
                 Err(anyhow::anyhow!("The PCM tap is in use")),
@@ -134,12 +134,20 @@ impl Signal for StartVisualizerRequest {
         tap.set_enabled(true);
         let on_consumer_abandoned = {
             let tap = Arc::clone(&tap);
-            move || tap.take_consumer()
+            move || {
+                // The new ring has marks of its own.
+                tap.take_consumer_with_marks().map(|(consumer, marks)| {
+                    let starts: visualizer::TrackStarts =
+                        Box::new(move |count, starts| marks.consume(count, starts));
+                    (consumer, starts)
+                })
+            }
         };
         let input = PcmInput {
             consumer,
             channels: tap.channels(),
             sample_rate: tap.sample_rate(),
+            track_starts: Box::new(move |count, starts| marks.consume(count, starts)),
             on_consumer_abandoned: Box::new(on_consumer_abandoned),
         };
         visualizer.set_frame_listener(Some(Arc::new(|snapshot| {
@@ -402,6 +410,10 @@ impl Signal for VisualizerStatusRequest {
             preset_count: u32::try_from(status.preset_count).unwrap_or(u32::MAX),
             inputs: status.inputs.into(),
             last_error: status.last_error,
+            auto_enabled: status.auto.enabled,
+            auto_held: status.auto.held,
+            auto_next_scene: status.auto.next.as_ref().map(|(scene, _)| scene.clone()),
+            auto_next_at_secs: status.auto.next.map(|(_, at)| at),
         }))
     }
 }
@@ -460,6 +472,30 @@ impl Signal for SetVisualizerScenesRequest {
         if let Some(last) = &dart_signal.last {
             visualizer.resume_from(Location::parse(last));
         }
+        Ok(Some(()))
+    }
+}
+
+impl ParamsExtractor for SetVisualizerAutoRequest {
+    type Params = Arc<NodeContext>;
+
+    fn extract_params(&self, all_params: &GlobalParams) -> Self::Params {
+        all_params.node.clone()
+    }
+}
+
+impl Signal for SetVisualizerAutoRequest {
+    type Params = Arc<NodeContext>;
+    type Response = ();
+
+    async fn handle(
+        &self,
+        node: Self::Params,
+        _session: Option<Session>,
+        dart_signal: &Self,
+    ) -> Result<Option<Self::Response>> {
+        let visualizer = Arc::clone(node.node_visualizer().visualizer());
+        visualizer.set_auto(dart_signal.enabled);
         Ok(Some(()))
     }
 }

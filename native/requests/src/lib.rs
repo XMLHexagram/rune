@@ -747,6 +747,16 @@ pub fn define_request_types(_input: TokenStream) -> TokenStream {
             routing: RequestRouting::OpenLibrary,
         },
         RequestResponse {
+            request: "SetVisualizerAutoRequest".to_string(),
+            response: None,
+            scope: RequestScope::Node,
+            access: RequestAccess::NodeLocal,
+            body_libraries: BodyLibraries::NoLibrary,
+            introduced_minor: None,
+            receiver: RequestReceiver::Library,
+            routing: RequestRouting::OpenLibrary,
+        },
+        RequestResponse {
             request: "SetVisualizerLogRequest".to_string(),
             response: None,
             scope: RequestScope::Node,

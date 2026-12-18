@@ -68,6 +68,8 @@ void main() {
           presetPath: 'builtin:scene',
           presetCount: 1,
           inputs: VisualizerInputs.full,
+          autoEnabled: false,
+          autoHeld: false,
         );
 
     expect(

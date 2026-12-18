@@ -1606,6 +1606,14 @@
   "@linuxCustomWindowControlsSubtitle": {
     "description": "Subtitle explaining what the Linux custom window controls setting does. Do not translate 'Rune'."
   },
+  "visualizerAutoMode": "Auto mode",
+  "@visualizerAutoMode": {
+    "description": "Title of the setting that lets the visualizer choose and switch scenes by itself, following the music."
+  },
+  "visualizerAutoModeSubtitle": "Let the visualizer pick and switch scenes by itself, following the music.",
+  "@visualizerAutoModeSubtitle": {
+    "description": "Subtitle of the visualizer Auto mode setting."
+  },
   "visualizerScenes": "Scenes",
   "@visualizerScenes": {
     "description": "Title of the setting that lists visualizer scenes to select, clear, and reorder."

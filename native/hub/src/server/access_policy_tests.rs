@@ -2776,6 +2776,7 @@ mod access_policy_tests {
             "PreviousVisualizerPresetRequest" => RequestAccess::NodeLocal,
             "RandomVisualizerPresetRequest" => RequestAccess::NodeLocal,
             "SetVisualizerScenesRequest" => RequestAccess::NodeLocal,
+            "SetVisualizerAutoRequest" => RequestAccess::NodeLocal,
             "SetVisualizerLogRequest" => RequestAccess::NodeLocal,
             "SetVisualizerLabRequest" => RequestAccess::NodeLocal,
             "VisualizerLabCommandRequest" => RequestAccess::NodeLocal,

@@ -381,6 +381,8 @@
   "deduplicating": "중복 제거 중...",
   "linuxCustomWindowControls": "Linux 사용자 지정 창 제어",
   "linuxCustomWindowControlsSubtitle": "시스템 제목 표시줄 대신 Rune의 창 제어를 사용합니다.",
+  "visualizerAutoMode": "자동 모드",
+  "visualizerAutoModeSubtitle": "비주얼라이저가 음악에 맞춰 장면을 스스로 골라 전환합니다.",
   "visualizerScenes": "장면",
   "visualizerScenesSubtitle": "커버 월 메뉴에 표시할 장면을 선택하고 끌어다 놓아 순서를 변경하세요.",
   "visualizer": "비주얼라이저",

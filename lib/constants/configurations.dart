@@ -268,3 +268,7 @@ const kShowLegacyAcousticMixesKey = 'show_legacy_acoustic_mixes';
 /// Whether built-in semantic stations with fewer than 10 matching analyzed tracks
 /// are hidden in Mixes. Defaults to true.
 const kHideSparseStationsKey = 'hide_sparse_stations';
+
+/// Whether the visualizer's Auto mode is on: the visualizer chooses and
+/// switches scenes by itself, following the music. This defaults to false.
+const kVisualizerAutoModeKey = 'visualizer_auto_mode';

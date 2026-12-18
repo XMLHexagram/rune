@@ -9084,9 +9084,11 @@ dependencies = [
  "playback",
  "rand 0.10.3",
  "realfft",
+ "rodio",
  "rtrb",
  "serde",
  "serde_json",
+ "sha2 0.10.8",
  "toml",
 ]
 

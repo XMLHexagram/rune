@@ -217,6 +217,7 @@ pub struct RequestCapabilities {
     pub history_delete_event_request: RequestCapability,
     pub history_diagnostics_request: RequestCapability,
     pub set_recording_policy_request: RequestCapability,
+    pub set_visualizer_auto_request: RequestCapability,
 }
 
 impl RequestCapabilities {
@@ -227,8 +228,9 @@ impl RequestCapabilities {
     /// request, the two relayed control requests, the request that reads the online lyrics
     /// setting, the collection export request, the local database maintenance request, the two
     /// desktop assistant requests, the requests that sync an Apple Music library and choose
-    /// whether its sync takes Rune's mixes, and the twelve playback history and Cosmos requests.
-    const APPENDED_SINCE_2_0: usize = 31;
+    /// whether its sync takes Rune's mixes, the twelve playback history and Cosmos requests, and
+    /// the one that turns the visualizer's Auto Mode on or off.
+    const APPENDED_SINCE_2_0: usize = 32;
 
     /// Reads a snapshot a paired device sent. A device of an older build ends it before the
     /// fields appended since, so those are read as refused for a device too old to answer them.
@@ -358,6 +360,7 @@ mod tests {
             current.history_delete_event_request,
             current.history_diagnostics_request,
             current.set_recording_policy_request,
+            current.set_visualizer_auto_request,
         ])?;
         let old = &full[..full.len() - appended.len()];
 
@@ -395,6 +398,7 @@ mod tests {
                 history_delete_event_request: TOO_OLD,
                 history_diagnostics_request: TOO_OLD,
                 set_recording_policy_request: TOO_OLD,
+                set_visualizer_auto_request: TOO_OLD,
                 ..current.clone()
             }
         );
@@ -441,6 +445,7 @@ mod tests {
             current.history_delete_event_request,
             current.history_diagnostics_request,
             current.set_recording_policy_request,
+            current.set_visualizer_auto_request,
         ])?;
         let old = &full[..full.len() - appended.len()];
 
@@ -475,6 +480,7 @@ mod tests {
                 history_delete_event_request: TOO_OLD,
                 history_diagnostics_request: TOO_OLD,
                 set_recording_policy_request: TOO_OLD,
+                set_visualizer_auto_request: TOO_OLD,
                 ..current.clone()
             }
         );
@@ -612,6 +618,10 @@ mod tests {
             },
             RequestCapabilities {
                 set_recording_policy_request: refused,
+                ..current.clone()
+            },
+            RequestCapabilities {
+                set_visualizer_auto_request: refused,
                 ..current.clone()
             },
         ];
