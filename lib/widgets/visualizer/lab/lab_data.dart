@@ -15,12 +15,51 @@ class LabSection {
     required this.end,
     required this.label,
     required this.tier,
+    this.hasFacts = false,
+    this.bpm,
+    this.bpmStart,
+    this.bpmEnd,
+    this.meter,
+    this.loudnessLu,
+    this.energy,
+    this.drums,
+    this.lift = false,
+    this.tempoShift = false,
+    this.meterShift = false,
+    this.meterChanges = false,
   });
 
   final double start;
   final double end;
   final String label;
   final LabTier tier;
+
+  /// Whether the plan said anything of the section besides its label: the
+  /// fields below mean something only then.
+  final bool hasFacts;
+
+  /// Quarter notes a minute; null for a section with no beat.
+  final double? bpm;
+  final double? bpmStart;
+  final double? bpmEnd;
+
+  /// "7/8"; null (with [hasFacts]) for a free section.
+  final String? meter;
+
+  /// LU over the song's gate; null where the chart did not measure it.
+  final double? loudnessLu;
+  final double? energy;
+  final double? drums;
+
+  /// The section lifts over the one before it.
+  final bool lift;
+
+  /// The tempo or the meter leaves the song's.
+  final bool tempoShift;
+  final bool meterShift;
+
+  /// More than one meter in the section.
+  final bool meterChanges;
 }
 
 enum LabMarkKind { cut, look, moment, manual, jump }

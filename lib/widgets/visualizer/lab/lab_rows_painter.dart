@@ -8,6 +8,7 @@ import 'lab_data.dart';
 import 'lab_display.dart';
 import 'lab_draw_style.dart';
 import 'lab_rows.dart';
+import 'lab_section_caption.dart';
 import 'lab_timeline_math.dart';
 
 const _stripHeight = 10.0;
@@ -756,10 +757,36 @@ class LabRowsPainter extends CustomPainter {
         _aa,
       );
       final lx = math.max(xa, g.label) + 5;
-      if (xb - lx > 8) {
-        final p = text.get(s.label, color: colors.primary);
-        if (xb - lx > p.width + 4) {
-          p.paint(canvas, Offset(lx, r.y + r.height / 2 - p.height / 2));
+      final caption = labSectionCaption(
+        s,
+        xb - lx,
+        (c) => text.get(c, color: colors.primary).width,
+      );
+      if (caption != null) {
+        final p = text.get(caption, color: colors.primary);
+        p.paint(canvas, Offset(lx, r.y + r.height / 2 - p.height / 2));
+      }
+      // A mark of the plan's facts, for a block wide enough to carry it.
+      if (xb - xa >= 6) {
+        if (s.lift) {
+          _rect(
+            canvas,
+            xa + 2,
+            r.y + 2,
+            2,
+            r.height - 4,
+            colors.primary.withValues(alpha: 0.8),
+          );
+        }
+        if (s.tempoShift || s.meterShift) {
+          _rect(
+            canvas,
+            xa + 2,
+            r.y + r.height - 4,
+            math.max(1, xb - xa - 4),
+            2,
+            _burstColor.withValues(alpha: 0.85),
+          );
         }
       }
     }

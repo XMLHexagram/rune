@@ -47,4 +47,48 @@ void main() {
     expect(marks.last.strong, isTrue);
     expect(marks.last.effect, 'scene-effect');
   });
+
+  test('facts of a plan section reach the lab section', () {
+    const plan = VisualizerPlan(
+      length: 20,
+      sections: [
+        VisualizerPlanSection(
+          start: 0,
+          end: 10,
+          label: 'A',
+          tier: VisualizerSectionTier.quiet,
+        ),
+        VisualizerPlanSection(
+          start: 10,
+          end: 20,
+          label: 'B',
+          tier: VisualizerSectionTier.high,
+          facts: VisualizerSectionFacts(
+            bpm: 138,
+            bpmStart: 136,
+            bpmEnd: 141,
+            meter: '7/8',
+            meterChanges: false,
+            loudnessLu: 6.2,
+            energy: 0.71,
+            drums: 0.84,
+            lift: true,
+            tempoShift: true,
+            meterShift: true,
+          ),
+        ),
+      ],
+      cuts: [],
+      looks: [],
+      moments: [],
+    );
+    final sections = labSectionsOf(plan);
+    expect(sections[0].hasFacts, isFalse);
+    expect(sections[0].bpm, isNull);
+    final b = sections[1];
+    expect(b.hasFacts, isTrue);
+    expect((b.bpm, b.bpmStart, b.bpmEnd, b.meter), (138, 136, 141, '7/8'));
+    expect((b.loudnessLu, b.energy, b.drums), (6.2, 0.71, 0.84));
+    expect((b.lift, b.tempoShift, b.meterShift), (true, true, true));
+  });
 }

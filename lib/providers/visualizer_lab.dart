@@ -134,6 +134,11 @@ class VisualizerLabProvider extends ChangeNotifier {
   /// frame was drawn.
   final ValueNotifier<VisualizerLabNow?> now = ValueNotifier(null);
 
+  /// What the Song page shows of the song; none until the plan's answer
+  /// tells something. It changes only in [_publish] and [_publishEmpty], never
+  /// while the tree builds.
+  final ValueNotifier<LabSongInfo?> song = ValueNotifier(null);
+
   final LabSeriesStore _series = LabSeriesStore();
   // The length of the chart of the plan on hand, in seconds.
   double _planLength = 0;
@@ -141,6 +146,9 @@ class VisualizerLabProvider extends ChangeNotifier {
   int? _planVersion;
   List<LabSection> _sections = const [];
   List<LabMark> _planMarks = const [];
+  // What [song] is to show; [_songDirty] says it is not shown yet.
+  LabSongInfo? _songInfo;
+  bool _songDirty = false;
   double? _songTime;
   final List<LabMark> _observed = [];
   final List<LabMark> _manual = [];
@@ -419,6 +427,9 @@ class VisualizerLabProvider extends ChangeNotifier {
     _planVersion = null;
     _sections = const [];
     _planMarks = const [];
+    // [song] itself is left for [_publish]: this may run while the tree builds.
+    _songInfo = null;
+    _songDirty = true;
     _songTime = null;
     _observed.clear();
     _manual.clear();
@@ -434,6 +445,9 @@ class VisualizerLabProvider extends ChangeNotifier {
     _publishedEmpty = null;
     _base = LabTimelineData.empty;
     now.value = null;
+    _songInfo = null;
+    _songDirty = false;
+    song.value = null;
     timeline.value = LabTimelineData.empty;
   }
 
@@ -598,6 +612,9 @@ class VisualizerLabProvider extends ChangeNotifier {
       final plan = response.plan;
       _planLength = plan?.length ?? 0;
       _planVersion = response.version.toInt();
+      // The song's own record comes with or without a plan.
+      _songInfo = LabSongInfo.of(response);
+      _songDirty = true;
       if (plan == null) {
         _sections = const [];
         _planMarks = const [];
@@ -626,6 +643,10 @@ class VisualizerLabProvider extends ChangeNotifier {
   // timeline is replaced only when what the slider's markers and the views
   // read changed.
   void _publish() {
+    if (_songDirty) {
+      _songDirty = false;
+      song.value = _songInfo;
+    }
     final status = _status?.playbackStatus;
     final length = _songLength;
     final rebuilt = _baseDirty || _base.length != length;
@@ -696,6 +717,7 @@ class VisualizerLabProvider extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     now.dispose();
+    song.dispose();
     timeline.dispose();
     _rows.dispose();
     $router.removeListener(_onRoute);
