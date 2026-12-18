@@ -244,7 +244,7 @@ class _SongSections extends StatelessWidget {
         context,
         'Tempo',
         _Chips([
-          Text(bpm == null ? 'Free' : '${bpm.round()} BPM'),
+          Text(bpm == null ? '—' : '${bpm.round()} BPM'),
           _Badge(switch (p.tempoState) {
             VisualizerTempoState.free => 'Free',
             VisualizerTempoState.steady => 'Steady',
@@ -591,9 +591,9 @@ class _Fill extends StatelessWidget {
 
 /// The tone axes as cells that wrap: two to a row where the line is wide
 /// enough for two, one where it is not. A cell is as wide as its label and bar
-/// ask for and no wider than the line, its label giving way. (A
-/// [LayoutBuilder] would do the same but cannot say how wide it is to the
-/// section flow, which asks every section.)
+/// ask for and no wider than the line, its label giving way. A [LayoutBuilder]
+/// would do the same, but it cannot tell the section flow its width, and the
+/// flow asks every section.
 class _Axes extends StatelessWidget {
   const _Axes(this.axes);
 
@@ -606,7 +606,7 @@ class _Axes extends StatelessWidget {
       color: theme.resources.textFillColorSecondary,
     );
     return LabWrapSpacing(
-      extra: _chipGap,
+      extra: axes.length > 1 ? _chipGap * 2 : 0,
       child: Wrap(
         spacing: _chipGap * 2,
         runSpacing: _chipGap,

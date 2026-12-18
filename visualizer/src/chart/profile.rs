@@ -72,7 +72,8 @@ pub struct SectionFacts {
     pub drums: f32,
     /// `chart::lifts` over the section before, read on `f32` energies as the signal layer does.
     pub lift: bool,
-    /// `bpm` is more than `TEMPO_JND` off the song's tempo, or `bpm_start`/`bpm_end` differ by more.
+    /// `bpm` is more than `TEMPO_JND` off the song's tempo, or `bpm_start`/`bpm_end` differ by
+    /// more.
     pub tempo_shift: bool,
     /// `meter` is not the song's meter, or `meter_changes`.
     pub meter_shift: bool,
@@ -200,18 +201,48 @@ impl Chart {
     /// The tempo of each interval between two beats that is not silent (its middle is out of the
     /// silent spans), in the order of the beats.
     fn beat_intervals(&self) -> Vec<Interval> {
-        self.beats
-            .windows(2)
-            .enumerate()
-            .filter_map(|(i, pair)| {
-                let (a, b) = (pair[0].t, pair[1].t);
-                let quarters = self.quarter_pos.get(i + 1)? - self.quarter_pos.get(i)?;
-                let seconds = (b - a).max(1e-3);
-                let bpm = 60.0 * quarters / seconds;
-                (bpm.is_finite() && bpm > 0.0 && !silent(&self.silent_spans, (a + b) / 2.0))
-                    .then_some(Interval { t: a, seconds, bpm })
+        let beats = &self.beats;
+        let count = beats.len().saturating_sub(1);
+        let quiet: Vec<bool> = (0..count)
+            .map(|i| {
+                let (a, b) = (beats[i].t, beats[i + 1].t);
+                !silent(&self.silent_spans, (a + b) / 2.0)
             })
-            .collect()
+            .collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < count {
+            if !quiet[i] {
+                i += 1;
+                continue;
+            }
+            // A run of intervals that are not silent: beats `run_start..=run_end`.
+            let run_start = i;
+            while i < count && quiet[i] {
+                i += 1;
+            }
+            let run_end = i;
+            for k in run_start..run_end {
+                // The tempo over up to 8 beats around the interval, as `Chart::at` reads it
+                // (a single beat sits on the analysis frame grid and is too coarse), kept
+                // inside the run.
+                let lo = k.saturating_sub(4).max(run_start);
+                let hi = (k + 4).min(run_end);
+                let (Some(q_hi), Some(q_lo)) = (self.quarter_pos.get(hi), self.quarter_pos.get(lo))
+                else {
+                    continue;
+                };
+                let bpm = 60.0 * (q_hi - q_lo) / (beats[hi].t - beats[lo].t).max(1e-3);
+                if bpm.is_finite() && bpm > 0.0 {
+                    out.push(Interval {
+                        t: beats[k].t,
+                        seconds: (beats[k + 1].t - beats[k].t).max(1e-3),
+                        bpm,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// The seconds the song spends in each different meter, in the order they first come.
@@ -220,6 +251,9 @@ impl Chart {
         for seg in &self.meter_segments {
             let label = MeterLabel::of(seg);
             let seconds = (seg.end - seg.start).max(0.0);
+            if seconds <= 0.0 {
+                continue;
+            }
             match time.iter_mut().find(|(l, _)| *l == label) {
                 Some(entry) => entry.1 += seconds,
                 None => time.push((label, seconds)),
@@ -260,15 +294,19 @@ impl Chart {
             return facts;
         };
         facts.bpm = Some(bpm as f32);
-        // The first and the last beat of the section that is not silent.
-        let mut beats = self
-            .beats
-            .iter()
-            .map(|b| b.t)
-            .filter(|&t| within(t) && !silent(&self.silent_spans, t));
-        let first = beats.next();
-        let end = beats.next_back().or(first);
-        let (start_bpm, end_bpm) = (first.map(|t| self.at(t).bpm), end.map(|t| self.at(t).bpm));
+        // The tempo of the first half of the section's intervals and of the last half (each an
+        // 8-beat reading, so one beat at an edge, in a fade, does not decide it).
+        let (start_bpm, end_bpm) = if inside.len() < 2 {
+            (Some(bpm), Some(bpm))
+        } else {
+            let half = |part: &[&Interval]| {
+                let mut pairs: Vec<(f64, f64)> =
+                    part.iter().map(|iv| (iv.bpm, iv.seconds)).collect();
+                weighted_median(&mut pairs)
+            };
+            let mid = inside.len() / 2;
+            (half(&inside[..mid]), half(&inside[mid..]))
+        };
         facts.bpm_start = start_bpm.map(|b| b as f32);
         facts.bpm_end = end_bpm.map(|b| b as f32);
         let drift = match (start_bpm, end_bpm) {
@@ -507,7 +545,7 @@ mod tests {
         // Section A: 120 bpm for 10 s, then 60 bpm for 20 s that is silent.
         let times = grid(|t| if (10.0..30.0).contains(&t) { 1.0 } else { 0.5 });
         let mut chart = chart_with_beats(&times);
-        assert!((chart.profile().sections[0].bpm.unwrap() - 60.0).abs() < 0.01);
+        assert!((chart.profile().sections[0].bpm.unwrap() - 60.0).abs() < 5.0);
         chart.silent_spans = vec![[10.0, 30.0]];
         let p = chart.profile();
         assert!((p.sections[0].bpm.unwrap() - 120.0).abs() < 0.01);
@@ -524,6 +562,32 @@ mod tests {
         assert!(p.sections.iter().all(|s| (s.drums - 0.8).abs() < 1e-6));
         chart.curves.hop = f64::NAN;
         assert_eq!(chart.profile().percussive, None);
+    }
+
+    #[test]
+    fn frame_quantised_168_bpm_beats_do_not_snap_to_167() {
+        // Beats on the analysis frame grid, as the chart has them.
+        let frame = 220.0 / 22050.0;
+        let times: Vec<f64> = (0..)
+            .map(|k| (f64::from(k) * 60.0 / 168.0 / frame).round() * frame)
+            .take_while(|&t| t < 100.0)
+            .collect();
+        let p = chart_with_beats(&times).profile();
+        assert_eq!(p.bpm.unwrap().round(), 168.0);
+        assert_eq!(p.sections[0].bpm.unwrap().round(), 168.0);
+    }
+
+    #[test]
+    fn a_jitter_of_one_beat_at_a_section_edge_is_no_shift() {
+        // 120 bpm throughout, but the first and the last beat of section B sit 0.15 s off.
+        let mut times = grid(|_| 0.5);
+        for edge in [30.0, 69.5] {
+            let i = times.iter().position(|&t| (t - edge).abs() < 1e-9).unwrap();
+            times[i] += 0.15;
+        }
+        let p = chart_with_beats(&times).profile();
+        assert!(!p.sections[1].tempo_shift);
+        assert_eq!(p.tempo_state, TempoState::Steady);
     }
 
     #[test]

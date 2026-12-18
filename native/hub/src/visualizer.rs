@@ -55,7 +55,8 @@ pub(crate) struct NodeVisualizer {
     cover_source: Mutex<Option<Arc<CoverSource>>>,
     /// The cover file of the track playing, once its cover is baked.
     playing_cover: Mutex<Option<PathBuf>>,
-    /// The lab's view of the song the local player plays: its Semantic Tone and prior, by song name.
+    /// The lab's view of the song the local player plays: its Semantic Tone and prior, by song
+    /// name.
     song_info: Mutex<Option<LabSongInfo>>,
     /// Bumped whenever `song_info` changes; added to the plan's version, so a reader that watches
     /// one number fetches again when either changes.

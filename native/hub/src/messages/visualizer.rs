@@ -766,7 +766,8 @@ pub struct VisualizerSongTone {
 /// What the lab shows of the song that is not in its plan.
 #[derive(Serialize, Deserialize, SignalPiece, Clone, Debug, PartialEq)]
 pub struct VisualizerSongInfo {
-    /// None: no current Semantic Tone V2 row for the song (not in a library, not scanned, a stream).
+    /// None: no current Semantic Tone V2 row for the song (not in a library, not scanned, a
+    /// stream).
     pub tone: Option<VisualizerSongTone>,
     pub prior: VisualizerPriorState,
 }
@@ -835,7 +836,8 @@ pub struct VisualizerPlanSeries {
     pub values: Vec<f32>,
 }
 
-/// The plan in `version` (the plan's own version and the song info's together), none while the lab is off, the song has no chart or the plan is still
+/// The plan in `version` (the plan's own version and the song info's together), none while the
+/// lab is off, the song has no chart or the plan is still
 /// being made.
 #[derive(Serialize, Deserialize, RustSignal)]
 pub struct VisualizerPlanResponse {
